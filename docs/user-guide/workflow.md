@@ -777,7 +777,7 @@ Setup never adds a component declaration, store, or repository name that you did
 
 ## Personal settings
 
-Four settings belong to you rather than to a project, and apply to every project and to both Claude Code and Codex on this machine:
+Five settings belong to you rather than to a project, and apply to every project and to both Claude Code and Codex on this machine:
 
 | Setting | Values | Default |
 | --- | --- | --- |
@@ -785,11 +785,13 @@ Four settings belong to you rather than to a project, and apply to every project
 | `reviewBrowser` | `auto`, `internal`, or `external`, as [Review browser](review-browser.md) explains | `auto` |
 | `reviewBrowserOnStart` | `on` opens the review browser when a session starts, and `off` does not | `on` |
 | `sessionOffer` | `ask` offers Prism at the start of a new conversation, and `off` does not | `ask` |
+| `releaseUpdates` | `automatic` installs a newer stable release of Prism on its own, `tell-me` only tells you about it, and `off` does neither and never looks one up, as [Look up the newest release](review-browser.md#look-up-the-newest-release) describes | `automatic` in a cloud session, `tell-me` otherwise |
 
 Prism keeps them in its application folder, beside the machine's checkout list, as [Share Prism state across worktrees and machines](shared-records.md) describes, and never in a project, a repository's configuration, or a record store, so a change reaches no one else.
 Ask the agent to change one, or answer setup's Interaction question, and it saves your answer with Prism's `update_personal_settings` tool; agents read them with `get_personal_settings`.
+A cloud session is one whose environment has `CLAUDE_CODE_REMOTE=true` or a `CLAUDE_CODE_REMOTE_SESSION_ID`, where nobody would act on a notice before the session's container is thrown away, so there `releaseUpdates` defaults to `automatic` while you have no value of your own.
 
-A project set up by an earlier Prism may still record these values under `## Interaction` in `.prism/workflow.md`, as `- Interaction style:`, `- Review browser:`, `- Review browser on start:`, and `- Session offer:` lines.
+A project set up by an earlier Prism may still record these values under `## Interaction` in `.prism/workflow.md`, as `- Interaction style:`, `- Review browser:`, `- Review browser on start:`, `- Session offer:`, and `- Release updates:` lines.
 While you have no value of your own for a setting, Prism uses the project's line, and the first session or tool call for that project adopts it as your own, so from then on it applies to every project and a later change to that line no longer does.
 A value of your own always wins over a project's line.
 The environment variables `PRISM_SESSION_OFFER=off` and `PRISM_REVIEW_BROWSER_ON_START=off` still turn the offer and the review browser at start off for every process that has them, whatever your settings say.

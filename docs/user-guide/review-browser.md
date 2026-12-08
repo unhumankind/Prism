@@ -1556,6 +1556,19 @@ Its tooltip lists each such harness with its release, such as **Claude Code has 
 **Not now** hides the suggestion until the server runs another release, and leaves each harness's own button in place.
 After an update, the page that loads also shows **Prism updated to release** and the new release at the bottom of the window with **Update plugins**, which opens Harnesses; each browser shows it once for each release, and a browser that keeps no site storage shows it once for as long as the page stays open.
 
+### Look up the newest release
+
+Prism looks up the newest stable release of its plugin when a session's turn starts and when the review app reads it, at most once an hour, unless your [personal setting](workflow.md#personal-settings) `releaseUpdates` is `off`.
+It asks one address, `https://api.github.com/repos/RumyantsevMichael/Prism/releases/latest`, without a credential, and waits at most 10 seconds for the answer.
+It counts only a published release that is neither a draft nor a prerelease and whose tag is `v<major>.<minor>.<patch>`, and a counted release later than the one Prism runs is the newer release.
+At a turn's start, Prism's prompt hook only checks whether a lookup is due and then starts `node <plugin folder>/dist/server/cli.mjs release-update` in the background, so the turn never waits for the release host and the hook itself never contacts it.
+The `prism release-update` command looks up when one is due, and does nothing while another lookup runs on this computer, while the last one is less than an hour old, or while `releaseUpdates` is `off`.
+
+Each lookup rewrites `release-check.json` in Prism's state folder, private to you, with the time it ran, the release it counted or `null`, and why it failed or `null`, such as `Prism could not look up the newest release: the release host answered with status 500.`, and a failed lookup counts as a lookup for the hour.
+A record that is missing, unreadable, or dated later than now makes the next turn or read look up again.
+
+`GET api/release-updates`, from a tab with a write session, looks up first when a lookup is due, waiting at most 10 seconds, and answers the server's `release`, your `setting` and its `settingSource`, the last lookup's `checkedAt` and `failure`, and the `newer` release, which is `null` while `releaseUpdates` is `off`.
+
 ## Logs
 
 Every Prism process writes to one log file, `logs/prism.log` in the state directory above, so the review app, each session's MCP server, and their index builds leave one record.
