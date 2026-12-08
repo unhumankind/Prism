@@ -16,6 +16,7 @@ interface PersonalSetting {
   readonly label: string;
   readonly values: readonly string[];
   readonly default: string;
+  readonly defaultFor?: (env: NodeJS.ProcessEnv) => string;
   readonly aliases: Readonly<Record<string, string>>;
 }
 
@@ -32,8 +33,17 @@ export const PERSONAL_SETTINGS: readonly PersonalSetting[] = Object.freeze([
   Object.freeze({ name: "interactionStyle", label: "Interaction style", values: Object.freeze(["structured", "plain-text"]), default: "structured", aliases: Object.freeze({}) }),
   Object.freeze({ name: "reviewBrowser", label: "Review browser", values: Object.freeze(["auto", "internal", "external"]), default: "auto", aliases: Object.freeze({}) }),
   Object.freeze({ name: "reviewBrowserOnStart", label: "Review browser on start", values: Object.freeze(["on", "off"]), default: "on", aliases: Object.freeze({ open: "on" }) }),
-  Object.freeze({ name: "sessionOffer", label: "Session offer", values: Object.freeze(["ask", "off"]), default: "ask", aliases: Object.freeze({}) })
+  Object.freeze({ name: "sessionOffer", label: "Session offer", values: Object.freeze(["ask", "off"]), default: "ask", aliases: Object.freeze({}) }),
+  // A cloud session's container is thrown away and set up anew, so there no one would act on a notice, and Prism installs on its own.
+  Object.freeze({ name: "releaseUpdates", label: "Release updates", values: Object.freeze(["automatic", "tell-me", "off"]), default: "tell-me", defaultFor: (env: NodeJS.ProcessEnv) => cloudSession(env) ? "automatic" : "tell-me", aliases: Object.freeze({}) })
 ]);
+
+/** Whether a process runs in a cloud session: its environment has CLAUDE_CODE_REMOTE=true or a non-empty CLAUDE_CODE_REMOTE_SESSION_ID. */
+export function cloudSession(env: NodeJS.ProcessEnv = process.env) {
+  return env.CLAUDE_CODE_REMOTE === "true" || Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID);
+}
+
+const defaultOf = (setting: PersonalSetting, env: NodeJS.ProcessEnv) => setting.defaultFor?.(env) ?? setting.default;
 
 const BY_NAME = new Map(PERSONAL_SETTINGS.map((setting) => [setting.name, setting]));
 
@@ -142,7 +152,7 @@ async function recordedValues(projectRoot: string) {
   return recorded;
 }
 
-function answer(document: Record<string, any> | null, recorded: Record<string, string>, adopted: string[], problem: PersonalSettingsAnswer["problem"]): PersonalSettingsAnswer {
+function answer(document: Record<string, any> | null, recorded: Record<string, string>, adopted: string[], problem: PersonalSettingsAnswer["problem"], env: NodeJS.ProcessEnv): PersonalSettingsAnswer {
   const settings: Record<string, string> = {};
   const sources: Record<string, string> = {};
   for (const setting of PERSONAL_SETTINGS) {
@@ -154,7 +164,7 @@ function answer(document: Record<string, any> | null, recorded: Record<string, s
       settings[setting.name] = recorded[setting.name];
       sources[setting.name] = "repository";
     } else {
-      settings[setting.name] = setting.default;
+      settings[setting.name] = defaultOf(setting, env);
       sources[setting.name] = "default";
     }
   }
@@ -199,17 +209,17 @@ export async function adoptPersonalSettings(projectRoot: string, recorded: Recor
 async function adopting(root: string | null, recorded: Record<string, string>, { env, now }: { env: NodeJS.ProcessEnv; now: () => Date }): Promise<PersonalSettingsAnswer> {
   const file = personalSettingsFile(env);
   const first = await readDocument(file);
-  if (first.problem || missing(first.document, recorded).length === 0) return answer(first.document, recorded, [], first.problem);
+  if (first.problem || missing(first.document, recorded).length === 0) return answer(first.document, recorded, [], first.problem, env);
   return withSettingsLock(file, async () => {
     const { document, problem } = await readDocument(file);
-    if (problem) return answer(document, recorded, [], problem);
+    if (problem) return answer(document, recorded, [], problem, env);
     const pending = missing(document, recorded);
-    if (pending.length === 0) return answer(document, recorded, [], null);
+    if (pending.length === 0) return answer(document, recorded, [], null, env);
     const at = now().toISOString();
     const next: Record<string, any> = { schemaVersion: SCHEMA_VERSION, ...(document ?? {}), settings: { ...(document?.settings ?? {}) } };
     for (const setting of pending) next.settings[setting.name] = { value: recorded[setting.name], source: "adopted", at, from: root };
     await write(file, next);
-    return answer(next, recorded, pending.map((setting) => setting.name), null);
+    return answer(next, recorded, pending.map((setting) => setting.name), null, env);
   });
 }
 
@@ -236,6 +246,6 @@ export async function updatePersonalSettings(change: unknown, { env = process.en
     const next: Record<string, any> = { schemaVersion: SCHEMA_VERSION, ...(document ?? {}), settings: { ...(document?.settings ?? {}) } };
     for (const [name, value] of Object.entries(change as Record<string, unknown>)) next.settings[name] = { value, source: "chosen", at };
     await write(file, next);
-    return answer(next, {}, [], null);
+    return answer(next, {}, [], null, env);
   });
 }

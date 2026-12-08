@@ -11,12 +11,15 @@ import test from "node:test";
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-personal-screen-data-")));
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
+// The release updates default follows a cloud session's environment, so the review runs as on a person's own computer.
+delete process.env.CLAUDE_CODE_REMOTE;
+delete process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
 const { startReviewServer } = await import("../../dist/server/review/review-server.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
 const FILE = "personal-settings.json";
-const DEFAULTS = { interactionStyle: "structured", reviewBrowser: "auto", reviewBrowserOnStart: "on", sessionOffer: "ask" };
-const ALL_DEFAULT = { interactionStyle: "default", reviewBrowser: "default", reviewBrowserOnStart: "default", sessionOffer: "default" };
+const DEFAULTS = { interactionStyle: "structured", reviewBrowser: "auto", reviewBrowserOnStart: "on", sessionOffer: "ask", releaseUpdates: "tell-me" };
+const ALL_DEFAULT = { interactionStyle: "default", reviewBrowser: "default", reviewBrowserOnStart: "default", sessionOffer: "default", releaseUpdates: "default" };
 
 async function temporary(context, prefix) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));

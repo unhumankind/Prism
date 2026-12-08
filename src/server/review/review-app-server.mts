@@ -58,6 +58,7 @@ import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from
 import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
 import { confirmHarnessChange, harnessChangeText } from "../session/launch-confirmation.mjs";
 import { LaunchError } from "../session/launch-records.mjs";
+import { declinedRelease, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, readReleaseCheck, releaseLockHeld, releaseUpdatesSetting } from "../release-updates.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -590,6 +591,37 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       return;
     }
     sendJson(response, 200, (await harnessListing()).answer);
+  }
+
+  // The newest stable release, which the page reads with its write session: it looks one up first when one is due under the person's
+  // setting, and waits for a lookup that another process runs, at most as long as a lookup may take.
+  async function releaseUpdatesListing() {
+    const env = harnessEnv();
+    const { setting, source } = await releaseUpdatesSetting(env);
+    if (setting !== "off") {
+      const until = Date.now() + LOOKUP_TIMEOUT_MS;
+      const looking = (async () => {
+        const run = await lookUpIfDue({ directory, env });
+        while (run.busy && Date.now() < until && await releaseLockHeld(directory) && lookupDue(await readReleaseCheck(directory))) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      })().catch((error) => log.warn("release_lookup_failed", errorFields(error)));
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([looking, new Promise((resolve) => { timer = setTimeout(resolve, LOOKUP_TIMEOUT_MS); })]);
+      clearTimeout(timer);
+    }
+    const record = await readReleaseCheck(directory);
+    const newer = setting === "off" ? null : newerRelease({ latest: record?.latest ?? null, running: serverRelease(), declined: await declinedRelease(directory) });
+    return { release: serverRelease(), setting, settingSource: source, checkedAt: record?.checkedAt ?? null, newer, failure: record?.failure ?? null, update: { offered: false, reason: null }, back: null };
+  }
+
+  async function listReleaseUpdates(request: any, response: any) {
+    await readBody(request);
+    if (!writeSessions?.valid(request.headers["x-prism-write"])) {
+      sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+      return;
+    }
+    sendJson(response, 200, await releaseUpdatesListing());
   }
 
   // The body of a change or a dismissal, or null after answering its refusal: a JSON object whose release is the server's.
@@ -1231,6 +1263,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       }
       if (route === "/api/harnesses" && request.method === "GET") {
         await listHarnessPlugins(request, response);
+        return;
+      }
+      if (route === "/api/release-updates" && request.method === "GET") {
+        await listReleaseUpdates(request, response);
         return;
       }
       if (route === "/api/harnesses/align" && request.method === "POST") {

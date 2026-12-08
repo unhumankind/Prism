@@ -8,6 +8,7 @@ import { runHookGroup } from "../server/hook-relay.mjs";
 const HOOKS = new Set([
   "deliver-gate-answers",
   "keep-orchestrator-role",
+  "keep-release-current",
   "offer-prism",
   "record-session-facts",
   "record-session-trace",

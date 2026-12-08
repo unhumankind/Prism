@@ -66,7 +66,7 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
 
   // Each event whose hooks the host would start at once runs them as one command, so a slow machine starts one Node process for the event.
   assert.deepEqual(names("SessionStart"), ["record-session-facts", "record-session-trace", "deliver-gate-answers", "keep-orchestrator-role", "withdraw-launch-questions", "offer-prism"]);
-  assert.deepEqual(names("UserPromptSubmit"), ["record-session-facts", "deliver-gate-answers", "keep-orchestrator-role"]);
+  assert.deepEqual(names("UserPromptSubmit"), ["record-session-facts", "deliver-gate-answers", "keep-orchestrator-role", "keep-release-current"]);
   assert.deepEqual(entries("SessionStart").length, 1);
   assert.deepEqual(entries("UserPromptSubmit").length, 1);
   assert.ok(names("PreToolUse").indexOf("record-session-facts") < names("PreToolUse").indexOf("record-session-trace"));

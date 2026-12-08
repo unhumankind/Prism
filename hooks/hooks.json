@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/run-hooks.mjs\" record-session-facts deliver-gate-answers keep-orchestrator-role",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hooks/run-hooks.mjs\" record-session-facts deliver-gate-answers keep-orchestrator-role keep-release-current",
             "statusMessage": "Prism: reading the prompt",
             "timeout": 5,
             "additionalContextLimit": 4512

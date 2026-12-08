@@ -17,8 +17,8 @@ const CLAUDE_SERVER = path.join(ROOT, "dist/server/mcp.mjs");
 const CODEX_LAUNCHER = path.join(ROOT, "dist/server/mcp.mjs");
 const NATIVE_MANIFEST = fileURLToPath(new URL("./fixtures/native-manifest-unavailable.json", import.meta.url));
 const FILE = "personal-settings.json";
-const NAMES = ["interactionStyle", "reviewBrowser", "reviewBrowserOnStart", "sessionOffer"];
-const DEFAULTS = { interactionStyle: "structured", reviewBrowser: "auto", reviewBrowserOnStart: "on", sessionOffer: "ask" };
+const NAMES = ["interactionStyle", "reviewBrowser", "reviewBrowserOnStart", "sessionOffer", "releaseUpdates"];
+const DEFAULTS = { interactionStyle: "structured", reviewBrowser: "auto", reviewBrowserOnStart: "on", sessionOffer: "ask", releaseUpdates: "tell-me" };
 const ALL_DEFAULT = Object.fromEntries(NAMES.map((name) => [name, "default"]));
 
 // A test's cleanups run last registered first, so a server stops before the folder it runs in is removed, which Windows refuses while a process uses it.
@@ -229,10 +229,10 @@ test("clauses 4, 11: a file of another schemaVersion gives settings_unsupported 
 
 test("clauses 6, 7, 9: the first read for a project that records values adopts each one as a personal value, once", async (context) => {
   const { result, stored } = await fixture(context);
-  const root = await project(context, ["Interaction style: plain-text", "Review browser: external", "Review browser on start: off", "Session offer: off"]);
+  const root = await project(context, ["Interaction style: plain-text", "Review browser: external", "Review browser on start: off", "Session offer: off", "Release updates: off"]);
   const before = Date.now();
   const first = await result("get_personal_settings", { projectRoot: root });
-  assert.deepEqual(first.settings, { interactionStyle: "plain-text", reviewBrowser: "external", reviewBrowserOnStart: "off", sessionOffer: "off" });
+  assert.deepEqual(first.settings, { interactionStyle: "plain-text", reviewBrowser: "external", reviewBrowserOnStart: "off", sessionOffer: "off", releaseUpdates: "off" });
   assert.deepEqual(first.sources, Object.fromEntries(NAMES.map((name) => [name, "adopted"])));
   assert.deepEqual(first.adopted, NAMES, "adopted lists the settings in the order of clause 1");
   const value = await stored();
@@ -264,7 +264,7 @@ test("clauses 5, 7: a personal value wins over the value a repository still reco
   const root = await project(context, ["Interaction style: plain-text", "Session offer: off", "Review browser: internal"]);
   const answer = await result("get_personal_settings", { projectRoot: root });
   assert.deepEqual(answer.settings, { ...DEFAULTS, reviewBrowser: "internal" });
-  assert.deepEqual(answer.sources, { interactionStyle: "chosen", reviewBrowser: "adopted", reviewBrowserOnStart: "default", sessionOffer: "chosen" });
+  assert.deepEqual(answer.sources, { interactionStyle: "chosen", reviewBrowser: "adopted", reviewBrowserOnStart: "default", sessionOffer: "chosen", releaseUpdates: "default" });
   assert.deepEqual(answer.adopted, ["reviewBrowser"]);
   const value = await stored();
   assert.equal(value.settings.sessionOffer.value, "ask");
