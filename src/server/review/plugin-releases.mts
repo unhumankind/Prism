@@ -25,10 +25,17 @@ export function quotablePluginRoot(value: string | null) {
   return value !== null && QUOTABLE.test(value) && path.isAbsolute(value) ? value : null;
 }
 
+/** A session's release against the server's, with whether the session's plugin folder belongs to a harness that Prism knows. */
+type Releases = { plugin: string; server: string; startedBy: Starter; pluginRoot: string | null; knownHarness: boolean };
+
 /** How the person aligns a session of release `plugin` with a server of release `server` that `startedBy` started. */
-export function alignmentSentence({ plugin, server, startedBy, pluginRoot }: { plugin: string; server: string; startedBy: Starter; pluginRoot: string | null }) {
+export function alignmentSentence({ plugin, server, startedBy, pluginRoot, knownHarness }: Releases) {
   if (compareReleases(plugin, server) === -1) {
-    return `To align them, update the Prism plugin of this harness to release ${server} and start a new session: in Claude Code run /plugin marketplace update prism and then /plugin update prism@prism, and in Codex run codex plugin marketplace upgrade prism.`;
+    // Settings > Harnesses re-points even a catalog that an earlier alignment pinned, and Prism cannot name the commands of a harness it
+    // does not know, so that harness's own plugin commands align it.
+    return knownHarness
+      ? `To align them, open Settings > Harnesses in Prism's review app, align the Prism plugin of this harness to release ${server}, and start a new session.`
+      : `To align them, update the Prism plugin of this harness to release ${server} with this harness's own plugin commands, and start a new session.`;
   }
   if (startedBy === "desktop") return `To align them, update the Prism desktop app, which started your personal Prism server, to release ${plugin}.`;
   const root = quotablePluginRoot(pluginRoot);
@@ -36,7 +43,6 @@ export function alignmentSentence({ plugin, server, startedBy, pluginRoot }: { p
   return `To align them, run ${command}, which restarts your personal Prism server at release ${plugin} once its calls in progress end, and update the Prism plugin of your other harnesses to release ${plugin}.`;
 }
 
-type Releases = { plugin: string; server: string; startedBy: Starter; pluginRoot: string | null };
 
 /** The sentence that a session of another release gets once, in its first tool result and at its start. */
 export function releaseNotice(releases: Releases) {

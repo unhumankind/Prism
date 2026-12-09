@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import path from "node:path";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
@@ -10,6 +11,8 @@ import { readServerMove, readServerSettings } from "../workflow/personal-setting
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { killGroup } from "../workflow/verification.mjs";
 import { COMMAND_ENVIRONMENT_METHOD, MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
+import { HARNESSES } from "./harness-plugins.mjs";
+import { harnessOf as pluginCacheOf } from "../installed-releases.mjs";
 import { alignmentSentence, releaseNotice, serverNotRunNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 import { MOVE_NOTICE_MS } from "./release-move.mjs";
 
@@ -47,6 +50,22 @@ function statusError(status: number, message: string) {
 }
 
 const isObject = (value: unknown): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
+const sameFolder = (left: string, right: string) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+
+/**
+ * Whether a session's plugin folder lies in the plugin cache of a harness that Prism knows: the cache's folder is the one that the
+ * harness's variable names in the session's environment, else a folder of the harness's default name. Nothing is read from disk.
+ */
+export function knownHarness({ pluginRoot, context }: { pluginRoot: string | null; context: { environment: Record<string, string> } }) {
+  if (pluginRoot === null || !path.isAbsolute(pluginRoot)) return false;
+  const cache = pluginCacheOf(pluginRoot);
+  if (cache === null) return false;
+  return HARNESSES.some((harness) => {
+    const named = context.environment[harness.folderVariable];
+    return named ? sameFolder(path.resolve(named), cache.home) : path.basename(cache.home) === harness.defaultFolder;
+  });
+}
+
 const stringOrNull = (value: unknown) => value === null || typeof value === "string";
 
 /** Checks a relay's hello and returns it, or throws a 400 that names the first field that is missing or of another type. */
@@ -150,7 +169,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   const mcpPath = pluginPath("dist", "server", "mcp.mjs");
 
   // How a hello of another release than this server's is told and refused, or null for a hello of this release.
-  const releasesOf = (hello: Hello) => release === null || hello.release === release ? null : { plugin: hello.release, server: release, startedBy, pluginRoot: hello.pluginRoot };
+  const releasesOf = (hello: Hello) => release === null || hello.release === release ? null : { plugin: hello.release, server: release, startedBy, pluginRoot: hello.pluginRoot, knownHarness: knownHarness(hello) };
 
   // The names of the tools that this release lists, asked of a context once, or null when the context ended before it answered.
   function toolNames(context: any): Promise<Set<string> | null> {
