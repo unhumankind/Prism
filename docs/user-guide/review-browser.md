@@ -1570,6 +1570,7 @@ Each lookup rewrites `release-check.json` in Prism's state folder, private to yo
 A record that is missing, unreadable, or dated later than now makes the next turn or read look up again.
 
 `GET api/release-updates`, from a tab with a write session, looks up first when a lookup is due, waiting at most 10 seconds, and answers the server's `release`, your `setting` and its `settingSource`, the last lookup's `checkedAt` and `failure`, and the `newer` release, which is `null` while `releaseUpdates` is `off`.
+It also answers `update`, whether this server offers to update your harnesses to the newer release, as [Update every harness](#update-every-harness) describes.
 
 ### Install newer releases in the background
 
@@ -1590,6 +1591,31 @@ The prompt hook tells each session once, from the last lookup's record, about a 
 
 A preview plugin hears none of these.
 Prism keeps which sentences each session heard in `release-told.json` in its state folder, private to you, for 30 days.
+
+### Update every harness
+
+Your personal Prism server offers to update your harnesses to the newer release when a Prism plugin started it, it runs a release of the form `<major>.<minor>.<patch>`, it does not run in a cloud session, and a newer release is known.
+`GET api/release-updates` then answers `update` as `{ "offered": true, "reason": null }`, and otherwise `offered` is `false` with the first reason that applies:
+
+- A server that runs a preview: `This Prism runs a preview, which only the channel switch changes.`, and its `newer` is always `null`.
+- No newer release: a `reason` of `null`.
+- A server that the desktop app started: `The Prism desktop app started your personal Prism server, so update the desktop app to release <N>; it then offers to align your plugins.`
+- A server in a cloud session: `This Prism runs in a cloud session, where Prism updates its harness on its own or not at all.`
+
+`POST api/release-updates/update` with `{ "release": "<newer release>" }`, from a tab with a write session, updates every harness that has the Prism plugin installed, and with `"harnesses": ["<id>"]` only the harnesses it names, which is how a failed harness is retried.
+It refuses an update that is not offered with `update_not_offered` and the reason, a release other than the newer one with `release_changed`, an unknown harness with `unknown_harness`, and a change while another harness change, lookup, or background install runs with `harness_change_running`, each before anything changes.
+Then it asks you once in a dialog outside the browser, with **Cancel** as its default and **Update** to go ahead, that starts `Update the Prism plugin to release <N> in these harnesses?` and names each harness it changes with its folder, every command it will run, and what you still have to do afterwards, and each harness on a preview that it leaves as it is.
+A cancelled or unanswered dialog, or a computer that cannot show one, answers `409` with the dialog's code and changes nothing, and when no harness needs a change Prism asks nothing.
+After you confirm, Prism changes each harness in order with the same catalog and commands as an alignment in Settings > Harnesses, pinned to the newer release's tag `prism--v<release>`, and a harness that fails does not stop the next one or undo the others.
+The answer lists one result per harness in the order Settings shows them, with the release the harness reports afterwards:
+
+- `updated`, with `<harness> now has the Prism plugin of release <N>.` and the steps left to you: in Claude Code, `Start a new Claude Code session to load the newer skills.`, and in Codex, `Trust Prism's hooks again through /hooks in Codex.` and `Start a new Codex session to load the newer skills.`
+- `failed`, with the failed command and the harness's own last error line, and no steps; send the same request naming that harness to retry it.
+- `unchanged`, for a harness on a preview: `<harness> has the Prism preview <P>, which Prism leaves unchanged.`
+
+It also answers `listing`, the answer of `GET api/release-updates` after the update.
+Before its first change, an update writes `release-update.json` in Prism's state folder, private to you, with the release the server ran, the release it updated to, the store format of the release it ran, the harnesses that updated, and the time, and each retry to the same release adds the harnesses that then updated.
+Once the harness that started your personal Prism server has the newer release, the server moves to it between two tool calls, as it moves to any newer release that its harness installs.
 
 ## Logs
 
