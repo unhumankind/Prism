@@ -1563,13 +1563,33 @@ After an update, the page that loads also shows **Prism updated to release** and
 Prism looks up the newest stable release of its plugin when a session's turn starts and when the review app reads it, at most once an hour, unless your [personal setting](workflow.md#personal-settings) `releaseUpdates` is `off`.
 It asks one address, `https://api.github.com/repos/RumyantsevMichael/Prism/releases/latest`, without a credential, and waits at most 10 seconds for the answer.
 It counts only a published release that is neither a draft nor a prerelease and whose tag is `v<major>.<minor>.<patch>`, and a counted release later than the one Prism runs is the newer release.
-At a turn's start, Prism's prompt hook only checks whether a lookup is due and then starts `node <plugin folder>/dist/server/cli.mjs release-update` in the background, so the turn never waits for the release host and the hook itself never contacts it.
-The `prism release-update` command looks up when one is due, and does nothing while another lookup runs on this computer, while the last one is less than an hour old, or while `releaseUpdates` is `off`.
+At a turn's start, Prism's prompt hook only checks whether a lookup is due, or whether an automatic install still waits, as [Install newer releases in the background](#install-newer-releases-in-the-background) describes, and then starts `node <plugin folder>/dist/server/cli.mjs release-update` in the background, so the turn never waits for the release host or an install and the hook itself never contacts the host or runs a harness's program.
+The `prism release-update` command looks up when one is due, and does nothing while another lookup or install runs on this computer, while the last lookup is less than an hour old and no install waits, or while `releaseUpdates` is `off`.
 
 Each lookup rewrites `release-check.json` in Prism's state folder, private to you, with the time it ran, the release it counted or `null`, and why it failed or `null`, such as `Prism could not look up the newest release: the release host answered with status 500.`, and a failed lookup counts as a lookup for the hour.
 A record that is missing, unreadable, or dated later than now makes the next turn or read look up again.
 
 `GET api/release-updates`, from a tab with a write session, looks up first when a lookup is due, waiting at most 10 seconds, and answers the server's `release`, your `setting` and its `settingSource`, the last lookup's `checkedAt` and `failure`, and the `newer` release, which is `null` while `releaseUpdates` is `off`.
+
+### Install newer releases in the background
+
+While `releaseUpdates` is `automatic`, the `release-update` command that a turn starts installs the newer release into the harness whose plugin cache holds the plugin of that session, without asking you.
+It takes the same steps as aligning that harness in Settings > Harnesses: it writes the harness's catalog, pinned to the release's tag `prism--v<release>`, in the `harness-catalog` folder of Prism's state folder, and then runs the harness's change commands, so a harness that an earlier alignment pinned to another release moves too.
+It changes no other harness, and a session of another harness installs into its own harness at its own turn.
+It installs right after each lookup, and between lookups only into a harness that has no install of that release recorded, so a failed install is tried again only after the next lookup, at most once an hour.
+It installs nothing while the session's plugin is a preview, or while the harness has a preview or a later release installed.
+The installed release reaches your personal Prism server and a session apart as their move to a newer release that the harness installs, and a new session loads its skills and hooks.
+
+Each install records its outcome for the harness under `installs` in `release-check.json`, as the release, `installed` or `failed`, the failed command's reason or `null`, and the time.
+
+The prompt hook tells each session once, from the last lookup's record, about a newer release it does not install:
+
+- Under `tell-me`: `Prism release <N> is available, and this session runs release <I>. Update every harness from Settings in Prism's review app, or set your personal setting releaseUpdates to automatic.`
+- Under `automatic`, for a plugin outside the plugin cache of a harness Prism knows, such as a checkout or a `--plugin-dir` folder, or a harness whose program Prism cannot find: `Prism release <N> is available, and this session runs release <I>, but Prism cannot install it into this harness, because <reason>. Install release <N> of the Prism plugin with this harness's own plugin commands, then start a new session.`
+- Under `automatic`, after a failed install: `Prism could not install release <N> into <harness>: <reason>.`
+
+A preview plugin hears none of these.
+Prism keeps which sentences each session heard in `release-told.json` in its state folder, private to you, for 30 days.
 
 ## Logs
 
