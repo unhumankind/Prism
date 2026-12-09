@@ -41,6 +41,8 @@ interface Harness {
   read: (outputs: string[]) => Read | null;
   steps: (catalog: string, read: Read) => Words[];
   aligned: (release: string) => string;
+  // What the person still has to do after Prism changed the harness's plugin, each a sentence.
+  remaining: string[];
 }
 
 function json(text: string) {
@@ -78,7 +80,8 @@ export const HARNESSES: readonly Harness[] = Object.freeze([
       ["plugin", "marketplace", "update", "prism", "--json"],
       plugin ? ["plugin", "update", PLUGIN_ID, "--scope", "user", "--json"] : ["plugin", "install", PLUGIN_ID, "--scope", "user", "--json"]
     ],
-    aligned: (release: string) => `Claude Code now has the Prism plugin of release ${release}; start a new Claude Code session to use it.`
+    aligned: (release: string) => `Claude Code now has the Prism plugin of release ${release}; start a new Claude Code session to use it.`,
+    remaining: ["Start a new Claude Code session to load the newer skills."]
   },
   {
     id: "codex",
@@ -110,7 +113,8 @@ export const HARNESSES: readonly Harness[] = Object.freeze([
       ["plugin", "marketplace", "add", catalog, "--json"],
       ["plugin", "add", PLUGIN_ID, "--json"]
     ],
-    aligned: (release: string) => `Codex now has the Prism plugin of release ${release}; trust Prism's hooks through /hooks and start a new Codex session to use it.`
+    aligned: (release: string) => `Codex now has the Prism plugin of release ${release}; trust Prism's hooks through /hooks and start a new Codex session to use it.`,
+    remaining: ["Trust Prism's hooks again through /hooks in Codex.", "Start a new Codex session to load the newer skills."]
   }
 ]);
 

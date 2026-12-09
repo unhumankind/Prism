@@ -56,9 +56,9 @@ import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
 import { checkSuccessor, successorRefusal } from "./successor.mjs";
 import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from "./harness-plugins.mjs";
 import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
-import { confirmHarnessChange, harnessChangeText } from "../session/launch-confirmation.mjs";
+import { confirmHarnessChange, confirmHarnessUpdate, harnessChangeText, harnessUpdateText } from "../session/launch-confirmation.mjs";
 import { LaunchError } from "../session/launch-records.mjs";
-import { declinedRelease, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, readReleaseCheck, releaseLockHeld, releaseUpdatesSetting } from "../release-updates.mjs";
+import { declinedRelease, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, planUpdate, readReleaseCheck, recordUpdate, releaseLockHeld, releaseUpdatesSetting, remainingSteps, updateOffer, updateResult, withReleaseLock } from "../release-updates.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -612,7 +612,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
     const record = await readReleaseCheck(directory);
     const newer = setting === "off" ? null : newerRelease({ latest: record?.latest ?? null, running: serverRelease(), declined: await declinedRelease(directory) });
-    return { release: serverRelease(), setting, settingSource: source, checkedAt: record?.checkedAt ?? null, newer, failure: record?.failure ?? null, update: { offered: false, reason: null }, back: null };
+    const update = updateOffer({ running: serverRelease(), newer, startedBy, env: process.env });
+    return { release: serverRelease(), setting, settingSource: source, checkedAt: record?.checkedAt ?? null, newer, failure: record?.failure ?? null, update, back: null };
   }
 
   async function listReleaseUpdates(request: any, response: any) {
@@ -678,6 +679,82 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         if (result.outcome === "aligned") await recordAligned(directory, result.id, chosen.find((entry) => entry.id === result.id)!.folder, release).catch(() => null);
       }
       sendJson(response, 200, { results, listing: (await harnessListing()).answer });
+    } finally {
+      harnessChange = false;
+    }
+  }
+
+  // Update installs the newer release into the harnesses the request names, or every harness with the Prism plugin, after one confirmation
+  // outside the browser; each harness changes as an alignment changes it, a failure does not stop the next, and a retry names the harness
+  // that failed. It holds the machine's release lock, so no background install runs beside it.
+  async function updateHarnessPlugins(request: any, response: any) {
+    if (refuseChange(request, response)) return;
+    let body;
+    try { body = await readJson(request); } catch { body = undefined; }
+    const validHarnesses = (value: unknown) => value === undefined || (Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === "string"));
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.release !== "string" || !validHarnesses(body.harnesses)) {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of release and, optionally, harnesses, a list of harness ids." });
+      return;
+    }
+    const listing = await releaseUpdatesListing();
+    if (!listing.update.offered) {
+      sendJson(response, 409, { code: "update_not_offered", message: listing.update.reason ?? "Prism has no newer release to update to." });
+      return;
+    }
+    if (body.release !== listing.newer) {
+      sendJson(response, 409, { code: "release_changed", message: `The newer release is ${listing.newer}, not release ${body.release}; read the release again.` });
+      return;
+    }
+    const release = listing.newer!;
+    const ids: string[] | null = body.harnesses === undefined ? null : [...new Set<string>(body.harnesses)];
+    const unknown = ids?.find((id) => !harnessOf(id));
+    if (unknown !== undefined) {
+      sendJson(response, 400, { code: "unknown_harness", message: `Prism knows no harness ${unknown}.` });
+      return;
+    }
+    // Checked and taken with no await between, so two requests never both change harnesses.
+    if (harnessChange) {
+      sendJson(response, 409, { code: "harness_change_running", message: "Prism is already changing a harness; wait until that change ends." });
+      return;
+    }
+    harnessChange = true;
+    try {
+      const run = await withReleaseLock(directory, async () => {
+        const env = harnessEnv();
+        const entries = await listHarnesses({ release, directory, env });
+        const plan = planUpdate(entries, release, ids);
+        const changing = plan.filter((item) => item.kind === "change");
+        if (changing.length > 0) {
+          const text = harnessUpdateText({
+            release,
+            harnesses: changing.map(({ entry }) => ({ name: entry.name, folder: entry.folder, commands: entry.change!.commands, remaining: remainingSteps(entry.id) })),
+            previews: plan.filter((item) => item.kind === "preview").map(({ entry }) => ({ name: entry.name, folder: entry.folder, release: entry.plugin!.release }))
+          });
+          try {
+            await confirmHarnessUpdate({ text, env });
+          } catch (error) {
+            if (!(error instanceof LaunchError)) throw error;
+            return { status: 409, body: { code: error.code, message: error.message } };
+          }
+          await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: [] });
+        }
+        const outcomes = changing.length > 0 ? await alignHarnesses({ entries: changing.map(({ entry }) => entry), release, directory, env }) : [];
+        const after = changing.length > 0 ? await listHarnesses({ release, directory, env, only: changing.map(({ entry }) => entry.id) }) : [];
+        const results = plan.map((item) => updateResult(item, outcomes.find((outcome) => outcome.id === item.entry.id) ?? null, after.find((entry) => entry.id === item.entry.id), release));
+        if (changing.length > 0) {
+          await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: results.filter((result) => result.outcome === "updated").map((result) => result.id) });
+        }
+        return { status: 200, body: { results } };
+      });
+      if (!run.ran) {
+        sendJson(response, 409, { code: "harness_change_running", message: "Prism is already looking up or installing a release; wait until that ends." });
+        return;
+      }
+      if (run.value.status !== 200) {
+        sendJson(response, run.value.status, run.value.body);
+        return;
+      }
+      sendJson(response, 200, { ...run.value.body, listing: await releaseUpdatesListing() });
     } finally {
       harnessChange = false;
     }
@@ -1267,6 +1344,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       }
       if (route === "/api/release-updates" && request.method === "GET") {
         await listReleaseUpdates(request, response);
+        return;
+      }
+      if (route === "/api/release-updates/update" && request.method === "POST") {
+        await updateHarnessPlugins(request, response);
         return;
       }
       if (route === "/api/harnesses/align" && request.method === "POST") {

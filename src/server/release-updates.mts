@@ -1,11 +1,13 @@
 import { mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { PLUGIN_ROOT, pluginVersion } from "./plugin-root.mjs";
-import { alignHarnesses, harnessEnvironment, harnessOfPluginFolder, listHarnesses, resultOf } from "./review/harness-plugins.mjs";
+import { alignHarnesses, harnessEnvironment, harnessOf, harnessOfPluginFolder, type HarnessEntry, listHarnesses, resultOf } from "./review/harness-plugins.mjs";
 import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
+import { inCloudSession } from "./session/claude-account.mjs";
 import { resolveDefinition } from "./session/launch-hosts.mjs";
 import { writeAtomically } from "./workflow/artifact-store.mjs";
 import { readPersonalSettings } from "./workflow/personal-settings.mjs";
+import { STORE_FORMAT } from "./workflow/store-format.mjs";
 
 // Prism looks up the newest stable release of its plugin at most once an hour, when a session's turn starts or the review app opens, and
 // keeps the answer in release-check.json in its application folder, so every session and the review app read one record of the machine.
@@ -302,4 +304,92 @@ export async function runReleaseUpdate({ env = process.env, now = () => new Date
   });
   if (!run.ran) return { looked: false, busy: true, record: await readReleaseCheck(directory), install: null };
   return { busy: false, ...run.value };
+}
+
+const PREVIEW_REASON = "This Prism runs a preview, which only the channel switch changes.";
+const CLOUD_REASON = "This Prism runs in a cloud session, where Prism updates its harness on its own or not at all.";
+const desktopReason = (newer: string) => `The Prism desktop app started your personal Prism server, so update the desktop app to release ${newer}; it then offers to align your plugins.`;
+
+/**
+ * Whether the personal server offers Update: only the server that a plugin started, of a stable release, outside a cloud session, with a
+ * newer release; otherwise the first reason that applies, or null when there is simply no newer release.
+ */
+export function updateOffer({ running, newer, startedBy, env = process.env }: { running: string | null; newer: string | null; startedBy: string; env?: NodeJS.ProcessEnv }) {
+  if (!isStable(running)) return { offered: false, reason: PREVIEW_REASON };
+  if (newer === null) return { offered: false, reason: null };
+  if (startedBy !== "plugin") return { offered: false, reason: desktopReason(newer) };
+  if (inCloudSession(env)) return { offered: false, reason: CLOUD_REASON };
+  return { offered: true, reason: null };
+}
+
+/** The record of an update in the application folder: the release it left, that release's store format, the release it went to, and the harnesses that updated. */
+export interface UpdateRecord { schemaVersion: 1; from: string; to: string; fromStoreFormat: number; harnesses: string[]; at: string; declined: string | null }
+
+/** The record of the last update, or null when it is missing or unreadable. */
+export async function readUpdateRecord(directory: string): Promise<UpdateRecord | null> {
+  try {
+    const value = JSON.parse(await readFile(path.join(directory, UPDATE_FILE), "utf8"));
+    if (!isObject(value) || value.schemaVersion !== SCHEMA_VERSION || !isStable(value.from) || !isStable(value.to) || !Number.isSafeInteger(value.fromStoreFormat)) return null;
+    const harnesses = Array.isArray(value.harnesses) ? value.harnesses.filter((id: unknown): id is string => typeof id === "string") : [];
+    return { schemaVersion: SCHEMA_VERSION, from: value.from, to: value.to, fromStoreFormat: value.fromStoreFormat, harnesses, at: typeof value.at === "string" ? value.at : "", declined: isStable(value.declined) ? value.declined : null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes the record of an update from `from` to `to`, private to the person, adding `harnesses` to those that an earlier update or retry to
+ * the same release recorded; an update to another release starts a new record.
+ */
+export async function recordUpdate(directory: string, { from, to, harnesses, now = new Date() }: { from: string; to: string; harnesses: string[]; now?: Date }) {
+  const previous = await readUpdateRecord(directory);
+  const same = previous !== null && previous.to === to && previous.from === from;
+  const kept = same ? previous.harnesses : [];
+  const record: UpdateRecord = {
+    schemaVersion: SCHEMA_VERSION,
+    from,
+    to,
+    fromStoreFormat: same ? previous.fromStoreFormat : STORE_FORMAT,
+    harnesses: [...kept, ...harnesses.filter((id) => !kept.includes(id))],
+    at: now.toISOString(),
+    declined: null
+  };
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeAtomically(path.join(directory, UPDATE_FILE), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  return record;
+}
+
+/**
+ * How an update to `release` treats each harness of the listing, in list order: the ones that `ids` names, or by default every harness whose
+ * Prism plugin is installed. A harness on a preview stays unchanged, one that has `release` already needs no change, one with a change is
+ * changed, and any other that `ids` names fails with the reason the listing gives.
+ */
+export function planUpdate(entries: HarnessEntry[], release: string, ids: string[] | null) {
+  const chosen = entries.filter((entry) => ids === null ? entry.plugin !== null : ids.includes(entry.id));
+  return chosen.map((entry) => {
+    const installed = entry.plugin?.release ?? null;
+    if (installed !== null && !isStable(installed)) return { entry, kind: "preview" as const, reason: null };
+    if (installed === release) return { entry, kind: "current" as const, reason: null };
+    if (entry.change !== null) return { entry, kind: "change" as const, reason: null };
+    const reason = entry.reason ?? (entry.plugin === null ? `${entry.name} has no Prism plugin to update.` : `Prism offers no change for ${entry.name} now.`);
+    return { entry, kind: "failed" as const, reason };
+  });
+}
+
+/** The steps a person still has to do after Prism changed a harness's plugin. */
+export const remainingSteps = (id: string) => [...(harnessOf(id)?.remaining ?? [])];
+
+/** One harness's result of an update, as the review page shows it. */
+export function updateResult(planned: ReturnType<typeof planUpdate>[number], outcome: { failure: string | null } | null, after: HarnessEntry | undefined, release: string) {
+  const { entry } = planned;
+  const base = { id: entry.id, name: entry.name };
+  if (planned.kind === "preview") {
+    const preview = entry.plugin!.release;
+    return { ...base, outcome: "unchanged", release: preview, message: `${entry.name} has the Prism preview ${preview}, which Prism leaves unchanged.`, steps: [] as string[] };
+  }
+  if (planned.kind === "failed") return { ...base, outcome: "failed", release: entry.plugin?.release ?? null, message: planned.reason, steps: [] as string[] };
+  if (planned.kind === "current") return { ...base, outcome: "updated", release, message: `${entry.name} now has the Prism plugin of release ${release}.`, steps: remainingSteps(entry.id) };
+  const result = resultOf({ id: entry.id, failure: outcome?.failure ?? null }, after, release);
+  if (result.outcome !== "aligned") return { ...base, outcome: "failed", release: result.release, message: result.message, steps: [] as string[] };
+  return { ...base, outcome: "updated", release: result.release, message: `${entry.name} now has the Prism plugin of release ${release}.`, steps: remainingSteps(entry.id) };
 }

@@ -35,6 +35,7 @@ const LAUNCH_BUTTONS = Object.freeze({ ok: "Launch", cancel: "Cancel" });
 const APPROVAL_BUTTONS = Object.freeze({ ok: "Allow", cancel: "Refuse" });
 const INSTALL_BUTTONS = Object.freeze({ ok: "Install", cancel: "Cancel" });
 const HARNESS_BUTTONS = Object.freeze({ ok: "Set up", cancel: "Cancel" });
+const UPDATE_BUTTONS = Object.freeze({ ok: "Update", cancel: "Cancel" });
 const zenityArgs = (buttons: { ok: string; cancel: string }) => ["--question", "--default-cancel", "--title=Prism", `--ok-label=${buttons.ok}`, `--cancel-label=${buttons.cancel}`, "--timeout=120"];
 const osascriptDialog = (buttons: { ok: string; cancel: string }) => `display dialog (item 1 of argv) with title "Prism" buttons {"${buttons.cancel}", "${buttons.ok}"} default button "${buttons.cancel}" cancel button "${buttons.cancel}" with icon caution giving up after 120`;
 const POWERSHELL_COMMAND = "$r = (New-Object -ComObject WScript.Shell).Popup($env:PRISM_LAUNCH_CONFIRM_TEXT, 120, 'Prism', 4 + 48 + 256); if ($r -eq 6) { exit 10 } elseif ($r -eq 7) { exit 11 } elseif ($r -eq -1) { exit 12 } else { exit 13 }";
@@ -127,6 +128,22 @@ export function harnessChangeText({ release, harnesses }: { release: string; har
     `Set up the Prism plugin of release ${shownWhole(release)} in these harnesses?`,
     ...harnesses.map(({ name, folder, commands }) => `${name} in ${shownWhole(folder)}: Prism runs ${commands.map((words) => shownWhole(commandLine(words))).join(", then ")}.`),
     `Afterwards each of these harnesses takes its Prism plugin from a catalog in Prism's own folder, which changes only when you confirm a change here again.${codex ? " Codex then asks you to trust Prism's hooks again through /hooks." : ""}`
+  ].join("\n\n");
+}
+
+/**
+ * The confirmation of an update to a newer release: each harness it changes with its folder, its commands, and what the person still has
+ * to do afterwards, then each harness on a preview that it leaves as it is.
+ */
+export function harnessUpdateText({ release, harnesses, previews }: { release: string; harnesses: { name: string; folder: string; commands: string[][]; remaining: string[] }[]; previews: { name: string; folder: string; release: string }[] }) {
+  return [
+    `Update the Prism plugin to release ${shownWhole(release)} in these harnesses?`,
+    ...harnesses.map(({ name, folder, commands, remaining }) => [
+      `${name} in ${shownWhole(folder)}: Prism runs ${commands.map((words) => shownWhole(commandLine(words))).join(", then ")}.`,
+      ...remaining.map((step) => `Afterwards: ${step}`)
+    ].join("\n")),
+    ...previews.map(({ name, folder, release: preview }) => `${name} in ${shownWhole(folder)} has the Prism preview ${shownWhole(preview)}, which Prism leaves unchanged.`),
+    "Afterwards each of these harnesses takes its Prism plugin from a catalog in Prism's own folder, which changes only when you confirm a change here again."
   ].join("\n\n");
 }
 
@@ -520,6 +537,10 @@ export function confirmInstall({ text, env = process.env, platform = process.pla
  * Confirms one change of the Prism plugin in the person's harnesses outside the page, every time, as an install of a coding agent does:
  * the dialog's default cancels, and it shares the one dialog slot of every other confirmation.
  */
+export function confirmHarnessUpdate({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
+  return confirmOnce({ text, env, platform, buttons: UPDATE_BUTTONS, declined: "You cancelled the update in the confirmation, so no harness changed.", unanswered: "Nobody answered the confirmation within 2 minutes, so no harness changed." });
+}
+
 export function confirmHarnessChange({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
   return confirmOnce({ text, env, platform, buttons: HARNESS_BUTTONS, declined: "You cancelled the change in the confirmation, so no harness changed.", unanswered: "Nobody answered the confirmation within 2 minutes, so no harness changed." });
 }
