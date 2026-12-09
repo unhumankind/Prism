@@ -75,7 +75,7 @@ test("22 23 a move ends a gate wait at once with a result to wait again, and the
   assert.equal(next?.pluginVersion, NEWER);
   const again = await open(next, waitingEnv(root), CLIENT);
   const state = await message(next, again, toolCall(1, "get_coordination_state", { initiative: "reports" }));
-  const gates = state.body.message.result.structuredContent.gates ?? state.body.message.result.structuredContent.userGates ?? [];
+  const gates = state.body.message.result.structuredContent.state?.pending ?? [];
   assert.ok(JSON.stringify(gates).includes(gate), `the gate is kept: ${state.raw}`);
   const rewait = await message(next, again, toolCall(2, "wait_for_user_gate", { initiative: "reports", gateIds: [gate], maxWaitMinutes: 0.01 }));
   assert.equal(rewait.body.message.result.structuredContent.status, "timeout", "the repeated wait knows the gate");
