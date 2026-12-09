@@ -1401,7 +1401,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       clearInterval(sweep);
       log.info("review_app_stopping", { handoff, successor: successor !== null });
       // Every session's process exits before the lock is released, so no store write of theirs outlives the server.
-      await sessions.close();
+      // A stop that moves to another release ends each gate wait with a result to wait again, naming both releases; any other stop ends it as a restart.
+      await sessions.close(target && typeof pluginVersion === "string" ? { move: { from: pluginVersion, to: target.release } } : {});
       await Promise.race([Promise.allSettled([...controlAnswers]), new Promise((resolve) => setTimeout(resolve, ANSWER_FLUSH_MS))]);
       const fetches = [];
       for (const view of workspaces.values()) {

@@ -1458,7 +1458,8 @@ It finds the harness and checks the newer release's folder as a session apart do
 When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
 A refused hook goes to the next server only within its own time budget of 3 seconds, or 10 seconds for a session-start hook, and otherwise ends without output and says on stderr that the server is stopping, as a hook the server lacks does.
 This matters in Codex, which removes the folder of the release it replaces: a server of that release can then run no hook of its own, so the first hook of the upgraded session moves it.
-By default each `wait_for_user_gate` call in progress then ends with the code `server_restarted`, so repeat it.
+By default each `wait_for_user_gate` call in progress then ends at once with a result, not an error, whose status is `server_moved`, with the gate ids it waited on and the releases the server moved `from` and `to`.
+Its text says that the move ended the wait, that the gates and any answers to them are kept, and to call `wait_for_user_gate` again with the same gate ids, which the newer server answers as it would have.
 With `"server": { "move": "when-idle" }` in `personal-settings.json` in the app's state folder, a gate wait in progress holds the move until it ends instead.
 `end-waits` is the default, and a missing key, any other value, and a file that cannot be read count as `end-waits`, while the server reads the setting each time it looks for a newer release.
 No tool or Settings control changes it, so edit the file by hand.
@@ -1473,7 +1474,7 @@ With `when-idle`, a gate wait that nobody answers keeps the server on its releas
 
 When the app stops through `prism restart-server`, a shutdown request, `SIGINT` or `SIGTERM`, or the loss of its lock, its connected sessions go on, and the agent never has to restart them.
 A stopping app takes no new session, tool call, or hook, and keeps its connections until the calls and hooks in progress have ended.
-A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it.
+A `wait_for_user_gate` call in progress ends at once with the code `server_restarted` and says that the restart ended it before it applied anything, so repeat it, while a stop that moves the server to a newer release ends it with the `server_moved` result instead.
 Every other call, `verify_slice` included, gets up to your drain time to end with its own result, and a call still running after that fails with the code `server_connection_lost`, because Prism cannot tell whether it finished.
 A hook in progress also gets up to your drain time, and one still running after it ends as if its connection broke.
 Your drain time is 2 minutes unless `drainSeconds` under `server` in `personal-settings.json` in the app's state folder names a whole number of seconds from 5 to 3600, as in `"server": { "drainSeconds": 300 }`, and any other value counts as 2 minutes.

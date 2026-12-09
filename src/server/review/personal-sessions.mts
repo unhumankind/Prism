@@ -140,6 +140,17 @@ const CHILD_OPTIONS = { cwd: homedir(), detached: process.platform !== "win32" }
 
 const lostConnection = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: CONNECTION_LOST, data: { code: "server_connection_lost" } } });
 const restarted = (id: unknown) => ({ jsonrpc: "2.0", id, error: { code: -32603, message: SERVER_RESTARTED, data: { code: "server_restarted" } } });
+// A gate wait that a move ends is a result to wait again, not an error, since the gates and their answers move with the store.
+const moved = (id: unknown, gateIds: string[], { from, to }: { from: string; to: string }) => ({
+  jsonrpc: "2.0",
+  id,
+  result: {
+    content: [{ type: "text", text: `Prism moved your personal Prism server from release ${from} to release ${to} during this wait, which ended it; your gates ${gateIds.join(", ")} and any answers to them are kept, so call wait_for_user_gate again with the same gate ids.` }],
+    structuredContent: { status: "server_moved", gateIds, from, to }
+  }
+});
+// The gate ids that a wait's arguments name, by gateIds or by one gateId.
+const waitedGates = (args: any): string[] => Array.isArray(args?.gateIds) ? args.gateIds.filter((id: unknown) => typeof id === "string") : typeof args?.gateId === "string" ? [args.gateId] : [];
 
 /** What a server says of a move once its start found one: the sentence for a session's release, and whether only a context of another release than its own hears it. */
 export type StartNote = { text: (plugin: string) => string; otherReleaseOnly: boolean };
@@ -354,7 +365,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (closing) throw stopping();
     const key = JSON.stringify(value.id);
     // The call is the session's from its arrival, so a cancel or an end while its context still starts stops it before it runs.
-    const call: any = { id: value.id, tool: value.params?.name, internal: null, resolve: null, cancelled: false, answered: null };
+    const call: any = { id: value.id, tool: value.params?.name, gateIds: waitedGates(value.params?.arguments), internal: null, resolve: null, cancelled: false, answered: null };
     const answered = new Promise<any>((resolve) => {
       call.resolve = (answer: any) => {
         if (answer === null) call.cancelled = true;
@@ -571,7 +582,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   // still running then answers that the connection was lost, as a crash would, because what it already wrote cannot be told, and its
   // context ends with the sessions.
   // Settles once every context's process has exited, with the server's listener still open for the answers.
-  async function close({ drainMs = null }: { drainMs?: number | null } = {}) {
+  async function close({ drainMs = null, move = null }: { drainMs?: number | null; move?: { from: string; to: string } | null } = {}) {
     closing = true;
     clearInterval(sweep);
     const calls = () => [...sessions.values()].flatMap((session) => [...session.calls.values()]);
@@ -586,7 +597,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
           context?.pending.delete(call.internal);
           context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The personal server is restarting." } });
         }
-        call.resolve(restarted(call.id));
+        call.resolve(move ? moved(call.id, call.gateIds, move) : restarted(call.id));
       }
     }
     // The drain time is read once the gate waits have ended, so they never wait for the person's settings file.

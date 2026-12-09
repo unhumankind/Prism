@@ -10,11 +10,10 @@ import { settled } from "./fixtures/wait.mjs";
 // A personal server that a plugin started moves itself, between calls, to a newer release of the Prism plugin that its harness installs:
 // it refuses the call that finds it before anything of it runs, hands over to the newer release's server, and that server tells each
 // session that reconnects what moved and where the newer skill text is; a move that cannot be made leaves the server on its release.
-// By default a gate wait in progress does not hold the move and ends as a restart ends it; the person's setting can make it wait.
+// By default a gate wait in progress does not hold the move and ends with a result that says the server moved; the person's setting can make it wait.
 
 const START = "0.0.1";
 const STOPPING = "This Prism server is stopping.";
-const RESTARTED = "Prism's personal server restarted during this call and ended it before it applied anything. Repeat the call.";
 const MISMATCH = /^This session's Prism plugin is release /;
 const serverMoved = (from, to, plugin, folder) => `Prism moved your personal Prism server from release ${from} to release ${to}, which answers this session's tool calls and runs its hooks from now on, while the skills this session loaded at its start stay of release ${plugin}. Before you follow a skill of this session, read its newer text in ${path.join(folder, "skills", "<skill>", "SKILL.md")}, and if a tool that the newer text names is not among this session's tools, start a new session to use it.`;
 const MOVED = /^Prism (moved|could not move) your personal Prism server /;
@@ -59,7 +58,7 @@ async function waitingSession(discovery, root) {
   const gate = asked.body.message.result.structuredContent.openedGates[0].id;
   const waiting = message(discovery, session, toolCall(4, "wait_for_user_gate", { initiative: "reports", gateIds: [gate] }, { progressToken: "w" }));
   await settled(async () => (await control(discovery, `/control/sessions/${session}/notifications?after=0`)).body.notifications, (list) => list?.length >= 1);
-  return { session, waiting };
+  return { session, gate, waiting };
 }
 const nextServer = (folder, pid) => settled(() => readDiscovery(folder.directory), (value) => value !== null && value.pid !== pid && value.handoff !== true && alive(value.pid));
 
@@ -81,16 +80,17 @@ test("§1 §2 §3 §5 a relayed session's server moves to the newer release betw
   assert.equal(movedNote(await host.call("list_reviewable_artifacts", { projectRoot: root })), null, "the notice is said once");
 });
 
-test("§1 §8 by default a gate wait in progress does not hold the move: it ends as a restart ends it, and the call that found the release is refused", async (context) => {
+test("§1 §8 by default a gate wait in progress does not hold the move: it ends with a result to wait again, and the call that found the release is refused", async (context) => {
   const { folder, root, home, discovery } = await served(context, { store: true });
-  const { waiting } = await waitingSession(discovery, root);
+  const { gate, waiting } = await waitingSession(discovery, root);
   await home.install("0.0.2");
   const other = await open(discovery, { cwd: root, projectDir: root });
   const refused = await call(discovery, other, 1, "list_reviewable_artifacts", { projectRoot: root });
   assert.deepEqual([refused.status, refused.body], [503, { message: STOPPING }]);
   const waited = await waiting;
   assert.equal(waited.status, 200, waited.raw);
-  assert.deepEqual(waited.body.message, { jsonrpc: "2.0", id: 4, error: { code: -32603, message: RESTARTED, data: { code: "server_restarted" } } }, "the agent is told to repeat the wait");
+  assert.equal(waited.body.message.error, undefined, waited.raw);
+  assert.deepEqual(waited.body.message.result.structuredContent, { status: "server_moved", gateIds: [gate], from: START, to: "0.0.2" }, "the agent is told to wait again");
   assert.equal((await nextServer(folder, discovery.pid))?.pluginVersion, "0.0.2");
 });
 
@@ -117,7 +117,7 @@ test("§8 a setting of another value counts as the default, so a gate wait does 
   const other = await open(discovery, { cwd: root, projectDir: root });
   const refused = await call(discovery, other, 1, "list_reviewable_artifacts", { projectRoot: root });
   assert.deepEqual([refused.status, refused.body], [503, { message: STOPPING }]);
-  assert.equal((await waiting).body.message.error.data.code, "server_restarted");
+  assert.equal((await waiting).body.message.result.structuredContent.status, "server_moved");
 });
 
 test("§1 §2 §3 a server moves only while it runs no call or hook, refuses the call that finds the newer release, and starts that release itself", async (context) => {
