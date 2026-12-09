@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import path from "node:path";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
 import { errorFields, log } from "../log.mjs";
@@ -11,8 +10,7 @@ import { readServerMove, readServerSettings } from "../workflow/personal-setting
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { killGroup } from "../workflow/verification.mjs";
 import { COMMAND_ENVIRONMENT_METHOD, MACHINE_VARIABLE, PERSONAL_CONTEXT_VARIABLE, RELEASE_NOTICE_VARIABLE, STORE_GIT_VARIABLE, helloVariable, storeGitValue } from "../machine-environment.mjs";
-import { HARNESSES } from "./harness-plugins.mjs";
-import { harnessOf as pluginCacheOf } from "../installed-releases.mjs";
+import { harnessOfPluginFolder } from "./harness-plugins.mjs";
 import { alignmentSentence, releaseNotice, serverNotRunNotice, toolUnavailable, withNotice } from "./plugin-releases.mjs";
 import { MOVE_NOTICE_MS } from "./release-move.mjs";
 
@@ -50,20 +48,13 @@ function statusError(status: number, message: string) {
 }
 
 const isObject = (value: unknown): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
-const sameFolder = (left: string, right: string) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 
 /**
  * Whether a session's plugin folder lies in the plugin cache of a harness that Prism knows: the cache's folder is the one that the
  * harness's variable names in the session's environment, else a folder of the harness's default name. Nothing is read from disk.
  */
 export function knownHarness({ pluginRoot, context }: { pluginRoot: string | null; context: { environment: Record<string, string> } }) {
-  if (pluginRoot === null || !path.isAbsolute(pluginRoot)) return false;
-  const cache = pluginCacheOf(pluginRoot);
-  if (cache === null) return false;
-  return HARNESSES.some((harness) => {
-    const named = context.environment[harness.folderVariable];
-    return named ? sameFolder(path.resolve(named), cache.home) : path.basename(cache.home) === harness.defaultFolder;
-  });
+  return harnessOfPluginFolder(pluginRoot, context.environment) !== null;
 }
 
 const stringOrNull = (value: unknown) => value === null || typeof value === "string";

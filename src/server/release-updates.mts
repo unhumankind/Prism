@@ -1,6 +1,9 @@
 import { mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { PLUGIN_ROOT, pluginVersion } from "./plugin-root.mjs";
+import { alignHarnesses, harnessEnvironment, harnessOfPluginFolder, listHarnesses, resultOf } from "./review/harness-plugins.mjs";
 import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
+import { resolveDefinition } from "./session/launch-hosts.mjs";
 import { writeAtomically } from "./workflow/artifact-store.mjs";
 import { readPersonalSettings } from "./workflow/personal-settings.mjs";
 
@@ -214,8 +217,89 @@ export async function lookUpIfDue({ directory, env = process.env, now = () => ne
   return { looked: true, busy: false, record: run.value };
 }
 
-/** The work of the release-update command: a lookup when one is due under the person's setting. Later work extends it to install. */
-export async function runReleaseUpdate({ env = process.env, now = () => new Date() }: { env?: NodeJS.ProcessEnv; now?: () => Date } = {}) {
+/** The last automatic install into one harness: the release it installed or tried, its outcome, the failed command's reason, and when. */
+export interface HarnessInstall { release: string; outcome: "installed" | "failed"; failure: string | null; at: string }
+
+/** The last automatic install into the harness of an id that a lookup record holds, or null. */
+export function installOf(record: ReleaseCheck | null, id: string): HarnessInstall | null {
+  const value = record?.installs?.[id];
+  if (!isObject(value) || !isStable(value.release) || !["installed", "failed"].includes(value.outcome) || typeof value.at !== "string") return null;
+  return { release: value.release, outcome: value.outcome, failure: typeof value.failure === "string" ? value.failure : null, at: value.at };
+}
+
+const sentence = (text: string) => text.trim().replace(/\.+$/, "");
+
+/**
+ * The harness that an automatic install changes for the plugin in `pluginFolder`, with its program, or the reason Prism cannot install into
+ * it: that Prism does not know the harness of the folder, or why the harness's program cannot run. Only the program's path is looked up.
+ */
+export async function installTarget(pluginFolder: string, env: NodeJS.ProcessEnv = process.env) {
+  const harness = harnessOfPluginFolder(path.resolve(pluginFolder), env);
+  if (harness === null) return { harness: null, reason: "Prism does not know this harness" };
+  const resolved = await resolveDefinition({ host: harness.id, label: harness.name, executable: harness.program }, harnessEnvironment(env));
+  if (!resolved.available || !resolved.command) return { harness, reason: sentence(resolved.reason ?? `${harness.name} cannot run`) };
+  return { harness, reason: null };
+}
+
+// Records one install of a harness in release-check.json, keeping everything else the record holds.
+async function recordInstall(directory: string, id: string, install: HarnessInstall) {
+  const current = await readReleaseCheck(directory);
+  if (current === null) return null;
+  const record = { ...current, installs: { ...current.installs, [id]: install } };
+  await writeReleaseCheck(directory, record);
+  return record;
+}
+
+/**
+ * Installs the newer release into the harness of the plugin in `pluginFolder`, as Settings > Harnesses aligns a harness to a release, with
+ * no confirmation, when the plugin runs a stable release and that harness has no preview: after each lookup, and otherwise only when the
+ * harness has no install of that release recorded, so a failed install is tried again only after the next lookup. Changes no other harness.
+ */
+async function installNewer({ directory, env, now, record, looked, pluginFolder, running }: { directory: string; env: NodeJS.ProcessEnv; now: () => Date; record: ReleaseCheck | null; looked: boolean; pluginFolder: string; running: string | null }) {
+  if (!isStable(running)) return null;
+  const newer = newerRelease({ latest: record?.latest ?? null, running, declined: await declinedRelease(directory) });
+  if (newer === null) return null;
+  const target = await installTarget(pluginFolder, env);
+  if (target.reason !== null || target.harness === null) return null;
+  const { id, name } = target.harness;
+  if (!looked && installOf(record, id)?.release === newer) return null;
+  const [entry] = await listHarnesses({ release: newer, directory, env, only: [id] });
+  // A program that vanished since is told to the session as the hook finds it; a preview, or a release past the newer one, is left as it is.
+  if (!entry || entry.state === "unavailable") return null;
+  const installed = entry.plugin?.release ?? null;
+  if (installed !== null && (!isStable(installed) || compareReleases(installed, newer) > 0)) return null;
+  let failure: string | null = null;
+  if (entry.state === "unreadable") failure = sentence(entry.reason ?? `Prism cannot read which Prism plugin ${name} has`);
+  else if (entry.state === "not-installed") failure = `${name} lists no installed Prism plugin of its own to update`;
+  else if (entry.state === "other-release") {
+    const [outcome] = await alignHarnesses({ entries: [entry], release: newer, directory, env });
+    const [after] = await listHarnesses({ release: newer, directory, env, only: [id] });
+    const result = resultOf(outcome, after, newer);
+    if (result.outcome !== "aligned") failure = sentence(result.message);
+  }
+  const install: HarnessInstall = { release: newer, outcome: failure === null ? "installed" : "failed", failure, at: now().toISOString() };
+  return { install, record: await recordInstall(directory, id, install) };
+}
+
+/**
+ * The work of the release-update command that a session's hook starts: while the person's setting is not off, a lookup when one is due,
+ * and under automatic, the install of a newer release into the harness of the plugin that runs it. At most one lookup or install runs at a
+ * time on the machine, so a command that finds one running does nothing.
+ */
+export async function runReleaseUpdate({ env = process.env, now = () => new Date(), pluginFolder = PLUGIN_ROOT, running = pluginVersion() }: { env?: NodeJS.ProcessEnv; now?: () => Date; pluginFolder?: string; running?: string | null } = {}) {
   const directory = applicationFolder(env);
-  return lookUpIfDue({ directory, env, now });
+  const { setting } = await releaseUpdatesSetting(env);
+  if (setting === "off") return { looked: false, busy: false, record: await readReleaseCheck(directory), install: null };
+  const run = await withReleaseLock(directory, async () => {
+    let record = await readReleaseCheck(directory);
+    let looked = false;
+    if (lookupDue(record, now())) {
+      record = await lookUpRelease({ directory, env, now });
+      looked = true;
+    }
+    const installed = setting === "automatic" ? await installNewer({ directory, env, now, record, looked, pluginFolder, running }) : null;
+    return { looked, record: installed?.record ?? record, install: installed?.install ?? null };
+  });
+  if (!run.ran) return { looked: false, busy: true, record: await readReleaseCheck(directory), install: null };
+  return { busy: false, ...run.value };
 }

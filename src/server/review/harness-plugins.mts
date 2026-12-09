@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { harnessOf as pluginCacheOf } from "../installed-releases.mjs";
 import { CREDENTIAL_VARIABLE } from "../machine-environment.mjs";
 import { commandLine } from "../session/launch-confirmation.mjs";
 import { resolveDefinition, strippedEnvironment } from "../session/launch-hosts.mjs";
@@ -142,6 +143,21 @@ export function harnessFolder(harness: Harness, env: NodeJS.ProcessEnv = process
 
 export const catalogFolder = (directory: string, id: string) => path.join(directory, CATALOG_FOLDER, id);
 
+/**
+ * The harness of a plugin folder: the harness whose folder holds the plugin cache <folder>/plugins/cache/<marketplace>/<plugin>/<release
+ * folder> that holds it, by the folder that the harness's variable in `environment` names, else by the harness's default folder name; null
+ * for a plugin folder anywhere else. Nothing is read from disk.
+ */
+export function harnessOfPluginFolder(pluginFolder: string | null, environment: Record<string, string | undefined> = process.env) {
+  if (pluginFolder === null || !path.isAbsolute(pluginFolder)) return null;
+  const cache = pluginCacheOf(pluginFolder);
+  if (cache === null) return null;
+  return HARNESSES.find((harness) => {
+    const named = environment[harness.folderVariable];
+    return named ? samePath(named, cache.home) : path.basename(cache.home) === harness.defaultFolder;
+  }) ?? null;
+}
+
 
 // After a program exits, its output is awaited this long at most, since a descendant may keep the pipes open.
 const OUTPUT_WAIT_MS = 1000;
@@ -212,12 +228,12 @@ function failure(words: Words, result: Awaited<ReturnType<typeof run>>, timedOut
   return `${commandLine(words)} failed: ${detail}`;
 }
 
-interface Context { release: string; directory: string; env?: NodeJS.ProcessEnv; installed?: Record<string, { folder: string }>; listMs?: number }
+interface Context { release: string; directory: string; env?: NodeJS.ProcessEnv; installed?: Record<string, { folder: string }>; listMs?: number; only?: string[] | null }
 
-/** Every harness in order as the listing of api/harnesses shows it, each with its resolved program for a change. */
-export async function listHarnesses({ release, directory, env = process.env, installed = {}, listMs = LIST_MS }: Context) {
+/** Every harness in order as the listing of api/harnesses shows it, each with its resolved program for a change; `only` keeps the harnesses it names. */
+export async function listHarnesses({ release, directory, env = process.env, installed = {}, listMs = LIST_MS, only = null }: Context) {
   const runEnv = harnessEnvironment(env);
-  return Promise.all(HARNESSES.map(async (harness) => {
+  return Promise.all(HARNESSES.filter((harness) => only === null || only.includes(harness.id)).map(async (harness) => {
     const folder = harnessFolder(harness, env);
     const base = { id: harness.id, name: harness.name, folder, installedByPrism: installed[harness.id]?.folder === folder };
     const resolved = await resolveDefinition({ host: harness.id, label: harness.name, executable: harness.program }, runEnv);

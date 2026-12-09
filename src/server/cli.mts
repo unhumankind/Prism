@@ -3,7 +3,7 @@ import { restartServer } from "./restart-server.mjs";
 import { nameProcess } from "./process-title.mjs";
 import { runReleaseUpdate } from "./release-updates.mjs";
 
-const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n       prism release-update\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\nrelease-update looks up the newest stable release of Prism when a lookup is due under your releaseUpdates setting.\n";
+const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n       prism release-update\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\nrelease-update looks up the newest stable release of Prism when a lookup is due under your releaseUpdates setting, and while it is automatic installs a newer release into the harness of this plugin.\n";
 
 // No opener on this machine took the URL, so the tab that could make changes never appeared.
 const OPEN_FAILED = "prism review: Prism could not open a browser on this machine, so no tab that can make changes opened; the URL above opens a tab that can only read, and the Prism log names each opener that failed.\n";
@@ -19,7 +19,7 @@ if (["-h", "--help", "help"].includes(command) || ["-h", "--help"].includes(arti
   await new Promise((resolve) => stream.write(text, resolve));
   process.exit(code);
 } else if (command === "release-update" && artifactPath === undefined) {
-  // A session's hook starts this command detached and never reads its output, so it reports nothing and only records the lookup.
+  // A session's hook starts this command detached and never reads its output, so it reports nothing and only records the lookup and any install.
   await runReleaseUpdate().catch(() => null);
   process.exit(0);
 } else if (command !== "review" || extra.length) {
