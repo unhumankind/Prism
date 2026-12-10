@@ -191,6 +191,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   let published: any = null;
   let idleSince = Date.now();
   let closing: any = null;
+  // Whether the page runs a harness change, an alignment or an update, which holds a move of this server until it ends.
+  let harnessChange = false;
   // One write session store serves every checkout's page, so a tab that switches checkouts keeps its write session.
   let writeSessions: any = null;
   // Opens a tab that can write for a read-only tab that asks, in the person's browser on this computer, which is the only one this app serves.
@@ -574,7 +576,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   // review page with it, as a change to the app's workspaces does. A change runs only after the person confirms it outside the browser.
   const serverRelease = () => String(pluginVersion ?? "unknown");
   const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
-  let harnessChange = false;
+  const RELEASE_LOCK_HELD = "Prism is already looking up or installing a release; wait until that ends.";
 
   async function harnessListing() {
     const release = serverRelease();
@@ -665,20 +667,31 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     harnessChange = true;
     try {
       const release = serverRelease();
-      try {
-        await confirmHarnessChange({ text: harnessChangeText({ release, harnesses: chosen.map(({ id, name, folder, change }) => ({ id, name, folder, commands: change!.commands })) }), env: harnessEnv() });
-      } catch (error) {
-        if (!(error instanceof LaunchError)) throw error;
-        sendJson(response, 409, { code: error.code, message: error.message });
+      // The alignment holds the machine's release lock, as an update does, so no background install changes a harness beside it.
+      const run = await withReleaseLock(directory, async () => {
+        try {
+          await confirmHarnessChange({ text: harnessChangeText({ release, harnesses: chosen.map(({ id, name, folder, change }) => ({ id, name, folder, commands: change!.commands })) }), env: harnessEnv() });
+        } catch (error) {
+          if (!(error instanceof LaunchError)) throw error;
+          return { status: 409, body: { code: error.code, message: error.message } as any };
+        }
+        const outcomes = await alignHarnesses({ entries: chosen, release, directory, env: harnessEnv() });
+        const after = await listHarnesses({ release, directory, env: harnessEnv() });
+        const results = outcomes.map((outcome) => resultOf(outcome, after.find((entry) => entry.id === outcome.id), release));
+        for (const result of results) {
+          if (result.outcome === "aligned") await recordAligned(directory, result.id, chosen.find((entry) => entry.id === result.id)!.folder, release).catch(() => null);
+        }
+        return { status: 200, body: { results } as any };
+      });
+      if (!run.ran) {
+        sendJson(response, 409, { code: "harness_change_running", message: RELEASE_LOCK_HELD });
         return;
       }
-      const outcomes = await alignHarnesses({ entries: chosen, release, directory, env: harnessEnv() });
-      const after = await listHarnesses({ release, directory, env: harnessEnv() });
-      const results = outcomes.map((outcome) => resultOf(outcome, after.find((entry) => entry.id === outcome.id), release));
-      for (const result of results) {
-        if (result.outcome === "aligned") await recordAligned(directory, result.id, chosen.find((entry) => entry.id === result.id)!.folder, release).catch(() => null);
+      if (run.value.status !== 200) {
+        sendJson(response, run.value.status, run.value.body);
+        return;
       }
-      sendJson(response, 200, { results, listing: (await harnessListing()).answer });
+      sendJson(response, 200, { ...run.value.body, listing: (await harnessListing()).answer });
     } finally {
       harnessChange = false;
     }

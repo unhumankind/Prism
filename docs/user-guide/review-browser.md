@@ -1522,7 +1522,7 @@ A harness whose program is not found is `unavailable`, one whose list fails, pri
 A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
 
 `POST api/harnesses/align` with `{ "harnesses": ["claude-code", "codex"], "release": "<server release>" }` installs or aligns the plugin of the server's own release in the named harnesses, also moving a newer plugin down to the server's release.
-It refuses a release other than the server's with `release_changed`, an unknown harness with `unknown_harness`, a harness that needs no change with `harness_unchanged`, and a second change while one runs with `harness_change_running`.
+It refuses a release other than the server's with `release_changed`, an unknown harness with `unknown_harness`, a harness that needs no change with `harness_unchanged`, and a second change while one runs, or a change while a lookup or a [background install](#install-newer-releases-in-the-background) runs on this computer, with `harness_change_running`.
 Then it asks you in a dialog outside the browser, as an agent install does, that names the release, each harness with its folder, and every command it will run, with **Cancel** as its default and **Set up** to go ahead.
 A cancelled or unanswered dialog, or a computer that cannot show one, changes nothing.
 After you confirm, Prism writes a catalog of the release in its own state folder, in `harness-catalog/claude-code` and `harness-catalog/codex`, pinned to the tag `prism--v<release>`, and points each harness's `prism` marketplace at it:
