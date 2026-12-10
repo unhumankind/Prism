@@ -1582,6 +1582,7 @@ It installs nothing while the session's plugin is a preview, or while the harnes
 The installed release reaches your personal Prism server and a session apart as their move to a newer release that the harness installs, and a new session loads its skills and hooks.
 
 Each install records its outcome for the harness under `installs` in `release-check.json`, as the release, `installed` or `failed`, the failed command's reason or `null`, and the time.
+A harness that it leaves as it is, because it has a preview or a later release or its program is no longer found, is recorded as `unchanged` for the release, so no turn starts the install again before the next lookup and no failure of an earlier try is told.
 
 The prompt hook tells each session once, from the last lookup's record, about a newer release it does not install:
 

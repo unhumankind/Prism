@@ -219,13 +219,17 @@ export async function lookUpIfDue({ directory, env = process.env, now = () => ne
   return { looked: true, busy: false, record: run.value };
 }
 
-/** The last automatic install into one harness: the release it installed or tried, its outcome, the failed command's reason, and when. */
-export interface HarnessInstall { release: string; outcome: "installed" | "failed"; failure: string | null; at: string }
+/**
+ * The last automatic install into one harness: the release it installed or tried, its outcome, the failed command's reason, and when.
+ * `unchanged` records a harness that the install left as it is, because it has a preview or a later release or its program vanished, so
+ * no turn starts the install again before the next lookup and no failure of an earlier try is told.
+ */
+export interface HarnessInstall { release: string; outcome: "installed" | "failed" | "unchanged"; failure: string | null; at: string }
 
 /** The last automatic install into the harness of an id that a lookup record holds, or null. */
 export function installOf(record: ReleaseCheck | null, id: string): HarnessInstall | null {
   const value = record?.installs?.[id];
-  if (!isObject(value) || !isStable(value.release) || !["installed", "failed"].includes(value.outcome) || typeof value.at !== "string") return null;
+  if (!isObject(value) || !isStable(value.release) || !["installed", "failed", "unchanged"].includes(value.outcome) || typeof value.at !== "string") return null;
   return { release: value.release, outcome: value.outcome, failure: typeof value.failure === "string" ? value.failure : null, at: value.at };
 }
 
@@ -267,9 +271,12 @@ async function installNewer({ directory, env, now, record, looked, pluginFolder,
   if (!looked && installOf(record, id)?.release === newer) return null;
   const [entry] = await listHarnesses({ release: newer, directory, env, only: [id] });
   // A program that vanished since is told to the session as the hook finds it; a preview, or a release past the newer one, is left as it is.
-  if (!entry || entry.state === "unavailable") return null;
-  const installed = entry.plugin?.release ?? null;
-  if (installed !== null && (!isStable(installed) || compareReleases(installed, newer) > 0)) return null;
+  // Either is recorded as unchanged, which replaces a failure of an earlier try and holds the install until the next lookup.
+  const installed = entry?.plugin?.release ?? null;
+  if (!entry || entry.state === "unavailable" || (installed !== null && (!isStable(installed) || compareReleases(installed, newer) > 0))) {
+    const install: HarnessInstall = { release: newer, outcome: "unchanged", failure: null, at: now().toISOString() };
+    return { install, record: await recordInstall(directory, id, install) };
+  }
   let failure: string | null = null;
   if (entry.state === "unreadable") failure = sentence(entry.reason ?? `Prism cannot read which Prism plugin ${name} has`);
   else if (entry.state === "not-installed") failure = `${name} lists no installed Prism plugin of its own to update`;
