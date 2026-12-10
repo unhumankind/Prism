@@ -534,13 +534,17 @@ export function confirmInstall({ text, env = process.env, platform = process.pla
 }
 
 /**
- * Confirms one change of the Prism plugin in the person's harnesses outside the page, every time, as an install of a coding agent does:
- * the dialog's default cancels, and it shares the one dialog slot of every other confirmation.
+ * Confirms one update of the Prism plugin to a newer release in the person's harnesses outside the page, every time, with **Update** to
+ * go ahead: the dialog's default cancels, and it shares the one dialog slot of every other confirmation.
  */
 export function confirmHarnessUpdate({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
   return confirmOnce({ text, env, platform, buttons: UPDATE_BUTTONS, declined: "You cancelled the update in the confirmation, so no harness changed.", unanswered: "Nobody answered the confirmation within 2 minutes, so no harness changed." });
 }
 
+/**
+ * Confirms one change of the Prism plugin in the person's harnesses outside the page, every time, as an install of a coding agent does:
+ * the dialog's default cancels, and it shares the one dialog slot of every other confirmation.
+ */
 export function confirmHarnessChange({ text, env = process.env, platform = process.platform }: { text: string; env?: NodeJS.ProcessEnv; platform?: any }) {
   return confirmOnce({ text, env, platform, buttons: HARNESS_BUTTONS, declined: "You cancelled the change in the confirmation, so no harness changed.", unanswered: "Nobody answered the confirmation within 2 minutes, so no harness changed." });
 }
