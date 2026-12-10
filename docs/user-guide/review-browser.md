@@ -1613,6 +1613,7 @@ The answer lists one result per harness in the order Settings shows them, with t
 - `updated`, with `<harness> now has the Prism plugin of release <N>.` and the steps left to you: in Claude Code, `Start a new Claude Code session to load the newer skills.`, and in Codex, `Trust Prism's hooks again through /hooks in Codex.` and `Start a new Codex session to load the newer skills.`
 - `failed`, with the failed command and the harness's own last error line, and no steps; send the same request naming that harness to retry it.
 - `unchanged`, for a harness on a preview: `<harness> has the Prism preview <P>, which Prism leaves unchanged.`
+- `unchanged`, for a harness that already has the newer release: `<harness> already has the Prism plugin of release <N>, which Prism leaves unchanged.`, and for one that has a later release, which the dialog does not name either: `<harness> has the Prism plugin of release <L>, later than release <N>, which Prism leaves unchanged.`
 
 It also answers `listing`, the answer of `GET api/release-updates` after the update.
 Before its first change, an update writes `release-update.json` in Prism's state folder, private to you, with the release the server ran, the release it updated to, the store format of the release it ran, the harnesses that updated, and the time, and it adds each harness as soon as that harness updated, as each retry to the same release does.

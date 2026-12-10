@@ -10,10 +10,11 @@ import { cachedPlugin, nextRelease, published, readUpdate, releaseSource } from 
 import { settled } from "./fixtures/wait.mjs";
 
 // A page's harness change, an alignment or an update, never runs beside a background install, holds a move of the personal server until
-// it ends, and records each harness as soon as it updated.
+// it ends, records each harness as soon as it updated, and leaves a harness that already has the newer release, or a later one, unchanged.
 
 const skip = POSIX ? false : "the stub harnesses and dialogs are POSIX scripts";
 const NEXT = nextRelease(RELEASE);
+const LATER = nextRelease(NEXT);
 
 async function served(context, machine) {
   const source = await releaseSource(context, published(NEXT));
@@ -22,7 +23,7 @@ async function served(context, machine) {
   const discovery = await startApp(folder, env);
   const headers = await writeHeaders(discovery, await writeSession(discovery));
   const post = (route, body) => pageRequest(discovery, route, { method: "POST", headers, body });
-  return { folder, discovery, post };
+  return { folder, discovery, post, update: (body) => post("api/release-updates/update", body) };
 }
 
 test("an alignment while a lookup or background install holds the release lock is refused before it asks or changes anything", { skip }, async (context) => {
@@ -40,6 +41,34 @@ test("an alignment while a lookup or background install holds the release lock i
   assert.equal(aligned.status, 200, aligned.raw);
   assert.equal(machine.state("claude").plugin.release, RELEASE);
   assert.equal(existsSync(lock), false, "the alignment gives the lock back");
+});
+
+test("an update leaves a harness on a later release out of its confirmation and unchanged", { skip }, async (context) => {
+  const machine = await harnessMachine(context);
+  await machine.setState("claude", readmeInstall(LATER));
+  await machine.setState("codex", readmeInstall(RELEASE));
+  const { folder, update } = await served(context, machine);
+  const answer = await update({ release: NEXT });
+  assert.equal(answer.status, 200, answer.raw);
+  assert.deepEqual(answer.body.results[0], { id: "claude-code", name: "Claude Code", outcome: "unchanged", release: LATER, message: `Claude Code has the Prism plugin of release ${LATER}, later than release ${NEXT}, which Prism leaves unchanged.`, steps: [] });
+  assert.deepEqual(answer.body.results.slice(1).map((result) => [result.id, result.outcome]), [["codex", "updated"]]);
+  assert.equal(machine.state("claude").plugin.release, LATER);
+  assert.equal(machine.commands().filter((line) => line.startsWith("claude") && !line.includes(" list")).length, 0);
+  const [dialog] = machine.dialogs();
+  assert.ok(!dialog.text.includes(machine.folders["claude-code"]), dialog.text);
+  assert.deepEqual((await readUpdate(folder.directory)).harnesses, ["codex"]);
+});
+
+test("an update reports a harness that already has the newer release as unchanged and does not record it", { skip }, async (context) => {
+  const machine = await harnessMachine(context);
+  await machine.setState("claude", readmeInstall(NEXT));
+  await machine.setState("codex", readmeInstall(RELEASE));
+  const { folder, update } = await served(context, machine);
+  const answer = await update({ release: NEXT });
+  assert.equal(answer.status, 200, answer.raw);
+  assert.deepEqual(answer.body.results[0], { id: "claude-code", name: "Claude Code", outcome: "unchanged", release: NEXT, message: `Claude Code already has the Prism plugin of release ${NEXT}, which Prism leaves unchanged.`, steps: [] });
+  assert.equal(answer.body.results[1].outcome, "updated");
+  assert.deepEqual((await readUpdate(folder.directory)).harnesses, ["codex"]);
 });
 
 // Codex's stub, wrapped so that each of its change commands first marks that it was reached and then waits for the test to let it go.

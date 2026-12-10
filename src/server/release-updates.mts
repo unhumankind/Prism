@@ -368,8 +368,8 @@ export async function recordUpdate(directory: string, { from, to, harnesses, now
 
 /**
  * How an update to `release` treats each harness of the listing, in list order: the ones that `ids` names, or by default every harness whose
- * Prism plugin is installed. A harness on a preview stays unchanged, one that has `release` already needs no change, one with a change is
- * changed, and any other that `ids` names fails with the reason the listing gives.
+ * Prism plugin is installed. A harness on a preview, one that has `release` already, and one that has a later release stay unchanged, as
+ * the background install leaves them, one with a change is changed, and any other that `ids` names fails with the reason the listing gives.
  */
 export function planUpdate(entries: HarnessEntry[], release: string, ids: string[] | null) {
   const chosen = entries.filter((entry) => ids === null ? entry.plugin !== null : ids.includes(entry.id));
@@ -377,6 +377,7 @@ export function planUpdate(entries: HarnessEntry[], release: string, ids: string
     const installed = entry.plugin?.release ?? null;
     if (installed !== null && !isStable(installed)) return { entry, kind: "preview" as const, reason: null };
     if (installed === release) return { entry, kind: "current" as const, reason: null };
+    if (installed !== null && compareReleases(installed, release) > 0) return { entry, kind: "later" as const, reason: null };
     if (entry.change !== null) return { entry, kind: "change" as const, reason: null };
     const reason = entry.reason ?? (entry.plugin === null ? `${entry.name} has no Prism plugin to update.` : `Prism offers no change for ${entry.name} now.`);
     return { entry, kind: "failed" as const, reason };
@@ -395,7 +396,12 @@ export function updateResult(planned: ReturnType<typeof planUpdate>[number], out
     return { ...base, outcome: "unchanged", release: preview, message: `${entry.name} has the Prism preview ${preview}, which Prism leaves unchanged.`, steps: [] as string[] };
   }
   if (planned.kind === "failed") return { ...base, outcome: "failed", release: entry.plugin?.release ?? null, message: planned.reason, steps: [] as string[] };
-  if (planned.kind === "current") return { ...base, outcome: "updated", release, message: `${entry.name} now has the Prism plugin of release ${release}.`, steps: remainingSteps(entry.id) };
+  // A harness that already has the release, or a later one, did not update, so it is neither told to start a new session nor recorded.
+  if (planned.kind === "current") return { ...base, outcome: "unchanged", release, message: `${entry.name} already has the Prism plugin of release ${release}, which Prism leaves unchanged.`, steps: [] as string[] };
+  if (planned.kind === "later") {
+    const later = entry.plugin!.release;
+    return { ...base, outcome: "unchanged", release: later, message: `${entry.name} has the Prism plugin of release ${later}, later than release ${release}, which Prism leaves unchanged.`, steps: [] as string[] };
+  }
   const result = resultOf({ id: entry.id, failure: outcome?.failure ?? null }, after, release);
   if (result.outcome !== "aligned") return { ...base, outcome: "failed", release: result.release, message: result.message, steps: [] as string[] };
   return { ...base, outcome: "updated", release: result.release, message: `${entry.name} now has the Prism plugin of release ${release}.`, steps: remainingSteps(entry.id) };
