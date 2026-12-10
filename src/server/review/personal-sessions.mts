@@ -149,9 +149,10 @@ export type StartNote = { text: (plugin: string) => string; otherReleaseOnly: bo
 export type Move = { release: string; folder: string };
 
 // A personal server that a plugin started, of the real plugin folder `root`, moves between calls to a newer release that its harness
-// installs: `onMove` starts the stop that hands over to it, `skip` holds the releases it never takes, and `startNote` is what each context
-// it opens soon after its start hears of a move.
-export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, skip = new Set(), startNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; skip?: Set<string>; startNote?: StartNote | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
+// installs: `onMove` starts the stop that hands over to it, `holding` says whether a change of the server's own, such as a page's harness
+// change, holds the move, `skip` holds the releases it never takes, and `startNote` is what each context it opens soon after its start
+// hears of a move.
+export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, holding = () => false, skip = new Set(), startNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; holding?: () => boolean; skip?: Set<string>; startNote?: StartNote | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const contexts = new Map<string, any>();
   // Contexts whose stop began, as an ended session's does, until their processes have exited, which the server's own stop waits for too.
@@ -427,8 +428,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
 
   // Every call of every session in progress, gate waits among them.
   const callsInProgress = () => [...sessions.values()].flatMap((session) => [...session.calls.values()]);
-  // Whether a hook or a call other than a gate wait runs, which always holds a move.
-  const busy = () => hooks.size > 0 || callsInProgress().some((call) => !ENDED_AT_STOP.has(call.tool));
+  // Whether a hook, a call other than a gate wait, or a change of the server's own runs, which always holds a move.
+  const busy = () => holding() || hooks.size > 0 || callsInProgress().some((call) => !ENDED_AT_STOP.has(call.tool));
   const waiting = () => callsInProgress().some((call) => ENDED_AT_STOP.has(call.tool));
 
   // A server that a plugin started looks for a newer installed release of its own plugin folder while it runs no hook and no call but

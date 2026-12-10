@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { startApp, stateFolder } from "./fixtures/personal-server.mjs";
+import { control, hello, project, startApp, stateFolder } from "./fixtures/personal-server.mjs";
+import { startAppFrom } from "./fixtures/plugin-release.mjs";
 import { POSIX, RELEASE, harnessMachine, pageRequest, readmeInstall, writeHeaders, writeSession } from "./fixtures/harness-tools.mjs";
-import { nextRelease, published, releaseSource } from "./fixtures/release-source.mjs";
+import { cachedPlugin, nextRelease, published, readUpdate, releaseSource } from "./fixtures/release-source.mjs";
+import { settled } from "./fixtures/wait.mjs";
 
-// A page's harness change, an alignment or an update, never runs beside a lookup or a background install.
+// A page's harness change, an alignment or an update, never runs beside a background install, holds a move of the personal server until
+// it ends, and records each harness as soon as it updated.
 
 const skip = POSIX ? false : "the stub harnesses and dialogs are POSIX scripts";
 const NEXT = nextRelease(RELEASE);
@@ -37,4 +40,54 @@ test("an alignment while a lookup or background install holds the release lock i
   assert.equal(aligned.status, 200, aligned.raw);
   assert.equal(machine.state("claude").plugin.release, RELEASE);
   assert.equal(existsSync(lock), false, "the alignment gives the lock back");
+});
+
+// Codex's stub, wrapped so that each of its change commands first marks that it was reached and then waits for the test to let it go.
+const heldCodex = (reached, go) => `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const argv = process.argv.slice(2);
+if (!argv.includes("list")) {
+  fs.writeFileSync(${JSON.stringify(reached)}, "reached");
+  const until = Date.now() + 120000;
+  while (!fs.existsSync(${JSON.stringify(go)}) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+}
+const result = require("node:child_process").spawnSync(path.join(__dirname, "real", "codex"), argv, { stdio: "inherit" });
+process.exit(result.status ?? 1);
+`;
+
+test("a server whose own harness updated first does not move while the update changes the next harness, and records each harness at once", { skip }, async (context) => {
+  const START = "1.0.0";
+  const NEWER = "1.1.0";
+  const machine = await harnessMachine(context, { claudeFolder: "claude-config" });
+  await machine.setState("claude", readmeInstall(START));
+  await machine.setState("codex", readmeInstall(START));
+  const bin = path.join(machine.parent, "bin");
+  await mkdir(path.join(bin, "real"));
+  await rename(path.join(bin, "codex"), path.join(bin, "real", "codex"));
+  const reached = path.join(machine.parent, "codex-reached");
+  const go = path.join(machine.parent, "codex-go");
+  await writeFile(path.join(bin, "codex"), heldCodex(reached, go));
+  await chmod(path.join(bin, "codex"), 0o755);
+  const source = await releaseSource(context, published(NEWER));
+  const folder = await stateFolder(context);
+  const root = await cachedPlugin(context, machine.folders["claude-code"], START);
+  const discovery = await startAppFrom(root, folder, { ...machine.env, ...source.env });
+  const headers = await writeHeaders(discovery, await writeSession(discovery));
+  const updating = pageRequest(discovery, "api/release-updates/update", { method: "POST", headers, body: { release: NEWER } });
+  await settled(() => existsSync(reached), true, { timeout: 60000 });
+  assert.equal(machine.state("claude").plugin.release, NEWER, "the server's own harness updated first");
+  assert.deepEqual((await readUpdate(folder.directory))?.harnesses, ["claude-code"], "the harness that updated is recorded at once");
+  // The server's own harness now holds the newer release, which a session's call would otherwise move the server to.
+  await cachedPlugin(context, machine.folders["claude-code"], NEWER);
+  const { root: projectRoot } = await project(context);
+  const opened = await control(discovery, "/control/sessions", { method: "POST", body: hello({ cwd: projectRoot, projectDir: projectRoot }, { release: START }) });
+  assert.equal(opened.status, 200, opened.raw);
+  const call = await control(discovery, `/control/sessions/${opened.body.session}/messages`, { method: "POST", body: { message: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_reviewable_artifacts", arguments: { projectRoot } } } } });
+  assert.equal(call.status, 200, `the server answers instead of moving: ${call.raw}`);
+  await writeFile(go, "go");
+  const answer = await updating;
+  assert.equal(answer.status, 200, answer.raw);
+  assert.deepEqual(answer.body.results.map((result) => [result.id, result.outcome]), [["claude-code", "updated"], ["codex", "updated"]]);
+  assert.deepEqual((await readUpdate(folder.directory)).harnesses, ["claude-code", "codex"]);
 });

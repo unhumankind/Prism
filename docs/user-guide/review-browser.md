@@ -1453,7 +1453,7 @@ A hook of a session apart runs the release that the host started it from, which 
 A session that the personal server answers never moves this way.
 
 Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
-It looks for one when a tool call or a hook of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
+It looks for one when a tool call or a hook of any session arrives while it runs no hook, no call other than `wait_for_user_gate` calls, and no alignment or update of a harness from Settings.
 It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
 When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
 A refused hook goes to the next server only within its own time budget of 3 seconds, or 10 seconds for a session-start hook, and otherwise ends without output and says on stderr that the server is stopping, as a hook the server lacks does.
@@ -1615,8 +1615,8 @@ The answer lists one result per harness in the order Settings shows them, with t
 - `unchanged`, for a harness on a preview: `<harness> has the Prism preview <P>, which Prism leaves unchanged.`
 
 It also answers `listing`, the answer of `GET api/release-updates` after the update.
-Before its first change, an update writes `release-update.json` in Prism's state folder, private to you, with the release the server ran, the release it updated to, the store format of the release it ran, the harnesses that updated, and the time, and each retry to the same release adds the harnesses that then updated.
-Once the harness that started your personal Prism server has the newer release, the server moves to it between two tool calls, as it moves to any newer release that its harness installs.
+Before its first change, an update writes `release-update.json` in Prism's state folder, private to you, with the release the server ran, the release it updated to, the store format of the release it ran, the harnesses that updated, and the time, and it adds each harness as soon as that harness updated, as each retry to the same release does.
+Once the harness that started your personal Prism server has the newer release, the server moves to it between two tool calls after the update ends, as it moves to any newer release that its harness installs.
 
 ## Logs
 

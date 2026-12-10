@@ -215,6 +215,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     startNote,
     // A move stops this server as a restart does, with the newer release's folder as the successor that the handoff names.
     onMove: (target) => void close({ handoff: true, successor: target.folder, move: target }),
+    holding: () => harnessChange,
     onLive: (session, projectDir, expiresAt, open) => {
       void projectFor(projectDir).then(async (project: any) => {
         // A session that ended while its project was looked up leaves no lease behind.
@@ -751,16 +752,20 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
           }
           await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: [] });
         }
-        const outcomes = changing.length > 0 ? await alignHarnesses({ entries: changing.map(({ entry }) => entry), release, directory, env }) : [];
-        const after = changing.length > 0 ? await listHarnesses({ release, directory, env, only: changing.map(({ entry }) => entry.id) }) : [];
-        const results = plan.map((item) => updateResult(item, outcomes.find((outcome) => outcome.id === item.entry.id) ?? null, after.find((entry) => entry.id === item.entry.id), release));
-        if (changing.length > 0) {
-          await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: results.filter((result) => result.outcome === "updated").map((result) => result.id) });
+        // Each harness that updated is recorded at once, so the record names it even when this server moves or stops before the last change ends.
+        const changed = new Map<string, ReturnType<typeof updateResult>>();
+        for (const item of changing) {
+          const [outcome] = await alignHarnesses({ entries: [item.entry], release, directory, env });
+          const [after] = await listHarnesses({ release, directory, env, only: [item.entry.id] });
+          const result = updateResult(item, outcome ?? null, after, release);
+          changed.set(item.entry.id, result);
+          if (result.outcome === "updated") await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: [result.id] });
         }
+        const results = plan.map((item) => changed.get(item.entry.id) ?? updateResult(item, null, undefined, release));
         return { status: 200, body: { results } };
       });
       if (!run.ran) {
-        sendJson(response, 409, { code: "harness_change_running", message: "Prism is already looking up or installing a release; wait until that ends." });
+        sendJson(response, 409, { code: "harness_change_running", message: RELEASE_LOCK_HELD });
         return;
       }
       if (run.value.status !== 200) {
