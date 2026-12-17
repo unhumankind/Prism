@@ -346,6 +346,12 @@ test("no Prism tool lets an agent launch, resume, or stop a session", async (t) 
 });
 
 test("Codex forwards the launch variable to Prism's server", async () => {
-  const definition = JSON.parse(await readFile(path.join(ROOT, ".codex-mcp.json"), "utf8"));
-  assert.ok(definition.mcpServers["prism-review"].env_vars.includes("PRISM_LAUNCH"));
+  const { relayHello } = await import("../../dist/server/relay-connection.mjs");
+  const hello = relayHello({
+    release: null,
+    client: { name: "Codex (prism-cli)", version: "1.0.0" },
+    hostSession: null,
+    env: { ...process.env, PRISM_LAUNCH: "launch-smoke-1" }
+  });
+  assert.equal(hello.context.environment.PRISM_LAUNCH, "launch-smoke-1");
 });

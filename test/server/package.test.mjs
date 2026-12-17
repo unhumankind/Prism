@@ -14,51 +14,25 @@ async function json(relativePath) {
   return JSON.parse(await readFile(new URL(`../../${relativePath}`, import.meta.url), "utf8"));
 }
 
-test("uses host-specific portable MCP launch paths", async () => {
+test("exposes Prism tools as CLI binaries with no MCP servers in any host manifest", async () => {
   const claudeManifest = await json(".claude-plugin/plugin.json");
-  const claudeMcp = await json(".claude-mcp.json");
   const codexManifest = await json(".codex-plugin/plugin.json");
-  const codexMcp = await json(".codex-mcp.json");
   const antigravityMcp = await json("mcp_config.json");
 
-  assert.equal(claudeManifest.mcpServers, "./.claude-mcp.json");
-  assert.deepEqual(claudeMcp.mcpServers["prism-review"], {
-    command: "node",
-    args: ["${CLAUDE_PLUGIN_ROOT}/dist/server/mcp.mjs"],
-    // Its own tool timeout overrides a short MCP_TOOL_TIMEOUT, such as a cloud session's, so a gate wait reaches the background handoff.
-    timeout: 100000000,
-    env: { NODE_USE_ENV_PROXY: "1", PRISM_TOOL_TIMEOUT_MS: "100000000" }
-  });
-  assert.equal(codexManifest.mcpServers, "./.codex-mcp.json");
-  assert.deepEqual(codexMcp.mcpServers["prism-review"], {
-    // Windows cannot run a script by its #! line, so Codex starts the launcher through Node on every platform.
-    command: "node",
-    args: ["./dist/server/mcp.mjs"],
-    cwd: ".",
-    env: { NODE_USE_ENV_PROXY: "1" },
-    // Codex passes a plugin's MCP server only basic variables, so the app folder settings, the launch, and a migration run's scope must be forwarded by name.
-    env_vars: ["PRISM_REVIEW_APP_DIR", "XDG_STATE_HOME", "LOCALAPPDATA", "PRISM_LAUNCH", "PRISM_MIGRATION_RUN", "PRISM_MIGRATION_PROJECT", "PRISM_REVIEW_APP_REACHABLE"]
-  });
-  assert.deepEqual(Object.keys(antigravityMcp), ["mcpServers"]);
-  assert.deepEqual(Object.keys(antigravityMcp.mcpServers), ["prism-review"]);
-  assert.deepEqual(antigravityMcp.mcpServers["prism-review"], {
-    command: "node",
-    args: ["${PLUGIN_ROOT}/dist/server/mcp.mjs"],
-    timeoutSeconds: 3600,
-    env: {
-      NODE_USE_ENV_PROXY: "1",
-      PRISM_TOOL_TIMEOUT_MS: "3600000"
-    },
-    tools: {
-      wait_for_user_gate: {
-        background: "always"
-      }
-    }
-  });
-  assert.equal(
-    antigravityMcp.mcpServers["prism-review"].env.PRISM_TOOL_TIMEOUT_MS,
-    String(antigravityMcp.mcpServers["prism-review"].timeoutSeconds * 1000)
-  );
+  assert.equal(Object.hasOwn(claudeManifest, "mcpServers"), false);
+  assert.equal(Object.hasOwn(codexManifest, "mcpServers"), false);
+  await assert.rejects(access(new URL("../../.claude-mcp.json", import.meta.url)), { code: "ENOENT" });
+  await assert.rejects(access(new URL("../../.codex-mcp.json", import.meta.url)), { code: "ENOENT" });
+  assert.deepEqual(antigravityMcp, { mcpServers: {} });
+  assert.equal(PACKAGE_ENTRIES.includes(".claude-mcp.json"), false);
+  assert.equal(PACKAGE_ENTRIES.includes(".codex-mcp.json"), false);
+
+  await access(new URL("../../dist/server/cli.mjs", import.meta.url));
+  await access(new URL("../../dist/server/bin/prism.cmd", import.meta.url));
+  const prismStat = await stat(new URL("../../dist/server/bin/prism", import.meta.url));
+  if (process.platform !== "win32") {
+    assert.ok((prismStat.mode & 0o111) !== 0, "dist/server/bin/prism must be executable");
+  }
 });
 
 test("keeps the plugin MCP definition out of project MCP config", async () => {
@@ -244,6 +218,10 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
     assert.ok(names(event).includes("keep-orchestrator-role"), event);
   }
   assert.deepEqual(hooksOf("PreToolUse").filter((hook) => hook.name === "keep-orchestrator-role").map((hook) => hook.entry.matcher), ["Skill"]);
+  const agentMatchers = hooksOf("PreToolUse").filter((hook) => hook.name === "record-call-agent").map((hook) => hook.entry.matcher);
+  assert.equal(agentMatchers.length, 1);
+  assert.match(agentMatchers[0], /\bBash\b/);
+  assert.match(agentMatchers[0], /\bexec_command\b/);
   // The host question tools of Claude Code and Codex are refused while the asking session has an unanswered Prism gate.
   assert.deepEqual(hooksOf("PreToolUse").filter((hook) => hook.name === "keep-questions-in-gates").map((hook) => hook.entry.matcher), ["^(AskUserQuestion|request_user_input)$"]);
   // Codex clamps a SessionEnd hook to 3 seconds and warns about any longer timeout.

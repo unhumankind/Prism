@@ -46,7 +46,7 @@
         ]
       },
       {
-        "matcher": "^(call_mcp_tool|mcp_.*prism-review.*)$",
+        "matcher": "^(call_mcp_tool|mcp_.*prism-review.*|run_command)$",
         "hooks": [
           {
             "type": "command",

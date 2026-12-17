@@ -35,7 +35,7 @@ Onboarding covers every topic in the interview, while migration and amendment co
 | Tracker and commits | The tracker, its labels, commit scopes, and conventions; for GitHub, whether the repository has a GitHub remote and `gh` is available. |
 | Interaction | The person's [personal settings](../workflow/SKILL.md#common-terms) `interactionStyle`, `reviewBrowser`, `reviewBrowserOnStart`, and `sessionOffer`. |
 | Constraints | Project prohibitions and sign-off requirements. |
-| Repository intelligence | `repositoryIntelligence.codenibCommand`: an absolute executable path when CodeNib is outside the Prism MCP process `PATH`, otherwise null. |
+| Repository intelligence | `repositoryIntelligence.codenibCommand`: an absolute executable path when CodeNib is outside the Prism process `PATH`, otherwise null. |
 
 - When the topic is Components, call `get_roadmap` and read its `components`:
   - When `components.proposal` is present, show the person this [component proposal](../workflow/SKILL.md#common-terms): its `markdown` block, its `skipped` manifests, and, when present, its `problem`, the refusal the block meets until it changes.

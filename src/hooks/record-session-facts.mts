@@ -14,6 +14,7 @@ import { codexSessionDirectory, writeCodexSession } from "../server/session/agen
 import { holderOf } from "../server/workflow/slice-claims.mjs";
 import { apartLines, normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 import { releaseNotice } from "../server/machine-environment.mjs";
+import { pluginPath } from "../server/plugin-root.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = new Set(["SessionStart", "UserPromptSubmit"]);
@@ -87,11 +88,11 @@ export async function recordSessionFacts({
     await writeCodexSession({ holder: holderOf(hookInput.session_id), directory: codexSessionDirectory({ ...process.env, ...environment }) }).catch(() => {});
   }
   const dataDirectory = environment.PLUGIN_DATA || environment.CLAUDE_PLUGIN_DATA;
+  const hookEventName = typeof hookInput.hook_event_name === "string" ? hookInput.hook_event_name : null;
   let hookOutput = null;
   if (dataDirectory && (capture.record || claudeCodeSessionDigest)) {
     if (capture.record) await writeHostSessionFacts(capture.record, { dataDirectory });
     const sessionDigest = capture.record?.sessionDigest ?? claudeCodeSessionDigest;
-    const hookEventName = typeof hookInput.hook_event_name === "string" ? hookInput.hook_event_name : null;
     if (CONTEXT_EVENTS.has(hookEventName)) {
       hookOutput = {
         hookSpecificOutput: {
@@ -101,13 +102,21 @@ export async function recordSessionFacts({
       };
     }
   }
-  return { ...capture, hookOutput };
+  let cliHint: string | null = null;
+  if (hookEventName === "SessionStart" && !hookInput.agent_id && !antigravitySubagent && !hookInput.subagent) {
+    const prismCommand = pluginPath("dist", "server", "bin", "prism");
+    const isCodex = capture.record?.host?.harness === "codex-cli" || Boolean(environment.CODEX_VERSION || environment.CODEX_THREAD_ID);
+    cliHint = (hookInput.antigravity || isCodex)
+      ? `Prism tools run as CLI commands via ${prismCommand}: run "${prismCommand} tools" to list tools, "${prismCommand} help <tool>" for parameters, and batch multiple calls in one bash script or "${prismCommand} batch".`
+      : `Prism tools run as CLI commands via prism (or ${prismCommand}): run "prism tools" to list tools, "prism help <tool>" for parameters, and batch multiple Prism calls in one shell script or "prism batch".`;
+  }
+  return { ...capture, hookOutput, cliHint };
 }
 
 // A session served apart from the personal server learns it once, at its start, as its own line of the context this hook adds, and so
 // does a session of another plugin release than the personal server's, whose sentence is the last line.
-function withStartLines(hookOutput: any, event: unknown) {
-  const lines = event === "SessionStart" ? [...apartLines(), ...(releaseNotice ? [releaseNotice] : [])] : [];
+function withStartLines(hookOutput: any, event: unknown, cliHint: string | null = null) {
+  const lines = event === "SessionStart" ? [...(cliHint ? [cliHint] : []), ...apartLines(), ...(releaseNotice ? [releaseNotice] : [])] : [];
   if (!lines.length) return hookOutput;
   const added = hookOutput?.hookSpecificOutput?.additionalContext;
   return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...(added ? [added] : []), ...lines].join("\n") } };
@@ -118,13 +127,16 @@ export async function hookText(input: NodeJS.ReadableStream) {
   const written: string[] = [];
   let event: unknown = null;
   let hookOutput = null;
+  let cliHint: string | null = null;
   try {
     const text = await readHookInput(input);
     try { event = normalizeHookInput(JSON.parse(text))?.hook_event_name; } catch {}
-    hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
+    const captured = await recordSessionFacts({ input: Readable.from([text]) });
+    hookOutput = captured.hookOutput;
+    cliHint = captured.cliHint ?? null;
   } catch {
   }
-  const output = withStartLines(hookOutput, event);
+  const output = withStartLines(hookOutput, event, cliHint);
   if (output) written.push(`${JSON.stringify(output)}\n`);
   return written.join("");
 }
