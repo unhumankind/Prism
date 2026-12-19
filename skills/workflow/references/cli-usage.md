@@ -9,12 +9,16 @@ Run `prism` directly when the session hook adds it to `PATH` (as in Claude Code)
 When the session start notice names a path such as `<plugin>/dist/server/bin/prism`, save it in a shell variable or invoke it directly in your script.
 
 ```bash
-# Discover tools and inspect one tool's parameters on demand
+# Discover tools and inspect parameters or one operation on demand
 prism tools
 prism tools artifact
 prism help update_coordination_state
-prism help update_coordination_state --schema
+prism help update_coordination_state --field changes.gateOperations
+prism help update_coordination_state --op ask
+prism help update_coordination_state --op ask --schema
 ```
+
+Use `--field <path>` or `--op <name>` with `prism help` to narrow large schemas to a single field or operation variant, and `--schema` outputs compact JSON (add `--pretty` for indentation).
 
 ## Invoking a tool
 

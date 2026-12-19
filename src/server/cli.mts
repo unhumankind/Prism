@@ -8,7 +8,9 @@ import {
   formatToolCatalog,
   formatToolHelp,
   hasMissingRequiredArgs,
+  isHelpInvocation,
   parseBatchInvocation,
+  parseHelpCommand,
   parseToolInvocation,
   resolveTool,
   type ToolDefinition
@@ -20,7 +22,7 @@ const USAGE =
   "       prism review --workspaces\n" +
   "       prism restart-server\n" +
   "       prism tools [filter]\n" +
-  "       prism help <tool> [--schema]\n" +
+  "       prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]\n" +
   "       prism batch [--input <file|->] [--json '<calls>'] [--stop-on-error]\n" +
   "       prism <tool> [--flags] [--json '<object>'] [--input <file|->]\n\n" +
   "Opens the Prism review browser for the project in the current directory.\n" +
@@ -160,23 +162,45 @@ if (
 ) {
   process.stdout.write(USAGE);
 } else if (command === "help") {
-  const helpArgs = rawArgs.slice(1);
-  const schemaOnly = helpArgs.includes("--schema");
-  const target = helpArgs.find((arg) => arg !== "--schema" && arg !== "-h" && arg !== "--help");
-  if (!target) {
-    process.stdout.write(USAGE);
-  } else if (target === "batch") {
-    process.stdout.write(formatBatchHelp());
-  } else if (target === "tools" || target === "list" || target === "review" || target === "restart-server") {
-    process.stdout.write(USAGE);
-  } else {
-    const tool = resolveTool(target);
-    if (!tool) {
-      process.stderr.write(`Unknown tool "${target}". Run "prism tools" to list available tools.\n`);
-      await flushAndExit(2);
+  try {
+    const parsed = parseHelpCommand(rawArgs.slice(1));
+    if (!parsed.target) {
+      process.stdout.write(USAGE);
+    } else if (
+      parsed.target === "batch" ||
+      parsed.target === "tools" ||
+      parsed.target === "list" ||
+      parsed.target === "review" ||
+      parsed.target === "restart-server"
+    ) {
+      if (parsed.field !== undefined || parsed.op !== undefined || parsed.schemaOnly) {
+        throw new CliUsageError(
+          `Options --field, --op, and --schema only apply to workflow tools, not "${parsed.target}".`
+        );
+      }
+      process.stdout.write(parsed.target === "batch" ? formatBatchHelp() : USAGE);
     } else {
-      process.stdout.write(formatToolHelp(tool, { schemaOnly }));
+      const tool = resolveTool(parsed.target);
+      if (!tool) {
+        process.stderr.write(`Unknown tool "${parsed.target}". Run "prism tools" to list available tools.\n`);
+        await flushAndExit(2);
+      } else {
+        process.stdout.write(
+          formatToolHelp(tool, {
+            schemaOnly: parsed.schemaOnly,
+            field: parsed.field,
+            op: parsed.op,
+            pretty: parsed.pretty
+          })
+        );
+      }
     }
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      process.stderr.write(`${error.message}\n`);
+      await flushAndExit(2);
+    }
+    throw error;
   }
 } else if (command === "tools" || command === "list") {
   const toolsArgs = rawArgs.slice(1);
@@ -272,17 +296,31 @@ if (
   if (tool) {
     const toolArgv = rawArgs.slice(1);
     try {
-      if (toolArgv.includes("-h") || toolArgv.includes("--help") || (toolArgv.length === 1 && toolArgv[0] === "--schema")) {
+      if (isHelpInvocation(tool, toolArgv)) {
         const parsed = parseToolInvocation(tool, toolArgv, { cwd: process.cwd() });
         if (parsed.kind === "help") {
-          process.stdout.write(formatToolHelp(tool, { schemaOnly: parsed.schemaOnly }));
+          process.stdout.write(
+            formatToolHelp(tool, {
+              schemaOnly: parsed.schemaOnly,
+              field: parsed.field,
+              op: parsed.op,
+              pretty: parsed.pretty
+            })
+          );
           await flushAndExit(0);
         }
       }
       const stdinText = await readToolStdin(tool, toolArgv);
       const parsed = parseToolInvocation(tool, toolArgv, { stdinText, cwd: process.cwd() });
       if (parsed.kind === "help") {
-        process.stdout.write(formatToolHelp(tool, { schemaOnly: parsed.schemaOnly }));
+        process.stdout.write(
+          formatToolHelp(tool, {
+            schemaOnly: parsed.schemaOnly,
+            field: parsed.field,
+            op: parsed.op,
+            pretty: parsed.pretty
+          })
+        );
         await flushAndExit(0);
       } else {
         const exitCode = await runCliTool(tool, parsed.args, parsed);

@@ -135,6 +135,30 @@ test("resolves snake_case and kebab-case tools and parses schema flags, JSON, ar
   const helpParsed = parseToolInvocation(toolSnake, ["--help", "--schema"], { cwd: projectRoot });
   assert.deepEqual(helpParsed, { kind: "help", schemaOnly: true });
 
+  const scopedHelpParsed = parseToolInvocation(
+    toolSnake,
+    ["--help", "--field", "changes.gateOperations", "--op", "ask"],
+    { cwd: projectRoot }
+  );
+  assert.deepEqual(scopedHelpParsed, {
+    kind: "help",
+    schemaOnly: false,
+    field: "changes.gateOperations",
+    op: "ask"
+  });
+
+  const scopedSchemaParsed = parseToolInvocation(
+    toolSnake,
+    ["--schema", "--field", "changes.gateOperations", "--pretty"],
+    { cwd: projectRoot }
+  );
+  assert.deepEqual(scopedSchemaParsed, {
+    kind: "help",
+    schemaOnly: true,
+    field: "changes.gateOperations",
+    pretty: true
+  });
+
   // Missing required parameters throw CliUsageError (exit code 2).
   assert.throws(() => parseToolInvocation(toolSnake, [], { cwd: projectRoot }), CliUsageError);
 
@@ -173,9 +197,122 @@ test("supports tools catalog, per-tool help/schema, usage errors, and existing C
 
   const schemaOut = await execCommand(PRISM_BIN, ["help", "get_roadmap", "--schema"], { cwd });
   assert.equal(schemaOut.code, 0);
+  assert.ok(!schemaOut.stdout.includes("\n  "));
   const schema = JSON.parse(schemaOut.stdout);
   assert.equal(schema.name, "get_roadmap");
   assert.equal(schema.inputSchema.type, "object");
+  assert.equal(schema.description, undefined);
+
+  const prettySchemaOut = await execCommand(PRISM_BIN, ["help", "get_roadmap", "--schema", "--pretty"], { cwd });
+  assert.equal(prettySchemaOut.code, 0);
+  assert.ok(prettySchemaOut.stdout.includes("\n  "));
+  assert.equal(JSON.parse(prettySchemaOut.stdout).name, "get_roadmap");
+
+  const initSchema = await execCommand(PRISM_BIN, ["help", "update_initiative", "--schema"], { cwd });
+  assert.equal(initSchema.code, 0, initSchema.stderr);
+  assert.ok(Buffer.byteLength(initSchema.stdout, "utf8") < 15_000);
+  assert.equal(JSON.parse(initSchema.stdout).name, "update_initiative");
+
+  const coordSchema = await execCommand(PRISM_BIN, ["help", "update_coordination_state", "--schema"], { cwd });
+  assert.equal(coordSchema.code, 0, coordSchema.stderr);
+  assert.ok(Buffer.byteLength(coordSchema.stdout, "utf8") < 16_000);
+  assert.equal(JSON.parse(coordSchema.stdout).name, "update_coordination_state");
+
+  const askSchemaOut = await execCommand(
+    PRISM_BIN,
+    ["help", "update_coordination_state", "--field", "changes.gateOperations", "--op", "ask", "--schema"],
+    { cwd }
+  );
+  assert.equal(askSchemaOut.code, 0, askSchemaOut.stderr);
+  assert.ok(Buffer.byteLength(askSchemaOut.stdout, "utf8") < 4_000);
+  const askSchema = JSON.parse(askSchemaOut.stdout);
+  assert.equal(askSchema.field, "changes.gateOperations");
+  assert.equal(askSchema.op, "ask");
+  assert.equal(askSchema.schema.properties.op.const, "ask");
+
+  const coordHelp = await execCommand(PRISM_BIN, ["help", "update_coordination_state"], { cwd });
+  assert.equal(coordHelp.code, 0, coordHelp.stderr);
+  assert.match(coordHelp.stdout, /changes\.activeOperations: start, update, finish, release/);
+  assert.match(coordHelp.stdout, /changes\.gateOperations: ask, decide, resolve/);
+
+  const initHelp = await execCommand(PRISM_BIN, ["help", "update_initiative"], { cwd });
+  assert.equal(initHelp.code, 0, initHelp.stderr);
+  assert.match(initHelp.stdout, /Operations \(inspect with --op <name>\): create, split,/);
+
+  const gateOpsHelp = await execCommand(
+    PRISM_BIN,
+    ["help", "update_coordination_state", "--field", "changes.gateOperations"],
+    { cwd }
+  );
+  assert.equal(gateOpsHelp.code, 0, gateOpsHelp.stderr);
+  assert.match(gateOpsHelp.stdout, /op="ask"/);
+  assert.match(gateOpsHelp.stdout, /op="decide"/);
+  assert.match(gateOpsHelp.stdout, /op="resolve"/);
+
+  const opOnlyAsk = await execCommand(PRISM_BIN, ["help", "update_coordination_state", "--op", "ask"], { cwd });
+  assert.equal(opOnlyAsk.code, 0, opOnlyAsk.stderr);
+  assert.match(opOnlyAsk.stdout, /kind </);
+  assert.match(opOnlyAsk.stdout, /question </);
+  assert.match(opOnlyAsk.stdout, /artifacts </);
+
+  const kebabFieldAsk = await execCommand(
+    PRISM_BIN,
+    ["help", "update_coordination_state", "--field", "changes.gate-operations", "--op", "ask"],
+    { cwd }
+  );
+  assert.equal(kebabFieldAsk.code, 0, kebabFieldAsk.stderr);
+  assert.match(kebabFieldAsk.stdout, /changes\.gateOperations \(op: ask\)/);
+  assert.match(kebabFieldAsk.stdout, /question </);
+
+  const enumOpFinish = await execCommand(PRISM_BIN, ["help", "update_coordination_state", "--op", "finish"], { cwd });
+  assert.equal(enumOpFinish.code, 0, enumOpFinish.stderr);
+  assert.match(enumOpFinish.stdout, /changes\.activeOperations \(op: finish\)/);
+
+  const normalizedOp = await execCommand(PRISM_BIN, ["help", "update_initiative", "--op", "add-fix"], { cwd });
+  assert.equal(normalizedOp.code, 0, normalizedOp.stderr);
+  assert.match(normalizedOp.stdout, /operations \(op: add_fix\)/);
+
+  const toolFlagScoped = await execCommand(
+    PRISM_BIN,
+    ["update_coordination_state", "--schema", "--op", "ask"],
+    { cwd }
+  );
+  assert.equal(toolFlagScoped.code, 0, toolFlagScoped.stderr);
+  assert.equal(JSON.parse(toolFlagScoped.stdout).op, "ask");
+
+  const badField = await execCommand(
+    PRISM_BIN,
+    ["help", "update_coordination_state", "--field", "changes.nonexistent"],
+    { cwd }
+  );
+  assert.equal(badField.code, 2);
+  assert.match(badField.stderr, /gateOperations/);
+  assert.doesNotMatch(badField.stderr, /\n\s+at /);
+
+  const badOp = await execCommand(
+    PRISM_BIN,
+    ["help", "update_coordination_state", "--field", "changes.gateOperations", "--op", "open"],
+    { cwd }
+  );
+  assert.equal(badOp.code, 2);
+  assert.match(badOp.stderr, /ask, decide, resolve/);
+  assert.doesNotMatch(badOp.stderr, /\n\s+at /);
+
+  const noOpsTool = await execCommand(PRISM_BIN, ["help", "get_roadmap", "--op", "read"], { cwd });
+  assert.equal(noOpsTool.code, 2);
+  assert.match(noOpsTool.stderr, /no operation variants/);
+
+  const unknownHelpFlag = await execCommand(PRISM_BIN, ["help", "get_roadmap", "--bogus"], { cwd });
+  assert.equal(unknownHelpFlag.code, 2);
+  assert.match(unknownHelpFlag.stderr, /Unknown option "--bogus"/);
+
+  const missingFieldValue = await execCommand(PRISM_BIN, ["help", "update_coordination_state", "--field"], { cwd });
+  assert.equal(missingFieldValue.code, 2);
+  assert.match(missingFieldValue.stderr, /Flag --field requires a non-empty value/);
+
+  const missingOpValue = await execCommand(PRISM_BIN, ["help", "update_coordination_state", "--op"], { cwd });
+  assert.equal(missingOpValue.code, 2);
+  assert.match(missingOpValue.stderr, /Flag --op requires a non-empty value/);
 
   const unknown = await execCommand(PRISM_BIN, ["definitely_not_a_tool"], { cwd });
   assert.equal(unknown.code, 2);

@@ -40,8 +40,23 @@ export class CliUsageError extends Error {
 
 export type OutputFormat = "json" | "text" | "raw";
 
+export interface ToolHelpOptions {
+  schemaOnly?: boolean;
+  field?: string;
+  op?: string;
+  pretty?: boolean;
+}
+
+export interface ParsedHelpCommand {
+  target?: string;
+  schemaOnly: boolean;
+  field?: string;
+  op?: string;
+  pretty: boolean;
+}
+
 export type ParsedToolInvocation =
-  | { kind: "help"; schemaOnly: boolean }
+  | { kind: "help"; schemaOnly: boolean; field?: string; op?: string; pretty?: boolean }
   | {
       kind: "call";
       args: Record<string, unknown>;
@@ -474,13 +489,151 @@ function assignFlagValue(
   return consumedNext;
 }
 
+export function isHelpInvocation(tool: ToolDefinition, argv: string[]): boolean {
+  if (argv.includes("-h") || argv.includes("--help")) return true;
+  const propLookup = buildPropertyLookup(tool.inputSchema?.properties ?? {});
+  return !propLookup.has("schema") && argv.includes("--schema");
+}
+
+function readHelpOptionValue(
+  argv: string[],
+  index: number,
+  flag: string,
+  inlineValue: string | undefined
+): { value: string; nextIndex: number } {
+  if (inlineValue !== undefined) {
+    const trimmed = inlineValue.trim();
+    if (!trimmed) {
+      throw new CliUsageError(`Flag ${flag} requires a non-empty value.`);
+    }
+    return { value: trimmed, nextIndex: index };
+  }
+  const next = argv[index + 1];
+  if (next === undefined || !next.trim() || next.startsWith("-")) {
+    throw new CliUsageError(`Flag ${flag} requires a non-empty value.`);
+  }
+  return { value: next.trim(), nextIndex: index + 1 };
+}
+
+export function parseHelpCommand(argv: string[]): ParsedHelpCommand {
+  const usage = "Usage: prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]";
+  let target: string | undefined;
+  let schemaOnly = false;
+  let field: string | undefined;
+  let op: string | undefined;
+  let pretty = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === "-h" || token === "--help") continue;
+    if (token === "--schema") {
+      schemaOnly = true;
+      continue;
+    }
+    if (token === "--pretty") {
+      pretty = true;
+      continue;
+    }
+    if (token === "--compact") {
+      pretty = false;
+      continue;
+    }
+    if (token === "--field" || token.startsWith("--field=")) {
+      const inline = token.startsWith("--field=") ? token.slice("--field=".length) : undefined;
+      const parsed = readHelpOptionValue(argv, i, "--field", inline);
+      field = parsed.value;
+      i = parsed.nextIndex;
+      continue;
+    }
+    if (token === "--op" || token.startsWith("--op=")) {
+      const inline = token.startsWith("--op=") ? token.slice("--op=".length) : undefined;
+      const parsed = readHelpOptionValue(argv, i, "--op", inline);
+      op = parsed.value;
+      i = parsed.nextIndex;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      throw new CliUsageError(`Unknown option "${token}" for "prism help". ${usage}`);
+    }
+    if (target === undefined) {
+      target = token;
+      continue;
+    }
+    throw new CliUsageError(`Unexpected argument "${token}" for "prism help". Pass a field path with --field <path>.`);
+  }
+
+  if (!target && (schemaOnly || field !== undefined || op !== undefined)) {
+    throw new CliUsageError(`Specify a tool name before --field, --op, or --schema. ${usage}`);
+  }
+
+  return {
+    ...(target !== undefined ? { target } : {}),
+    schemaOnly,
+    ...(field !== undefined ? { field } : {}),
+    ...(op !== undefined ? { op } : {}),
+    pretty
+  };
+}
+
+function parseToolHelpFlags(argv: string[]): {
+  kind: "help";
+  schemaOnly: boolean;
+  field?: string;
+  op?: string;
+  pretty?: boolean;
+} {
+  let schemaOnly = false;
+  let field: string | undefined;
+  let op: string | undefined;
+  let pretty = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === "-h" || token === "--help") continue;
+    if (token === "--schema") {
+      schemaOnly = true;
+      continue;
+    }
+    if (token === "--pretty") {
+      pretty = true;
+      continue;
+    }
+    if (token === "--compact") {
+      pretty = false;
+      continue;
+    }
+    if (token === "--field" || token.startsWith("--field=")) {
+      const inline = token.startsWith("--field=") ? token.slice("--field=".length) : undefined;
+      const parsed = readHelpOptionValue(argv, i, "--field", inline);
+      field = parsed.value;
+      i = parsed.nextIndex;
+      continue;
+    }
+    if (token === "--op" || token.startsWith("--op=")) {
+      const inline = token.startsWith("--op=") ? token.slice("--op=".length) : undefined;
+      const parsed = readHelpOptionValue(argv, i, "--op", inline);
+      op = parsed.value;
+      i = parsed.nextIndex;
+      continue;
+    }
+  }
+
+  return {
+    kind: "help",
+    schemaOnly,
+    ...(field !== undefined ? { field } : {}),
+    ...(op !== undefined ? { op } : {}),
+    ...(pretty ? { pretty: true } : {})
+  };
+}
+
 export function parseToolInvocation(
   tool: ToolDefinition,
   argv: string[],
   options: { stdinText?: string; cwd?: string } = {}
 ): ParsedToolInvocation {
-  if (argv.includes("-h") || argv.includes("--help")) {
-    return { kind: "help", schemaOnly: argv.includes("--schema") };
+  if (isHelpInvocation(tool, argv)) {
+    return parseToolHelpFlags(argv);
   }
   const cwd = options.cwd ?? process.cwd();
   const properties = tool.inputSchema?.properties ?? {};
@@ -904,7 +1057,7 @@ export function formatToolCatalog(filter?: string): string {
   lines.push("Invoke any tool with: prism <tool> [--flags] [--json '<object>'] [--input <file>]");
   lines.push("Both snake_case and kebab-case names work (e.g. read_roadmap or read-roadmap).");
   lines.push("Run multiple calls in a bash script or pipe JSON array to: prism batch");
-  lines.push("Inspect parameters and examples for any tool with: prism help <tool> [--schema]");
+  lines.push("Inspect parameters and operations on demand: prism help <tool> [--field <path>] [--op <name>] [--schema]");
   lines.push("");
 
   for (const category of CATEGORY_ORDER) {
@@ -929,8 +1082,16 @@ export function formatToolCatalog(filter?: string): string {
   lines.push("  prism review --workspaces      Open the workspaces list");
   lines.push("  prism restart-server           Restart the personal Prism server cleanly");
   lines.push("  prism batch                    Execute a JSON array of tool calls in sequence");
-  lines.push("  prism help <tool> [--schema]   Show parameters or raw JSON schema for a tool");
+  lines.push("  prism help <tool> [--field <path>] [--op <name>] [--schema]   Show parameters, one field/op, or compact JSON schema");
   return `${lines.join("\n")}\n`;
+}
+
+function uniqueStrings(values: string[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    if (!out.includes(value)) out.push(value);
+  }
+  return out;
 }
 
 function describeType(schema: ToolPropertySchema | undefined): string {
@@ -943,24 +1104,353 @@ function describeType(schema: ToolPropertySchema | undefined): string {
     }
     return schema.type;
   }
-  if (Array.isArray(schema.type)) return schema.type.join(" | ");
-  if (Array.isArray(schema.oneOf)) return schema.oneOf.map(describeType).join(" | ");
-  if (Array.isArray(schema.anyOf)) return schema.anyOf.map(describeType).join(" | ");
+  if (Array.isArray(schema.type)) return uniqueStrings(schema.type).join(" | ");
+  if (Array.isArray(schema.oneOf)) return uniqueStrings(schema.oneOf.map(describeType)).join(" | ");
+  if (Array.isArray(schema.anyOf)) return uniqueStrings(schema.anyOf.map(describeType)).join(" | ");
   return "any";
 }
 
-export function formatToolHelp(tool: ToolDefinition, options: { schemaOnly?: boolean } = {}): string {
+interface OpFieldEntry {
+  path: string;
+  ops: string[];
+  variants: ToolPropertySchema[];
+}
+
+function getVariantOpNames(variant: ToolPropertySchema): string[] {
+  const opProp = variant.properties?.op;
+  if (!opProp || typeof opProp !== "object") return [];
+  if (opProp.const !== undefined) return [String(opProp.const)];
+  if (Array.isArray(opProp.enum)) return opProp.enum.map(String);
+  return [];
+}
+
+function extractOpFields(
+  schema: ToolPropertySchema | undefined,
+  basePath = "",
+  seen = new Set<ToolPropertySchema>()
+): OpFieldEntry[] {
+  if (!schema || typeof schema !== "object" || seen.has(schema)) return [];
+  seen.add(schema);
+  const entries: OpFieldEntry[] = [];
+  const union = schema.oneOf ?? schema.anyOf;
+  if (Array.isArray(union)) {
+    const opVariants = union.filter((variant) => getVariantOpNames(variant).length > 0);
+    if (opVariants.length > 0) {
+      const ops: string[] = [];
+      for (const variant of opVariants) {
+        for (const opName of getVariantOpNames(variant)) {
+          if (!ops.includes(opName)) ops.push(opName);
+        }
+      }
+      entries.push({ path: basePath, ops, variants: opVariants });
+      return entries;
+    }
+    for (const variant of union) {
+      entries.push(...extractOpFields(variant, basePath, seen));
+    }
+  }
+  if (schema.items && typeof schema.items === "object") {
+    entries.push(...extractOpFields(schema.items, basePath, seen));
+  }
+  if (schema.properties) {
+    for (const [key, prop] of Object.entries(schema.properties)) {
+      const childPath = basePath ? `${basePath}.${key}` : key;
+      entries.push(...extractOpFields(prop, childPath, seen));
+    }
+  }
+  return entries;
+}
+
+function expandFieldContainerVariants(nodes: ToolPropertySchema[]): ToolPropertySchema[] {
+  const expanded: ToolPropertySchema[] = [];
+  const seen = new Set<ToolPropertySchema>();
+  const queue: ToolPropertySchema[] = [...nodes];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    expanded.push(current);
+    if (Array.isArray(current.oneOf)) queue.push(...current.oneOf);
+    if (Array.isArray(current.anyOf)) queue.push(...current.anyOf);
+    if (current.items && typeof current.items === "object") queue.push(current.items);
+  }
+  return expanded;
+}
+
+function resolveSchemaFieldPath(
+  tool: ToolDefinition,
+  rawPath: string
+): { path: string; schema: ToolPropertySchema } {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    throw new CliUsageError(`Flag --field requires a non-empty field path for "${tool.name}".`);
+  }
+  const rawSegments = trimmed.split(".").map((seg) => seg.trim().replace(/\[\]$/, ""));
+  if (rawSegments.some((seg) => !seg)) {
+    throw new CliUsageError(`Invalid --field path "${rawPath}" for "${tool.name}".`);
+  }
+
+  let nodes: ToolPropertySchema[] = [tool.inputSchema];
+  const canonicalParts: string[] = [];
+
+  for (const seg of rawSegments) {
+    const expanded = expandFieldContainerVariants(nodes);
+    const availableKeys: string[] = [];
+    const matchedSchemas: ToolPropertySchema[] = [];
+    let canonicalKey: string | undefined;
+
+    for (const candidate of expanded) {
+      if (!candidate.properties) continue;
+      for (const key of Object.keys(candidate.properties)) {
+        if (!availableKeys.includes(key)) availableKeys.push(key);
+      }
+      const lookup = buildPropertyLookup(candidate.properties);
+      const found =
+        (Object.hasOwn(candidate.properties, seg) ? seg : undefined) ??
+        lookup.get(seg.toLowerCase()) ??
+        lookup.get(normalizeLookupKey(seg));
+      if (found) {
+        if (!canonicalKey) canonicalKey = found;
+        matchedSchemas.push(candidate.properties[found]);
+      }
+    }
+
+    if (!canonicalKey || matchedSchemas.length === 0) {
+      const prefix = canonicalParts.length > 0 ? ` under "${canonicalParts.join(".")}"` : "";
+      const availableNote =
+        availableKeys.length > 0
+          ? ` Available fields: ${availableKeys.join(", ")}.`
+          : " This field has no nested named properties.";
+      throw new CliUsageError(
+        `Unknown field "${seg}"${prefix} (path "${rawPath}") for "${tool.name}".${availableNote}`
+      );
+    }
+
+    const uniqueByJson = new Map<string, ToolPropertySchema>();
+    for (const match of matchedSchemas) {
+      uniqueByJson.set(JSON.stringify(match), match);
+    }
+    nodes = [...uniqueByJson.values()];
+    canonicalParts.push(canonicalKey);
+  }
+
+  return {
+    path: canonicalParts.join("."),
+    schema: nodes.length === 1 ? nodes[0] : { anyOf: nodes }
+  };
+}
+
+function resolveOpVariant(
+  tool: ToolDefinition,
+  options: { field?: string; op: string }
+): { field: string; op: string; schema: ToolPropertySchema } {
+  const opFields = options.field !== undefined
+    ? (() => {
+        const resolved = resolveSchemaFieldPath(tool, options.field);
+        const found = extractOpFields(resolved.schema, resolved.path);
+        if (found.length === 0) {
+          throw new CliUsageError(
+            `Field "${resolved.path}" on "${tool.name}" has no operation variants to select with --op.`
+          );
+        }
+        return found;
+      })()
+    : (() => {
+        const found = extractOpFields(tool.inputSchema);
+        if (found.length === 0) {
+          throw new CliUsageError(
+            `Tool "${tool.name}" has no operation variants to select with --op.`
+          );
+        }
+        return found;
+      })();
+
+  const wanted = options.op.trim();
+  const wantedNormalized = normalizeLookupKey(wanted);
+
+  for (const entry of opFields) {
+    for (const variant of entry.variants) {
+      const exact = getVariantOpNames(variant).find((name) => name === wanted);
+      if (exact !== undefined) {
+        return { field: entry.path, op: exact, schema: variant };
+      }
+    }
+  }
+
+  for (const entry of opFields) {
+    for (const variant of entry.variants) {
+      const normalized = getVariantOpNames(variant).find(
+        (name) => normalizeLookupKey(name) === wantedNormalized
+      );
+      if (normalized !== undefined) {
+        return { field: entry.path, op: normalized, schema: variant };
+      }
+    }
+  }
+
+  const available =
+    opFields.length === 1
+      ? opFields[0].ops.join(", ")
+      : opFields.map((entry) => `${entry.path}: ${entry.ops.join(", ")}`).join("; ");
+  const scope = options.field !== undefined ? ` for "${options.field}"` : "";
+  throw new CliUsageError(
+    `Unknown operation "${options.op}"${scope} on "${tool.name}". Available: ${available}.`
+  );
+}
+
+function summarizeOpVariants(
+  variants: ToolPropertySchema[],
+  indent: string,
+  toolName: string,
+  fieldPath: string
+): string[] {
+  const lines: string[] = [];
+  for (const variant of variants) {
+    const names = getVariantOpNames(variant);
+    const label = names.map((name) => JSON.stringify(name)).join(" | ");
+    const requiredSet = new Set(variant.required ?? []);
+    const allProps = Object.keys(variant.properties ?? {}).filter((key) => key !== "op");
+    const req = allProps.filter((key) => requiredSet.has(key));
+    const opt = allProps.filter((key) => !requiredSet.has(key));
+    const parts = [`required: ${req.length > 0 ? req.join(", ") : "(none)"}`];
+    if (opt.length > 0) parts.push(`optional: ${opt.join(", ")}`);
+    lines.push(`${indent}op=${label} — ${parts.join("; ")}`);
+  }
+  if (fieldPath) {
+    lines.push(`${indent}Inspect one op: prism help ${toolName} --field ${fieldPath} --op <op>`);
+  }
+  return lines;
+}
+
+function formatSchemaNode(
+  schema: ToolPropertySchema,
+  toolName: string,
+  fieldPath: string,
+  indent: string,
+  depth: number,
+  seen: Set<ToolPropertySchema>
+): string[] {
+  if (depth > 4 || seen.has(schema)) return [];
+  const nextSeen = new Set(seen);
+  nextSeen.add(schema);
+  const lines: string[] = [];
+
+  const directUnion = schema.oneOf ?? schema.anyOf;
+  if (Array.isArray(directUnion)) {
+    const opVariants = directUnion.filter((variant) => getVariantOpNames(variant).length > 0);
+    if (opVariants.length > 0) {
+      lines.push(...summarizeOpVariants(opVariants, indent, toolName, fieldPath));
+      return lines;
+    }
+    directUnion.forEach((variant, idx) => {
+      lines.push(`${indent}Variant ${idx + 1}: <${describeType(variant)}>`);
+      if (variant.description) {
+        lines.push(`${indent}  ${variant.description}`);
+      }
+      lines.push(...formatSchemaNode(variant, toolName, fieldPath, `${indent}  `, depth + 1, nextSeen));
+    });
+    return lines;
+  }
+
+  if (schema.items && typeof schema.items === "object") {
+    const itemUnion = schema.items.oneOf ?? schema.items.anyOf;
+    if (Array.isArray(itemUnion)) {
+      const opVariants = itemUnion.filter((variant) => getVariantOpNames(variant).length > 0);
+      if (opVariants.length > 0) {
+        lines.push(`${indent}Items (one of ${opVariants.length} operations):`);
+        lines.push(...summarizeOpVariants(opVariants, `${indent}  `, toolName, fieldPath));
+        return lines;
+      }
+    }
+    if (schema.items.properties && Object.keys(schema.items.properties).length > 0) {
+      lines.push(`${indent}Item fields:`);
+      lines.push(...formatSchemaNode(schema.items, toolName, fieldPath, `${indent}  `, depth + 1, nextSeen));
+      return lines;
+    }
+    if (Array.isArray(itemUnion)) {
+      lines.push(`${indent}Item variants:`);
+      lines.push(...formatSchemaNode(schema.items, toolName, fieldPath, `${indent}  `, depth + 1, nextSeen));
+      return lines;
+    }
+    return lines;
+  }
+
+  if (schema.properties && Object.keys(schema.properties).length > 0) {
+    const requiredSet = new Set(schema.required ?? []);
+    for (const [propName, propSchema] of Object.entries(schema.properties)) {
+      const reqTag = requiredSet.has(propName) ? "required" : "optional";
+      const defTag = propSchema.default !== undefined ? `, default=${JSON.stringify(propSchema.default)}` : "";
+      lines.push(`${indent}${propName} <${describeType(propSchema)}> (${reqTag}${defTag})`);
+      if (propSchema.description) {
+        lines.push(`${indent}  ${propSchema.description}`);
+      }
+      if (depth < 4) {
+        const childPath = fieldPath ? `${fieldPath}.${propName}` : propName;
+        lines.push(...formatSchemaNode(propSchema, toolName, childPath, `${indent}  `, depth + 1, nextSeen));
+      }
+    }
+    return lines;
+  }
+
+  return lines;
+}
+
+function serializeSchemaPayload(payload: unknown, pretty: boolean): string {
+  return `${pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload)}\n`;
+}
+
+export function formatToolHelp(tool: ToolDefinition, options: ToolHelpOptions = {}): string {
+  const hasField = options.field !== undefined;
+  const hasOp = options.op !== undefined;
+  const pretty = options.pretty === true;
+
+  if (hasField || hasOp) {
+    if (options.schemaOnly) {
+      if (hasOp) {
+        const resolved = resolveOpVariant(tool, { field: options.field, op: options.op! });
+        return serializeSchemaPayload(
+          { name: tool.name, field: resolved.field, op: resolved.op, schema: resolved.schema },
+          pretty
+        );
+      }
+      const resolved = resolveSchemaFieldPath(tool, options.field!);
+      return serializeSchemaPayload(
+        { name: tool.name, field: resolved.path, schema: resolved.schema },
+        pretty
+      );
+    }
+
+    const resolved = hasOp
+      ? resolveOpVariant(tool, { field: options.field, op: options.op! })
+      : { ...resolveSchemaFieldPath(tool, options.field!), op: undefined };
+    const fieldPath = hasOp ? (resolved as { field: string }).field : (resolved as { path: string }).path;
+    const opName = resolved.op;
+    const lines: string[] = [];
+    lines.push(`${tool.name} — ${fieldPath}${opName ? ` (op: ${opName})` : ""}`);
+    lines.push(`Type: ${describeType(resolved.schema)}`);
+    if (resolved.schema.description) {
+      lines.push(resolved.schema.description);
+    }
+    lines.push("");
+    const body = formatSchemaNode(resolved.schema, tool.name, fieldPath, "  ", 0, new Set());
+    if (body.length > 0) {
+      lines.push(...body);
+      lines.push("");
+    }
+    lines.push(
+      `Raw JSON schema: prism help ${tool.name} --field ${fieldPath}${opName ? ` --op ${opName}` : ""} --schema`
+    );
+    return `${lines.join("\n")}\n`;
+  }
+
   if (options.schemaOnly) {
-    return `${JSON.stringify(
+    return serializeSchemaPayload(
       {
         name: tool.name,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        annotations: tool.annotations
+        inputSchema: tool.inputSchema
       },
-      null,
-      2
-    )}\n`;
+      pretty
+    );
   }
 
   const props = tool.inputSchema?.properties ?? {};
@@ -998,6 +1488,15 @@ export function formatToolHelp(tool: ToolDefinition, options: { schemaOnly?: boo
         const subKeys = Object.keys(subProps);
         lines.push(`    Nested fields (pass JSON object or --${kebab}.<field>): ${subKeys.join(", ")}`);
       }
+      const opFields = extractOpFields(propSchema, name);
+      if (opFields.length === 1 && opFields[0].path === name) {
+        lines.push(`    Operations (inspect with --op <name>): ${opFields[0].ops.join(", ")}`);
+      } else if (opFields.length > 0) {
+        lines.push("    Operations (inspect with --op <name> or --field <path>):");
+        for (const entry of opFields) {
+          lines.push(`      ${entry.path}: ${entry.ops.join(", ")}`);
+        }
+      }
     }
   }
 
@@ -1008,7 +1507,9 @@ export function formatToolHelp(tool: ToolDefinition, options: { schemaOnly?: boo
   lines.push("  --pretty                      Pretty-print JSON output");
   lines.push("  --text                        Print text blocks directly instead of JSON wrapper");
   lines.push("  --raw                         Print full raw MCP tool result");
-  lines.push("  --schema                      Print this tool's JSON Schema");
+  lines.push("  --field <path>                Inspect a single parameter or nested field path (use with --help/--schema)");
+  lines.push("  --op <name>                   Inspect one operation variant (use with --help/--schema)");
+  lines.push("  --schema                      Print compact JSON Schema (scope with --field/--op, indent with --pretty)");
   lines.push("  --wait / --no-wait            Wait (or fail immediately) when personal server is restarting");
   lines.push("  --no-project-root             Do not auto-fill projectRoot from current working directory");
   return `${lines.join("\n")}\n`;
