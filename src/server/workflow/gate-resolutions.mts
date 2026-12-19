@@ -138,19 +138,6 @@ export async function readResolutionRecord(projectRoot: string, key: ResolutionK
   }
 }
 
-/** The resolution record that bytes hold, as this release reads one; throws an Error when it is no record of this release's schema. */
-export function readResolutionBytes(bytes: Buffer | string) {
-  const value = parseStoreJson(bytes);
-  if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION) throw new Error(`The resolution record is not one of schemaVersion ${SCHEMA_VERSION}.`);
-  return value;
-}
-
-/** The bytes that a resolution record is written as, with its schemaVersion first. */
-export function resolutionContents(record: any) {
-  const { schemaVersion: _, ...kept } = record;
-  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...kept }, null, 2)}\n`;
-}
-
 /** Why a write leaves a resolution record alone: the file at its asking's path is one this release cannot read, unparsable or of another schemaVersion, such as a newer Prism wrote. */
 export class UnreadableResolutionRecord extends Error {}
 

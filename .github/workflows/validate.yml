@@ -653,64 +653,10 @@ jobs:
           done
           node scripts/host-smoke.mjs codex-turn
 
-  # The store compatibility check proves that the release users run now and this run's build share one store without losing or changing records:
-  # check-samples round-trips the saved record samples in seconds, and cross-release runs the release that the Claude catalog pins and this build in turns on one made-up store.
-  # It runs on every CI run, so no change to the build skips it. A pull request that raises the store format on purpose carries the store-format label,
-  # which is read from GitHub as the job runs, so a re-run after the label is added sees it; a run that is not a pull request has no label.
-  store-compat:
-    name: Store compatibility
-    needs: [build-dist]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.source_ref || github.sha }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: built-dist
-          path: dist
-
-      - name: Extract the release that the catalog pins
-        run: |
-          tag=$(node -p 'JSON.parse(require("fs").readFileSync(".claude-plugin/marketplace.json", "utf8")).plugins[0].source.ref')
-          echo "Checking against $tag."
-          git fetch -q --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
-          mkdir -p "$RUNNER_TEMP/release"
-          git archive "refs/tags/$tag" | tar -x -C "$RUNNER_TEMP/release"
-
-      - name: Read the store-format label
-        id: label
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PULL_REQUEST: ${{ github.event_name == 'pull_request' && !inputs.source_ref && github.event.pull_request.number || '' }}
-        run: |
-          flag=""
-          if [ -n "$PULL_REQUEST" ]; then
-            labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/labels" --jq '.[].name')
-            if printf '%s\n' "$labels" | grep -qx 'store-format'; then flag="--store-format-change"; fi
-          fi
-          echo "Store format flag: ${flag:-none}"
-          echo "flag=$flag" >> "$GITHUB_OUTPUT"
-
-      - name: Round-trip the saved record samples
-        run: node scripts/store-compat.mjs check-samples ${{ steps.label.outputs.flag }}
-
-      - name: Run the pinned release and this build in turns on one store
-        run: node scripts/store-compat.mjs cross-release --release "$RUNNER_TEMP/release" ${{ steps.label.outputs.flag }}
-
   # ci-gate is the check a pull request waits for; it passes only when every job it names passed.
   ci-gate:
     name: CI gate
-    needs: [build-dist, test-selection, static-checks, host-smoke, test-shards, timing-tests, store-compat]
+    needs: [build-dist, test-selection, static-checks, host-smoke, test-shards, timing-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

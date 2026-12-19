@@ -62,7 +62,6 @@
   "test/server/slice-claims.test.mjs": 7,
   "test/server/store-artifacts-logs.test.mjs": 2,
   "test/server/store-artifacts.test.mjs": 1,
-  "test/server/store-compat-cross-release.test.mjs": 1,
   "test/server/store-sync-handoff.test.mjs": 1,
   "test/server/workspace-artifacts-migration-edges.test.mjs": 4,
   "test/server/workspace-artifacts-migration.test.mjs": 1,

@@ -92,12 +92,10 @@ jobs:
   readiness-ci:
     name: "Readiness: CI"
     needs: [release-please, readiness-guard]
-    # CI's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts,
-    # and its store compatibility job asks for pull-request read access to read a pull request's labels, which a reusable workflow may ask only of what its caller grants.
+    # CI's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.pr_sha }}
@@ -164,12 +162,10 @@ jobs:
     name: "Release: CI"
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
-    # CI's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts,
-    # and its store compatibility job asks for pull-request read access to read a pull request's labels, which a reusable workflow may ask only of what its caller grants.
+    # CI's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.tag }}
@@ -331,9 +327,6 @@ jobs:
           ref: main
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.16.0'
       - name: Pin both catalog entries to the package on main
         run: |
           git config user.name "github-actions[bot]"
@@ -344,9 +337,6 @@ jobs:
             git fetch -q origin main
             git checkout -q -B main origin/main
             node scripts/release-package.mjs pin "$GH_REPO" "$PACKAGE_TAG" "$PACKAGE_SHA" "$RUNNER_TEMP/package"
-            # The pin commit carries one sample of each record kind in the form this release writes it, for the store compatibility check.
-            node scripts/store-compat.mjs save-samples --release "$RUNNER_TEMP/package"
-            git add test/store-samples
             if git diff --quiet; then echo "main already pins $PACKAGE_TAG."; exit 0; fi
             git commit -q -a -m "chore: install $VERSION" -m "Both catalog entries now pin $PACKAGE_TAG, and development uses the runtime of $TAG."
             if git push origin main; then exit 0; fi

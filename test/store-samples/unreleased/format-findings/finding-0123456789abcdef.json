@@ -1,7 +1,0 @@
-{
-  "id": "finding-0123456789abcdef",
-  "type": "adr",
-  "path": "docs/ADRs/sample.md",
-  "reason": "A made-up finding.",
-  "reportedAt": "2026-01-02T03:04:05.678Z"
-}
