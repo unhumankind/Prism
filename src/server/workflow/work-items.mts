@@ -122,13 +122,11 @@ export function shapingRecordErrors(raw: any) {
   return errors;
 }
 
-/** The bytes that a shaping record is written as. */
-export const shapingRecordContents = (record: any) => `${JSON.stringify(record, null, 2)}\n`;
-const serialize = shapingRecordContents;
+const serialize = (record: any) => `${JSON.stringify(record, null, 2)}\n`;
 const revisionOf = (bytes: any) => createHash("sha256").update(bytes).digest("hex");
 
 // A stored shaping record: { revision, record }, both null while the item has none; a damaged one refuses the read.
-export function parseShapingRecord(item: string, bytes: any) {
+function parseShapingRecord(item: string, bytes: any) {
   if (bytes === null) return { revision: null, record: null };
   const revision = revisionOf(bytes);
   let raw;

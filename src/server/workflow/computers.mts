@@ -41,19 +41,9 @@ export async function writeComputer(projectRoot: string, env: NodeJS.ProcessEnv 
   if (!claude && !codex && !antigravity) return null;
   const [machine, account] = await Promise.all([thisMachine(env), thisClaudeAccount(env)]);
   const record: ComputerRecord = { schemaVersion: SCHEMA_VERSION, machine: { id: machine.id, host: machine.host }, account, can: { wake: claude && account !== null, newSession: claude || codex || antigravity }, seenAt: new Date().toISOString() };
-  await writeRecord(projectRoot, { kind: "computer", id: machine.id }, computerContents(record));
+  await writeRecord(projectRoot, { kind: "computer", id: machine.id }, `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
-
-/** The computer record of the machine id that bytes hold, as a reader keeps it; throws an Error for one that a reader leaves out. */
-export function readComputerBytes(id: string, bytes: Buffer | string) {
-  const record = validComputer(parseStoreJson(bytes), id);
-  if (record === null) throw new Error(`The computer record is not one of schemaVersion ${SCHEMA_VERSION} that names the machine ${id}.`);
-  return record;
-}
-
-/** The bytes that a computer record is written as. */
-export const computerContents = (record: ComputerRecord) => `${JSON.stringify(record, null, 2)}\n`;
 
 function validComputer(value: any, id: string): ComputerRecord | null {
   if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION || !isRecord(value.machine) || value.machine.id !== id || !MACHINE_ID.test(id)) return null;

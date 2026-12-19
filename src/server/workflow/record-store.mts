@@ -222,50 +222,40 @@ export const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
 export const ARTIFACT_NOTE_FILE = ARTIFACT_LEDGER_FILE;
 
 /**
- * The record kind of a store-relative path that Prism writes in a record store, and so one that every machine of the store shares, or null for any other path:
+ * Whether a store-relative path is one Prism writes in a record store, and so one that every machine of the store shares:
  * the ignore and attributes files at the root, the roadmap record, each record path an initiative's records use, each registration and migration file, each artifact ledger file,
  * and each file below artifacts/ whose every name follows the artifact name form.
- * isStoreFile reads this kind, so no file is shared without one; record-kinds.mts lists the kinds in STORE_RECORD_KINDS.
+ * No other path is shared, so a store's history never carries the sync folder, a lock, a temporary file, Git's folder, or a name that another file system reads as one of these.
  */
-export function storeFileKind(relative: string): string | null {
-  if (typeof relative !== "string") return null;
-  if (Object.hasOwn(HOUSEKEEPING, relative)) return "housekeeping";
-  if (relative === "roadmap.json") return "roadmap";
-  if (relative === "project-settings.json") return "project-settings";
-  if (relative === STORE_FORMAT_FILE) return "store-format";
-  const names = relative.split("/");
-  const when = (shared: boolean, kind: string) => (shared ? kind : null);
-  if (names[0] === ARTIFACTS) return when(names.length > 1 && names.slice(1).every(wellFormedName), "artifact");
-  // A status record sits at its artifact's location below artifact-status/, and accepted bytes under their hash below artifact-accepted/.
-  if (names[0] === ARTIFACT_STATUS) return when(names.length > 2 && names.at(-1) === STATUS_RECORD_NAME && names.slice(1).every(wellFormedName), "artifact-status");
-  if (names[0] === ARTIFACT_ACCEPTED) return when(names.length === 2 && /^[0-9a-f]{64}$/.test(names[1]), "artifact-accepted");
-  // A comment is one file of its own, named by its time and a random suffix, below its artifact's location in artifact-comments/.
-  if (names[0] === ARTIFACT_COMMENTS) return when(names.length > 2 && ARTIFACT_COMMENT_FILE.test(names.at(-1)!) && names.slice(1).every(wellFormedName), "artifact-comment");
-  // A change to a note is one file of its own, named by its time and a random suffix, in its note's folder below its artifact's location in artifact-notes/.
-  if (names[0] === ARTIFACT_NOTES) return when(names.length > 3 && ARTIFACT_NOTE_FILE.test(names.at(-1)!) && NOTE_ID.test(names.at(-2)!) && names.slice(1).every(wellFormedName), "artifact-note");
-  // An artifact's identity sits at its location below artifact-identity/, and only at a location of an artifact's form, so a file where Prism keeps folders of identity files, such as artifact-identity/plans, is shared nowhere.
-  if (names[0] === ARTIFACT_IDENTITY) return when(names.length > 1 && names.slice(1).every(wellFormedName) && locationArtifact(names.slice(1).join("/")) !== null, "artifact-identity");
-  if (names[0] === "migrations") return when(names.length === 2 && MIGRATION_FILE.test(names[1]), "migration");
-  if (names[0] === ARTIFACT_MIGRATIONS) return when(names.length === 2 && ARTIFACT_LEDGER_FILE.test(names[1]), "artifact-migration");
-  if (names[0] === FORMAT_MIGRATIONS) return when(names.length === 2 && FORMAT_MIGRATION_FILE.test(names[1]), "format-migration");
-  if (names[0] === FORMAT_FINDINGS) return when(names.length === 2 && FORMAT_FINDING_FILE.test(names[1]), "format-finding");
-  if (names[0] === REPOSITORIES) return when(names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length)), "repository");
-  if (names[0] === APPROVAL_ASKERS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker", "approval-asker");
-  if (names[0] === APPROVAL_RESOLUTIONS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution", "approval-resolution");
-  if (names[0] === TEST_COMMANDS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands", "test-commands");
-  if (names[0] === APPROVAL_CONTINUATIONS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation", "approval-continuation");
-  if (names[0] === COMPUTERS) return when(names.length === 2 && COMPUTER_FILE.test(names[1]), "computer");
-  if (names[0] !== "initiatives") return null;
-  const key = parseRecordPath(`${RECORD_DIRECTORY}/${relative}`);
-  if (key === null || key.kind === "roadmap") return null;
-  if (key.kind !== "runs") return key.kind;
-  // A run entry is one file of its own below the slice's runs folder.
-  return when(names.length === 6 && names[5].endsWith(".json") && ENTRY_ID.test(names[5].slice(0, -".json".length)), "run");
-}
-
-/** Whether a store-relative path is one Prism writes in a record store, and so one that every machine of the store shares: a path of a record kind. No other path is shared, so a store's history never carries the sync folder, a lock, a temporary file, Git's folder, or a name that another file system reads as one of these. */
 export function isStoreFile(relative: string) {
-  return storeFileKind(relative) !== null;
+  if (typeof relative !== "string") return false;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === "project-settings.json" || relative === STORE_FORMAT_FILE) return true;
+  const names = relative.split("/");
+  if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
+  // A status record sits at its artifact's location below artifact-status/, and accepted bytes under their hash below artifact-accepted/.
+  if (names[0] === ARTIFACT_STATUS) return names.length > 2 && names.at(-1) === STATUS_RECORD_NAME && names.slice(1).every(wellFormedName);
+  if (names[0] === ARTIFACT_ACCEPTED) return names.length === 2 && /^[0-9a-f]{64}$/.test(names[1]);
+  // A comment is one file of its own, named by its time and a random suffix, below its artifact's location in artifact-comments/.
+  if (names[0] === ARTIFACT_COMMENTS) return names.length > 2 && ARTIFACT_COMMENT_FILE.test(names.at(-1)!) && names.slice(1).every(wellFormedName);
+  // A change to a note is one file of its own, named by its time and a random suffix, in its note's folder below its artifact's location in artifact-notes/.
+  if (names[0] === ARTIFACT_NOTES) return names.length > 3 && ARTIFACT_NOTE_FILE.test(names.at(-1)!) && NOTE_ID.test(names.at(-2)!) && names.slice(1).every(wellFormedName);
+  // An artifact's identity sits at its location below artifact-identity/, and only at a location of an artifact's form, so a file where Prism keeps folders of identity files, such as artifact-identity/plans, is shared nowhere.
+  if (names[0] === ARTIFACT_IDENTITY) return names.length > 1 && names.slice(1).every(wellFormedName) && locationArtifact(names.slice(1).join("/")) !== null;
+  if (names[0] === "migrations") return names.length === 2 && MIGRATION_FILE.test(names[1]);
+  if (names[0] === ARTIFACT_MIGRATIONS) return names.length === 2 && ARTIFACT_LEDGER_FILE.test(names[1]);
+  if (names[0] === FORMAT_MIGRATIONS) return names.length === 2 && FORMAT_MIGRATION_FILE.test(names[1]);
+  if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
+  if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
+  if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === APPROVAL_RESOLUTIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution";
+  if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
+  if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
+  if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
+  if (names[0] !== "initiatives") return false;
+  const key = parseRecordPath(`${RECORD_DIRECTORY}/${relative}`);
+  if (key?.kind !== "runs") return key !== null && key.kind !== "roadmap";
+  // A run entry is one file of its own below the slice's runs folder.
+  return names.length === 6 && names[5].endsWith(".json") && ENTRY_ID.test(names[5].slice(0, -".json".length));
 }
 
 const KiB = 1024, MiB = 1024 * KiB;

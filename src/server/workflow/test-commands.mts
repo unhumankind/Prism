@@ -77,17 +77,11 @@ async function readComponentRecord(projectRoot: string, declaration: ComponentDe
     if (!error?.tooLarge && !(error instanceof SyntaxError)) throw error;
     value = null;
   }
-  return componentRecordOf(component.identity, value);
+  const entries = isRecord(value) && Array.isArray(value.entries) ? value.entries.filter((entry: any) => isRecord(entry) && typeof entry.id === "string" && TEST_COMMAND_STATES.includes(entry.state)) : [];
+  return { component: component.identity, entries };
 }
 
-// A component's record as a reader keeps it: the entries of a state Prism knows, under the component's identity.
-const componentRecordOf = (identity: string, value: any) => ({ component: identity, entries: isRecord(value) && Array.isArray(value.entries) ? value.entries.filter((entry: any) => isRecord(entry) && typeof entry.id === "string" && TEST_COMMAND_STATES.includes(entry.state)) : [] });
-
-/** The test command record of the component whose identity is <repository>/<component> that bytes hold, as a reader keeps it; throws an Error for bytes that are no JSON. */
-export const readComponentRecordBytes = (identity: string, bytes: Buffer | string) => componentRecordOf(identity, parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes));
-
-/** The bytes that a component's test command record is written as. */
-export const recordContents = (record: any) => `${JSON.stringify({ component: record.component, entries: record.entries.slice(-ENTRIES_MAX) }, null, 2)}\n`;
+const recordContents = (record: any) => `${JSON.stringify({ component: record.component, entries: record.entries.slice(-ENTRIES_MAX) }, null, 2)}\n`;
 
 /** The Git blob id of each project-relative file in the work tree, or null for a file that is absent or no regular file. */
 export async function blobIds(projectRoot: string, files: string[]) {
@@ -593,7 +587,8 @@ async function sliceRecordOf(projectRoot: string, initiative: string, slice: str
     const { bytes } = await readRecord(projectRoot, sliceKey(initiative, slice));
     if (bytes === null) return { state: "absent", value: null };
     const value = parseStoreJson(bytes.toString("utf8"));
-    return validSliceRecord(value) ? { state: "held", value } : { state: "damaged", value: null };
+    const valid = isRecord(value) && typeof value.component === "string" && isRecord(value.manifests) && typeof value.folder === "string" && (value.entry === null || typeof value.entry === "string") && (value.command === null || typeof value.command === "string");
+    return valid ? { state: "held", value } : { state: "damaged", value: null };
   } catch {
     return { state: "damaged", value: null };
   }
@@ -605,17 +600,7 @@ export async function readSliceTestCommand(projectRoot: string, initiative: stri
   return state === "held" ? value : null;
 }
 
-const validSliceRecord = (value: any) => isRecord(value) && typeof value.component === "string" && isRecord(value.manifests) && typeof value.folder === "string" && (value.entry === null || typeof value.entry === "string") && (value.command === null || typeof value.command === "string");
-
-/** A slice's own test command record that bytes hold; throws an Error for bytes that a reader takes as damaged. */
-export function readSliceTestCommandBytes(bytes: Buffer | string) {
-  const value = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes);
-  if (!validSliceRecord(value)) throw new Error("The slice's test command record lacks its component, manifests, folder, entry, or command.");
-  return value;
-}
-
-/** The bytes that a slice's own test command record is written as. */
-export const sliceContents = (value: any) => `${JSON.stringify({ component: value.component, entry: value.entry, command: value.command, folder: value.folder, chosenBy: value.chosenBy, from: value.from, manifests: value.manifests, recordedAt: value.recordedAt }, null, 2)}\n`;
+const sliceContents = (value: any) => `${JSON.stringify({ component: value.component, entry: value.entry, command: value.command, folder: value.folder, chosenBy: value.chosenBy, from: value.from, manifests: value.manifests, recordedAt: value.recordedAt }, null, 2)}\n`;
 
 // The earliest other slice of any initiative whose record holds the same entry, or the slice that one reuses its command from, else null, since a component's record is shared across initiatives.
 export async function reusedFrom(projectRoot: string, initiative: string, slice: string, entry: string | null, slices: string[]) {
