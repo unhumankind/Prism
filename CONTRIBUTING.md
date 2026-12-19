@@ -88,6 +88,8 @@ Claude Code also reads a root `.mcp.json` as project config when a session runs 
 That project server has no `${CLAUDE_PLUGIN_ROOT}` value, so it fails to start.
 Do not add a root `bin/` folder.
 Claude Code puts every file in it on the Bash tool's `PATH`, and claude.ai and Cowork refuse a plugin that has one, so every command the plugin runs is a file under `dist/` that its caller runs by path.
+Keep every tracked path at 100 characters or fewer; `npm run check:path-lengths` enforces it in the `static-checks` job.
+Codex installs the plugin on Windows by cloning `main` before it moves to the pinned tag, and Windows refuses a full path over 260 characters, which a deep repository path plus Codex's staging folder passes.
 
 ### Requirements, ADRs, and plans
 
