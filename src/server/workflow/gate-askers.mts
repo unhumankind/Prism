@@ -73,19 +73,6 @@ async function readSharedRecord(projectRoot: string, key: GateTarget): Promise<{
   }
 }
 
-/** The shared asker record that bytes hold, as this release reads one; throws an Error for one of another schema. */
-export function readAskerBytes(bytes: Buffer | string) {
-  const value = parseStoreJson(bytes);
-  if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION) throw new Error(`The asker record is not one of schemaVersion ${SCHEMA_VERSION}.`);
-  return value;
-}
-
-/** The bytes that a shared asker record is written as, with its schemaVersion first and every other field kept. */
-export function askerContents(record: any) {
-  const { schemaVersion: _, ...fields } = record;
-  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields }, null, 2)}\n`;
-}
-
 /** The holds of a shared record whose lease has not lapsed, by holder: each wait on the gate keeps its own, so one wait's end leaves another's. */
 function liveHolds(record: any, now = Date.now()): Record<string, { until: string; renewedAt: string }> {
   if (!isRecord(record?.holds)) return {};

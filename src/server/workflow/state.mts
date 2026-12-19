@@ -1070,19 +1070,6 @@ function fitState(state: any, keep = null) {
   return { state: fitted, contents: serialize(fitted) };
 }
 
-/** The coordination state that bytes hold, read as get_coordination_state reads it; throws an Error naming the first problem when it is no valid state. */
-export function readCoordinationStateBytes(bytes: Buffer | string) {
-  let raw;
-  try { raw = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes); }
-  catch (caught) { throw new Error(`state: must contain valid JSON (${caught.message})`); }
-  const { errors } = validateStateValue(raw);
-  if (errors.length) throw new Error(errors[0]);
-  return normalizeState(raw);
-}
-
-/** The bytes that a coordination state is written as. */
-export const coordinationStateContents = (state: any) => stateContents(state);
-
 // Every coordination state write serializes through here, so no state that a writer accepts exceeds the limit a merge applies.
 function stateContents(state: any, keep = null) {
   const fitted = fitState(withoutTakeClosings(state), keep);

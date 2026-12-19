@@ -159,19 +159,6 @@ function serialize(record: any) {
   return `${JSON.stringify(canonicalRecord(record), null, 2)}\n`;
 }
 
-/** The initiative record that bytes hold, read as get_initiative reads it, for the initiative its folder names; throws an Error naming the first problem when it is no valid record. */
-export function readInitiativeRecordBytes(initiative: string, bytes: Buffer | string) {
-  let raw;
-  try { raw = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes); }
-  catch { throw new Error("The initiative record must contain valid JSON."); }
-  const { errors } = validateRecord(raw, initiative);
-  if (errors.length) throw new Error(errors[0]);
-  return raw;
-}
-
-/** The bytes that an initiative record is written as. */
-export const initiativeRecordContents = (record: any) => serialize(record);
-
 const COMPONENT_IDENTITY = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 
 function validateRecord(raw: any, initiative: string) {

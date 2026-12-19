@@ -189,7 +189,7 @@ function shippedDocumentErrors(decision: any, field: string) {
   return errors;
 }
 
-export function serializeRoadmap(record: any) {
+function serializeRoadmap(record: any) {
   return `${JSON.stringify(record, null, 2)}\n`;
 }
 
@@ -243,13 +243,6 @@ async function loadRoadmap(resolved: any) {
   const kept = storeFileOf(resolved.target);
   if (kept) return structuredClone(await kept.layer.derived(`roadmap-record\0${kept.relative}\0${revision}`, () => parseRoadmap(contents, revision)));
   return parseRoadmap(contents, revision);
-}
-
-/** The roadmap record that bytes hold, read as get_roadmap reads it; throws an Error naming the first problem when it is no valid record. */
-export function readRoadmapBytes(bytes: Buffer) {
-  const parsed = parseRoadmap(bytes, "");
-  if (!parsed.valid) throw new Error(parsed.errors[0]);
-  return parsed.record;
 }
 
 function parseRoadmap(contents: Buffer, revision: string) {
