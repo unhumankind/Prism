@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "serves": "A made-up product that sample records describe.",
+  "workspaceName": "sample",
+  "initiatives": [
+    {
+      "id": "sample-1",
+      "title": "Sample initiative",
+      "intent": "A made-up intent.",
+      "band": "Now",
+      "requirements": [],
+      "requires": [],
+      "rationale": "A made-up rationale.",
+      "decision": null
+    }
+  ],
+  "openQuestions": [
+    "Which sample comes next?"
+  ],
+  "history": [
+    {
+      "actor": "agent",
+      "operation": "add_initiative",
+      "id": "sample-1",
+      "at": "2026-01-02T03:04:05.678Z"
+    }
+  ]
+}

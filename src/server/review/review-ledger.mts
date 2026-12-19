@@ -351,6 +351,17 @@ function assertDeferrals(review: ReviewRecord) {
   });
   if (errors.length) throw conservationError("validation_failed", `The review record holds deferrals that accept_wave did not write: ${describeErrors(errors)}`, { errors });
 }
+/** The review record that bytes hold, checked as loadReview checks it; throws when it is no valid review record. */
+export function readReviewBytes(bytes: Buffer | string) {
+  const document = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString() : bytes) as ReviewRecord;
+  assertInput(recordSchema, document);
+  assertDeferrals(document);
+  return document;
+}
+
+/** The bytes that a review record is written as. */
+export const reviewContents = (review: ReviewRecord) => canonical(review) + "\n";
+
 export async function loadReview(projectRoot: string, initiative: string, slice: string) {
   const resolved = await locateRecord(projectRoot, { kind: "review", initiative, slice });
   try {

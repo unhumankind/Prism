@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "changes": [
+    {
+      "path": "src/sample.mts",
+      "kind": "changed"
+    }
+  ]
+}

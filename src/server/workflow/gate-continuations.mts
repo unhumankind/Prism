@@ -113,14 +113,27 @@ export async function readContinuation(projectRoot: string, key: GateTarget): Pr
   try {
     const { bytes } = await readRecord(projectRoot, recordKey(key));
     if (bytes === null) return null;
-    const value = parseStoreJson(bytes);
-    if (!validRecord(value, targetOf(key))) return null;
-    const machine = { id: value.machine.id, host: value.machine.host };
-    const raw: any = value;
-    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine), launch: typeof raw.launch === "string" && LAUNCH_ID.test(raw.launch) ? raw.launch : null };
+    return continuationOf(parseStoreJson(bytes), targetOf(key));
   } catch {
     return null;
   }
+}
+
+/** The continuation record of the gate target, such as gate:<initiative>/<gate> or approval:<gate>, that bytes hold, as a reader keeps it; throws an Error for one that a reader takes as damaged. */
+export function readContinuationBytes(target: string, bytes: Buffer | string) {
+  const record = continuationOf(parseStoreJson(bytes), target);
+  if (record === null) throw new Error(`The continuation record is not one of schemaVersion ${SCHEMA_VERSION} for ${target}.`);
+  return record;
+}
+
+/** The bytes that a continuation record is written as. */
+export const continuationContents = (record: ContinuationRecord) => `${JSON.stringify(record, null, 2)}\n`;
+
+function continuationOf(value: any, target: string): ContinuationRecord | null {
+  if (!validRecord(value, target)) return null;
+  const machine = { id: value.machine.id, host: value.machine.host };
+  const raw: any = value;
+  return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine), launch: typeof raw.launch === "string" && LAUNCH_ID.test(raw.launch) ? raw.launch : null };
 }
 
 // The continuations that this process runs, by the real path of the gate's continuation record, each after the one before it.
@@ -170,7 +183,7 @@ export function effectiveState(record: ContinuationRecord | null, now = Date.now
 }
 
 async function write(projectRoot: string, key: GateTarget, record: ContinuationRecord) {
-  await writeRecord(projectRoot, recordKey(key), `${JSON.stringify(record, null, 2)}\n`);
+  await writeRecord(projectRoot, recordKey(key), continuationContents(record));
   return record;
 }
 

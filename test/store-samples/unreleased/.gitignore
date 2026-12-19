@@ -1,0 +1,4 @@
+# Transient lock and write files of Prism records, and the store's sync state.
+*.lock
+.*.tmp
+/.prism-sync/

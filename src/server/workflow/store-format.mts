@@ -246,7 +246,7 @@ export function noteStoreFormat(base: string, check: FormatCheck) {
 }
 
 /** The bytes of the store-format.json that records a format with this release. */
-export const storeFormatText = (format: number) => `${JSON.stringify({ schemaVersion: 1, format, release: RELEASE })}\n`;
+export const storeFormatText = (format: number, release: string | null = RELEASE) => `${JSON.stringify({ schemaVersion: 1, format, release })}\n`;
 
 /**
  * Before Prism writes a file of a store whose last check found an older format, write store-format.json with this process's format and release,
