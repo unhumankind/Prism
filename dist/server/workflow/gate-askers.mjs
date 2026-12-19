@@ -45,6 +45,16 @@ async function readSharedRecord(projectRoot, key) {
     return { record: null, present: true };
   }
 }
+function readAskerBytes(bytes) {
+  const value = parseStoreJson(bytes);
+  if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION) throw new Error(`The asker record is not one of schemaVersion ${SCHEMA_VERSION}.`);
+  return value;
+}
+function askerContents(record) {
+  const { schemaVersion: _, ...fields } = record;
+  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields }, null, 2)}
+`;
+}
 function liveHolds(record, now = Date.now()) {
   if (!isRecord(record?.holds)) return {};
   return Object.fromEntries(Object.entries(record.holds).filter(([, hold]) => isRecord(hold) && typeof hold.until === "string" && Date.parse(hold.until) > now));
@@ -173,9 +183,11 @@ function holdGates(projectRoot, keys, { leaseMs = holdLeaseMs() } = {}) {
 }
 export {
   ASKER_FIELDS,
+  askerContents,
   currentGateAsker,
   holdGates,
   holdLeaseMs,
+  readAskerBytes,
   readGateAsker,
   readSessionAsker,
   recordGateAskers,
