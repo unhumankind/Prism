@@ -1,0 +1,9 @@
+{
+  "kind": "artifact-migration",
+  "samples": [
+    {
+      "path": "artifact-migrations/2026-01-02T03-04-05-678Z-0123abcd.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"repository\": \"sample\",\n  \"migratedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"moved\": [\n    {\n      \"from\": \"docs/requirements/sample.md\",\n      \"to\": \"repositories/sample/requirements/sample.md\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "kind": "repository",
+  "samples": [
+    {
+      "path": "repositories/sample.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"name\": \"sample\",\n  \"remotes\": [\n    \"https://example.com/sample.git\"\n  ],\n  \"root\": \"1111111111111111111111111111111111111111\",\n  \"registeredAt\": \"2026-01-02T03:04:05.678Z\"\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "kind": "format-finding",
+  "samples": [
+    {
+      "path": "format-findings/finding-0123456789abcdef.json",
+      "content": "{\n  \"id\": \"finding-0123456789abcdef\",\n  \"type\": \"adr\",\n  \"path\": \"docs/ADRs/sample.md\",\n  \"reason\": \"A made-up finding.\",\n  \"reportedAt\": \"2026-01-02T03:04:05.678Z\"\n}\n"
+    }
+  ]
+}

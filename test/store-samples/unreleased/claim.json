@@ -1,0 +1,9 @@
+{
+  "kind": "claim",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/claims/sample-part.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"slug\": \"sample-part\",\n  \"holder\": \"session-0123456789abcdef\",\n  \"label\": \"Sample on sample-host\",\n  \"client\": \"sample-host\",\n  \"activity\": \"implementation\",\n  \"claimedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"renewedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"expiresAt\": \"2026-01-02T03:04:05.678Z\",\n  \"nonce\": \"cccccccccccccccccccccccc\"\n}\n"
+    }
+  ]
+}

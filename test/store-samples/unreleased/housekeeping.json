@@ -1,0 +1,13 @@
+{
+  "kind": "housekeeping",
+  "samples": [
+    {
+      "path": ".gitattributes",
+      "content": "# Prism writes these records through its MCP tools; hosts collapse them in pull request diffs.\n/roadmap.json linguist-generated=true gitlab-generated\n/initiatives/** linguist-generated=true gitlab-generated\n"
+    },
+    {
+      "path": ".gitignore",
+      "content": "# Transient lock and write files of Prism records, and the store's sync state.\n*.lock\n.*.tmp\n/.prism-sync/\n"
+    }
+  ]
+}
