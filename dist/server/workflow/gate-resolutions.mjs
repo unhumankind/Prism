@@ -106,16 +106,6 @@ async function readResolutionRecord(projectRoot, key) {
     return null;
   }
 }
-function readResolutionBytes(bytes) {
-  const value = parseStoreJson(bytes);
-  if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION) throw new Error(`The resolution record is not one of schemaVersion ${SCHEMA_VERSION}.`);
-  return value;
-}
-function resolutionContents(record) {
-  const { schemaVersion: _, ...kept2 } = record;
-  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...kept2 }, null, 2)}
-`;
-}
 class UnreadableResolutionRecord extends Error {
 }
 async function storedResolutionRecord(projectRoot, key) {
@@ -453,12 +443,10 @@ export {
   mergeResolutionRecord,
   ownResolutionRecord,
   readResolution,
-  readResolutionBytes,
   readResolutionRecord,
   recordApprovalResolutions,
   recordResolution,
   refusedResolutionField,
-  resolutionContents,
   resolutionTarget,
   resolutionWords,
   resolutionsOf,

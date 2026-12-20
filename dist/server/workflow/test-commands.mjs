@@ -60,10 +60,9 @@ async function readComponentRecord(projectRoot, declaration, component) {
     if (!error?.tooLarge && !(error instanceof SyntaxError)) throw error;
     value = null;
   }
-  return componentRecordOf(component.identity, value);
+  const entries = isRecord(value) && Array.isArray(value.entries) ? value.entries.filter((entry) => isRecord(entry) && typeof entry.id === "string" && TEST_COMMAND_STATES.includes(entry.state)) : [];
+  return { component: component.identity, entries };
 }
-const componentRecordOf = (identity, value) => ({ component: identity, entries: isRecord(value) && Array.isArray(value.entries) ? value.entries.filter((entry) => isRecord(entry) && typeof entry.id === "string" && TEST_COMMAND_STATES.includes(entry.state)) : [] });
-const readComponentRecordBytes = (identity, bytes) => componentRecordOf(identity, parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes));
 const recordContents = (record) => `${JSON.stringify({ component: record.component, entries: record.entries.slice(-ENTRIES_MAX) }, null, 2)}
 `;
 async function blobIds(projectRoot, files) {
@@ -507,7 +506,8 @@ async function sliceRecordOf(projectRoot, initiative, slice) {
     const { bytes } = await readRecord(projectRoot, sliceKey(initiative, slice));
     if (bytes === null) return { state: "absent", value: null };
     const value = parseStoreJson(bytes.toString("utf8"));
-    return validSliceRecord(value) ? { state: "held", value } : { state: "damaged", value: null };
+    const valid = isRecord(value) && typeof value.component === "string" && isRecord(value.manifests) && typeof value.folder === "string" && (value.entry === null || typeof value.entry === "string") && (value.command === null || typeof value.command === "string");
+    return valid ? { state: "held", value } : { state: "damaged", value: null };
   } catch {
     return { state: "damaged", value: null };
   }
@@ -515,12 +515,6 @@ async function sliceRecordOf(projectRoot, initiative, slice) {
 async function readSliceTestCommand(projectRoot, initiative, slice) {
   const { state, value } = await sliceRecordOf(projectRoot, initiative, slice);
   return state === "held" ? value : null;
-}
-const validSliceRecord = (value) => isRecord(value) && typeof value.component === "string" && isRecord(value.manifests) && typeof value.folder === "string" && (value.entry === null || typeof value.entry === "string") && (value.command === null || typeof value.command === "string");
-function readSliceTestCommandBytes(bytes) {
-  const value = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes);
-  if (!validSliceRecord(value)) throw new Error("The slice's test command record lacks its component, manifests, folder, entry, or command.");
-  return value;
 }
 const sliceContents = (value) => `${JSON.stringify({ component: value.component, entry: value.entry, command: value.command, folder: value.folder, chosenBy: value.chosenBy, from: value.from, manifests: value.manifests, recordedAt: value.recordedAt }, null, 2)}
 `;
@@ -674,16 +668,12 @@ export {
   isTestCommandEntryId,
   manifestDigests,
   markImplementer,
-  readComponentRecordBytes,
   readSliceTestCommand,
-  readSliceTestCommandBytes,
   readTestCommandRecord,
   recordAcceptedCommand,
-  recordContents,
   recordStartedCommand,
   recordTestCommand,
   reusedFrom,
-  sliceContents,
   sliceTestCommand,
   startRefusal,
   testCommandState,

@@ -163,38 +163,30 @@ const MIGRATION_FILE = /^(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{
 const ARTIFACT_LEDGER_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}\.json$/;
 const ARTIFACT_COMMENT_FILE = ARTIFACT_LEDGER_FILE;
 const ARTIFACT_NOTE_FILE = ARTIFACT_LEDGER_FILE;
-function storeFileKind(relative) {
-  if (typeof relative !== "string") return null;
-  if (Object.hasOwn(HOUSEKEEPING, relative)) return "housekeeping";
-  if (relative === "roadmap.json") return "roadmap";
-  if (relative === "project-settings.json") return "project-settings";
-  if (relative === STORE_FORMAT_FILE) return "store-format";
-  const names = relative.split("/");
-  const when = (shared, kind) => shared ? kind : null;
-  if (names[0] === ARTIFACTS) return when(names.length > 1 && names.slice(1).every(wellFormedName), "artifact");
-  if (names[0] === ARTIFACT_STATUS) return when(names.length > 2 && names.at(-1) === STATUS_RECORD_NAME && names.slice(1).every(wellFormedName), "artifact-status");
-  if (names[0] === ARTIFACT_ACCEPTED) return when(names.length === 2 && /^[0-9a-f]{64}$/.test(names[1]), "artifact-accepted");
-  if (names[0] === ARTIFACT_COMMENTS) return when(names.length > 2 && ARTIFACT_COMMENT_FILE.test(names.at(-1)) && names.slice(1).every(wellFormedName), "artifact-comment");
-  if (names[0] === ARTIFACT_NOTES) return when(names.length > 3 && ARTIFACT_NOTE_FILE.test(names.at(-1)) && NOTE_ID.test(names.at(-2)) && names.slice(1).every(wellFormedName), "artifact-note");
-  if (names[0] === ARTIFACT_IDENTITY) return when(names.length > 1 && names.slice(1).every(wellFormedName) && locationArtifact(names.slice(1).join("/")) !== null, "artifact-identity");
-  if (names[0] === "migrations") return when(names.length === 2 && MIGRATION_FILE.test(names[1]), "migration");
-  if (names[0] === ARTIFACT_MIGRATIONS) return when(names.length === 2 && ARTIFACT_LEDGER_FILE.test(names[1]), "artifact-migration");
-  if (names[0] === FORMAT_MIGRATIONS) return when(names.length === 2 && FORMAT_MIGRATION_FILE.test(names[1]), "format-migration");
-  if (names[0] === FORMAT_FINDINGS) return when(names.length === 2 && FORMAT_FINDING_FILE.test(names[1]), "format-finding");
-  if (names[0] === REPOSITORIES) return when(names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length)), "repository");
-  if (names[0] === APPROVAL_ASKERS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker", "approval-asker");
-  if (names[0] === APPROVAL_RESOLUTIONS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution", "approval-resolution");
-  if (names[0] === TEST_COMMANDS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands", "test-commands");
-  if (names[0] === APPROVAL_CONTINUATIONS) return when(parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation", "approval-continuation");
-  if (names[0] === COMPUTERS) return when(names.length === 2 && COMPUTER_FILE.test(names[1]), "computer");
-  if (names[0] !== "initiatives") return null;
-  const key = parseRecordPath(`${RECORD_DIRECTORY}/${relative}`);
-  if (key === null || key.kind === "roadmap") return null;
-  if (key.kind !== "runs") return key.kind;
-  return when(names.length === 6 && names[5].endsWith(".json") && ENTRY_ID.test(names[5].slice(0, -".json".length)), "run");
-}
 function isStoreFile(relative) {
-  return storeFileKind(relative) !== null;
+  if (typeof relative !== "string") return false;
+  if (Object.hasOwn(HOUSEKEEPING, relative) || relative === "roadmap.json" || relative === "project-settings.json" || relative === STORE_FORMAT_FILE) return true;
+  const names = relative.split("/");
+  if (names[0] === ARTIFACTS) return names.length > 1 && names.slice(1).every(wellFormedName);
+  if (names[0] === ARTIFACT_STATUS) return names.length > 2 && names.at(-1) === STATUS_RECORD_NAME && names.slice(1).every(wellFormedName);
+  if (names[0] === ARTIFACT_ACCEPTED) return names.length === 2 && /^[0-9a-f]{64}$/.test(names[1]);
+  if (names[0] === ARTIFACT_COMMENTS) return names.length > 2 && ARTIFACT_COMMENT_FILE.test(names.at(-1)) && names.slice(1).every(wellFormedName);
+  if (names[0] === ARTIFACT_NOTES) return names.length > 3 && ARTIFACT_NOTE_FILE.test(names.at(-1)) && NOTE_ID.test(names.at(-2)) && names.slice(1).every(wellFormedName);
+  if (names[0] === ARTIFACT_IDENTITY) return names.length > 1 && names.slice(1).every(wellFormedName) && locationArtifact(names.slice(1).join("/")) !== null;
+  if (names[0] === "migrations") return names.length === 2 && MIGRATION_FILE.test(names[1]);
+  if (names[0] === ARTIFACT_MIGRATIONS) return names.length === 2 && ARTIFACT_LEDGER_FILE.test(names[1]);
+  if (names[0] === FORMAT_MIGRATIONS) return names.length === 2 && FORMAT_MIGRATION_FILE.test(names[1]);
+  if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
+  if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
+  if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === APPROVAL_RESOLUTIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution";
+  if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
+  if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
+  if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
+  if (names[0] !== "initiatives") return false;
+  const key = parseRecordPath(`${RECORD_DIRECTORY}/${relative}`);
+  if (key?.kind !== "runs") return key !== null && key.kind !== "roadmap";
+  return names.length === 6 && names[5].endsWith(".json") && ENTRY_ID.test(names[5].slice(0, -".json".length));
 }
 const KiB = 1024, MiB = 1024 * KiB;
 const STORE_FILE_BOUNDS = Object.freeze({
@@ -1650,7 +1642,6 @@ export {
   sliceDocumentFolder,
   statusFileResolver,
   storeFileBound,
-  storeFileKind,
   storeFolderChecks,
   storeFormatOf,
   storePathsChanged,

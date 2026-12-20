@@ -195,7 +195,7 @@ function noteStoreFormat(base, check) {
   const pending = pendingMarkers.get(base);
   if (!pending || pending.format !== check.format) pendingMarkers.set(base, { format: check.format, writing: null });
 }
-const storeFormatText = (format, release = RELEASE) => `${JSON.stringify({ schemaVersion: 1, format, release })}
+const storeFormatText = (format) => `${JSON.stringify({ schemaVersion: 1, format, release: RELEASE })}
 `;
 async function beforeStoreWrite(base, { renameFile } = {}) {
   const pending = pendingMarkers.get(base);

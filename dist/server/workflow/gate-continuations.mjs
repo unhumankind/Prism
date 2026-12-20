@@ -67,23 +67,14 @@ async function readContinuation(projectRoot, key) {
   try {
     const { bytes } = await readRecord(projectRoot, recordKey(key));
     if (bytes === null) return null;
-    return continuationOf(parseStoreJson(bytes), targetOf(key));
+    const value = parseStoreJson(bytes);
+    if (!validRecord(value, targetOf(key))) return null;
+    const machine = { id: value.machine.id, host: value.machine.host };
+    const raw = value;
+    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine), launch: typeof raw.launch === "string" && LAUNCH_ID.test(raw.launch) ? raw.launch : null };
   } catch {
     return null;
   }
-}
-function readContinuationBytes(target, bytes) {
-  const record = continuationOf(parseStoreJson(bytes), target);
-  if (record === null) throw new Error(`The continuation record is not one of schemaVersion ${SCHEMA_VERSION} for ${target}.`);
-  return record;
-}
-const continuationContents = (record) => `${JSON.stringify(record, null, 2)}
-`;
-function continuationOf(value, target) {
-  if (!validRecord(value, target)) return null;
-  const machine = { id: value.machine.id, host: value.machine.host };
-  const raw = value;
-  return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine), launch: typeof raw.launch === "string" && LAUNCH_ID.test(raw.launch) ? raw.launch : null };
 }
 const serialized = /* @__PURE__ */ new Map();
 async function realTarget(target) {
@@ -120,7 +111,8 @@ function effectiveState(record, now = Date.now()) {
   return record.state === "claimed" && !liveClaim(record, now) ? "pending" : record.state;
 }
 async function write(projectRoot, key, record) {
-  await writeRecord(projectRoot, recordKey(key), continuationContents(record));
+  await writeRecord(projectRoot, recordKey(key), `${JSON.stringify(record, null, 2)}
+`);
   return record;
 }
 const sameRecord = (current, expected) => {
@@ -169,7 +161,6 @@ export {
   CONTINUATION_KINDS,
   CONTINUATION_STATES,
   claimContinuation,
-  continuationContents,
   continuationView,
   deliveryContinuationKey,
   effectiveState,
@@ -177,7 +168,6 @@ export {
   liveClaim,
   partyIsHere,
   readContinuation,
-  readContinuationBytes,
   restoreContinuation,
   serializeContinuation,
   thisMachine,

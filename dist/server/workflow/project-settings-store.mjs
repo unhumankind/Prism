@@ -26,12 +26,6 @@ function parse(bytes) {
   }
   return { settings: { ...settings }, history: Array.isArray(value.history) ? value.history : [] };
 }
-const parseProjectRecord = (bytes) => parse(bytes);
-function projectRecordContents(record) {
-  const sorted = Object.fromEntries(Object.entries(record.settings).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
-  return `${JSON.stringify({ version: 1, settings: sorted, history: record.history }, null, 2)}
-`;
-}
 async function readProjectRecord(projectRoot) {
   const { bytes } = await readRecord(projectRoot, KEY);
   if (!bytes) return { record: null, revision: null };
@@ -51,7 +45,9 @@ async function writeProjectRecord(projectRoot, { expectedRevision, changes, via,
       record.history.push({ key, before, after: value, at, via });
     }
     record.history = record.history.slice(-HISTORY_LIMIT);
-    const contents = projectRecordContents(record);
+    const sorted = Object.fromEntries(Object.entries(record.settings).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+    const contents = `${JSON.stringify({ version: 1, settings: sorted, history: record.history }, null, 2)}
+`;
     await writeRecord(projectRoot, KEY, contents);
     return { revision: revisionOf(Buffer.from(contents)), before: bytes };
   });
@@ -67,8 +63,6 @@ async function readEffectiveWorkflowConfig(projectRoot) {
 }
 export {
   ProjectRecordError,
-  parseProjectRecord,
-  projectRecordContents,
   readEffectiveWorkflowConfig,
   readProjectRecord,
   restoreProjectRecord,

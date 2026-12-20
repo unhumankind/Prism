@@ -144,18 +144,6 @@ function serialize(record) {
   return `${JSON.stringify(canonicalRecord(record), null, 2)}
 `;
 }
-function readInitiativeRecordBytes(initiative, bytes) {
-  let raw;
-  try {
-    raw = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes);
-  } catch {
-    throw new Error("The initiative record must contain valid JSON.");
-  }
-  const { errors } = validateRecord(raw, initiative);
-  if (errors.length) throw new Error(errors[0]);
-  return raw;
-}
-const initiativeRecordContents = (record) => serialize(record);
 const COMPONENT_IDENTITY = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 function validateRecord(raw, initiative) {
   const errors = [];
@@ -1571,12 +1559,10 @@ export {
   fitScopes,
   getInitiative,
   initiativeAcknowledgement,
-  initiativeRecordContents,
   initiativeWork,
   mergeInitiativeRecord,
   normalizeRequirementReference,
   readInitiative,
-  readInitiativeRecordBytes,
   readInitiativeWithClaims,
   renewClaim,
   requireClaimedWork,

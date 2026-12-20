@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.48.0](https://github.com/unhumankind/Prism/compare/v0.47.3...v0.48.0) (2026-12-19)
+## [0.48.0](https://github.com/unhumankind/Prism/compare/v0.47.3...v0.48.0) (2026-12-20)
 
 
 ### Added
