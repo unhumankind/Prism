@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "setting": "autonomy",
+  "entries": [
+    {
+      "id": "setting-0123456789abcdef",
+      "value": "conservative",
+      "resolver": "agent",
+      "evidence": {
+        "reason": null
+      },
+      "strength": "recorder-word",
+      "identity": null,
+      "recordedBy": {
+        "machine": "sample-host",
+        "harness": "Sample Harness",
+        "checkout": "sample/main"
+      },
+      "at": "2026-01-02T03:04:05.678Z"
+    }
+  ]
+}

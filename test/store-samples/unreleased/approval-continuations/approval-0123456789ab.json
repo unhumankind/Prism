@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "gate": "approval:approval-0123456789ab",
+  "answer": "dddddddddddddddddddddddddddddddd",
+  "state": "delivered",
+  "kind": "wake",
+  "reason": null,
+  "at": "2026-01-02T03:04:05.678Z",
+  "machine": {
+    "id": "machine-0123456789abcdef",
+    "host": "sample-host"
+  },
+  "nonce": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "target": {
+    "kind": "wake",
+    "machine": {
+      "id": "machine-0123456789abcdef",
+      "host": "sample-host"
+    }
+  },
+  "answeredBy": {
+    "account": null,
+    "machine": {
+      "id": "machine-0123456789abcdef",
+      "host": "sample-host"
+    }
+  },
+  "sentBy": {
+    "account": null,
+    "machine": {
+      "id": "machine-0123456789abcdef",
+      "host": "sample-host"
+    }
+  },
+  "launch": null
+}

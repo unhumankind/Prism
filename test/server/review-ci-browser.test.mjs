@@ -84,7 +84,7 @@ test("clause 83: the validate job installs Playwright and Chromium before the te
 
 test("the ci-gate check passes only when every required job passed", async () => {
   const { text, steps } = await workflowJob("ci-gate");
-  for (const job of ["build-dist", "test-selection", "static-checks", "host-smoke", "test-shards", "timing-tests"]) {
+  for (const job of ["build-dist", "test-selection", "static-checks", "host-smoke", "test-shards", "timing-tests", "store-compat"]) {
     assert.match(text, new RegExp(`^ {4}needs: \\[[^\\]]*\\b${job}\\b[^\\]]*\\]$`, "m"), `ci-gate waits for ${job}`);
   }
   assert.ok(steps.some((step) => /join\(needs\.\*\.result, ' '\)/.test(step.body) && /\[ "\$result" = success \] \|\| exit 1/.test(step.body)), "ci-gate fails unless every job it waits for succeeded");

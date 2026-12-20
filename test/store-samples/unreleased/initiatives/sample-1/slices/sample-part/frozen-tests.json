@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "path": "test/sample.test.mjs",
+      "content": "Ly8gYSBtYWRlLXVwIHRlc3QK"
+    }
+  ]
+}

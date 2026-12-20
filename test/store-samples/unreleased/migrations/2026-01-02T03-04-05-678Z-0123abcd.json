@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "repository": "1111111111111111111111111111111111111111",
+  "migratedAt": "2026-01-02T03:04:05.678Z",
+  "moved": 1,
+  "records": [
+    ".prism/roadmap.json"
+  ],
+  "conflicts": []
+}

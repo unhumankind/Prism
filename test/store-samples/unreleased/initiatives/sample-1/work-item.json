@@ -1,0 +1,25 @@
+{
+  "inputs": [
+    {
+      "id": "input-0123abcd",
+      "text": "A made-up input.",
+      "at": "2026-01-02T03:04:05.678Z"
+    }
+  ],
+  "questions": [],
+  "findings": [
+    {
+      "id": "finding-0123abcd",
+      "text": "A made-up finding."
+    }
+  ],
+  "gaps": [],
+  "adrs": [],
+  "ready": null,
+  "origin": null,
+  "merges": [],
+  "splitInto": null,
+  "mergedInto": null,
+  "kill": null,
+  "changedAt": "2026-01-02T03:04:05.678Z"
+}

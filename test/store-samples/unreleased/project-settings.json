@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "settings": {
+    "project.product.name": "Sample",
+    "project.tracker.labels": [
+      "sample"
+    ]
+  },
+  "history": [
+    {
+      "key": "project.product.name",
+      "before": null,
+      "after": "Sample",
+      "at": "2026-01-02T03:04:05.678Z",
+      "via": "agent"
+    }
+  ]
+}

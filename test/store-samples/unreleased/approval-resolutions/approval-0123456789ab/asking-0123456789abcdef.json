@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "gate": "approval-0123456789ab",
+  "askedAt": "2026-01-02T03:04:05.678Z",
+  "target": "approval:approval-0123456789ab",
+  "kind": "approval",
+  "outcome": "answered",
+  "choice": "approve",
+  "note": null,
+  "resolver": "review-app",
+  "evidence": {
+    "entry": "ffffffffffffffffffffffffffffffff",
+    "by": {
+      "name": "Sample Person",
+      "email": "sample@example.com",
+      "checkout": "sample/main on sample-host"
+    }
+  },
+  "strength": "recorder-word",
+  "identity": null,
+  "recordedBy": {
+    "machine": "sample-host",
+    "harness": null,
+    "checkout": "sample/main"
+  },
+  "at": "2026-01-02T03:04:05.678Z"
+}

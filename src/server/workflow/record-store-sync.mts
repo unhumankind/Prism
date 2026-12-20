@@ -1368,8 +1368,8 @@ const DISK_RECORDS_MAX = 16;
 let layoutHash: any = null;
 async function layoutId() {
   if (layoutHash) return layoutHash;
-  const { isStoreFile, isStoreFolder, isRootStoreFile } = await import("./record-store.mjs");
-  layoutHash = createHash("sha256").update([isStoreFile, isStoreFolder, isRootStoreFile].map(String).join("\n")).digest("hex");
+  const { isStoreFile, isStoreFolder, isRootStoreFile, storeFileKind } = await import("./record-store.mjs");
+  layoutHash = createHash("sha256").update([isStoreFile, isStoreFolder, isRootStoreFile, storeFileKind].map(String).join("\n")).digest("hex");
   return layoutHash;
 }
 

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "settings": {
+    "autonomy": "conservative",
+    "commit": "on",
+    "push": "off"
+  },
+  "active": [],
+  "pending": [],
+  "next": [
+    "Implement sample-part."
+  ],
+  "evidence": [
+    "sample evidence"
+  ]
+}

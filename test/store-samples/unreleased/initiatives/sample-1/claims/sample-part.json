@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "slug": "sample-part",
+  "holder": "session-0123456789abcdef",
+  "label": "Sample on sample-host",
+  "client": "sample-host",
+  "activity": "implementation",
+  "claimedAt": "2026-01-02T03:04:05.678Z",
+  "renewedAt": "2026-01-02T03:04:05.678Z",
+  "expiresAt": "2026-01-02T03:04:05.678Z",
+  "nonce": "cccccccccccccccccccccccc"
+}

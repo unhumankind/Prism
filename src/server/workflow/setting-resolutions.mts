@@ -35,6 +35,16 @@ async function readAutonomyRecord(projectRoot: string, initiative: string) {
   }
 }
 
+/** The autonomy record that bytes hold, as this release reads one; throws an Error when it is no record of this release's schema. */
+export function readAutonomyBytes(bytes: Buffer | string) {
+  const value = parseStoreJson(bytes);
+  if (!(isRecord(value) && value.schemaVersion === SCHEMA_VERSION && Array.isArray(value.entries))) throw new Error(`The autonomy record is not one of schemaVersion ${SCHEMA_VERSION} with entries.`);
+  return value;
+}
+
+/** The bytes that an autonomy record is written as. */
+export const autonomyContents = (record: any) => `${JSON.stringify({ ...record, schemaVersion: SCHEMA_VERSION, setting: "autonomy", entries: record.entries.slice(-ENTRIES_KEPT) }, null, 2)}\n`;
+
 /** The autonomy entries an initiative's settings record holds, newest last, or none when it has no readable record. */
 export async function readAutonomyEntries(projectRoot: string, initiative: string) {
   const { value } = await readAutonomyRecord(projectRoot, initiative);

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "machine": {
+    "id": "machine-0123456789abcdef",
+    "host": "sample-host"
+  },
+  "account": null,
+  "can": {
+    "wake": false,
+    "newSession": true
+  },
+  "seenAt": "2026-01-02T03:04:05.678Z"
+}
