@@ -25,6 +25,13 @@ async function readAutonomyRecord(projectRoot, initiative) {
     return { bytes: null, value: null };
   }
 }
+function readAutonomyBytes(bytes) {
+  const value = parseStoreJson(bytes);
+  if (!(isRecord(value) && value.schemaVersion === SCHEMA_VERSION && Array.isArray(value.entries))) throw new Error(`The autonomy record is not one of schemaVersion ${SCHEMA_VERSION} with entries.`);
+  return value;
+}
+const autonomyContents = (record) => `${JSON.stringify({ ...record, schemaVersion: SCHEMA_VERSION, setting: "autonomy", entries: record.entries.slice(-ENTRIES_KEPT) }, null, 2)}
+`;
 async function readAutonomyEntries(projectRoot, initiative) {
   const { value } = await readAutonomyRecord(projectRoot, initiative);
   return value ? value.entries.filter((entry) => isRecord(entry) && typeof entry.id === "string" && SETTING_ID.test(entry.id)) : [];
@@ -125,8 +132,10 @@ function mergeAutonomyRecord(versions) {
 export {
   agentAutonomyEntry,
   appendAutonomyEntry,
+  autonomyContents,
   checkoutParts,
   mergeAutonomyRecord,
+  readAutonomyBytes,
   readAutonomyEntries,
   reviewAppAutonomyEntry,
   settingResolutionOf,

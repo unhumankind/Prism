@@ -21,10 +21,16 @@ async function writeComputer(projectRoot, env = process.env) {
   if (!claude && !codex && !antigravity) return null;
   const [machine, account] = await Promise.all([thisMachine(env), thisClaudeAccount(env)]);
   const record = { schemaVersion: SCHEMA_VERSION, machine: { id: machine.id, host: machine.host }, account, can: { wake: claude && account !== null, newSession: claude || codex || antigravity }, seenAt: (/* @__PURE__ */ new Date()).toISOString() };
-  await writeRecord(projectRoot, { kind: "computer", id: machine.id }, `${JSON.stringify(record, null, 2)}
-`);
+  await writeRecord(projectRoot, { kind: "computer", id: machine.id }, computerContents(record));
   return record;
 }
+function readComputerBytes(id, bytes) {
+  const record = validComputer(parseStoreJson(bytes), id);
+  if (record === null) throw new Error(`The computer record is not one of schemaVersion ${SCHEMA_VERSION} that names the machine ${id}.`);
+  return record;
+}
+const computerContents = (record) => `${JSON.stringify(record, null, 2)}
+`;
 function validComputer(value, id) {
   if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION || !isRecord(value.machine) || value.machine.id !== id || !MACHINE_ID.test(id)) return null;
   if (typeof value.machine.host !== "string" || !value.machine.host.trim() || !isRecord(value.can) || typeof value.seenAt !== "string" || Number.isNaN(Date.parse(value.seenAt))) return null;
@@ -75,9 +81,11 @@ function keepComputerRecord(projectRoot, env = () => process.env) {
 export {
   COMPUTER_ONLINE_MS,
   COMPUTER_RENEW_MS,
+  computerContents,
   computerOnline,
   keepComputerRecord,
   personsComputers,
+  readComputerBytes,
   readComputers,
   writeComputer
 };

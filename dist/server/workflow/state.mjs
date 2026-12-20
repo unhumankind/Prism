@@ -943,6 +943,18 @@ function fitState(state, keep = null) {
   const fitted = withoutClosed(closedDrops);
   return { state: fitted, contents: serialize(fitted) };
 }
+function readCoordinationStateBytes(bytes) {
+  let raw;
+  try {
+    raw = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes);
+  } catch (caught) {
+    throw new Error(`state: must contain valid JSON (${caught.message})`);
+  }
+  const { errors } = validateStateValue(raw);
+  if (errors.length) throw new Error(errors[0]);
+  return normalizeState(raw);
+}
+const coordinationStateContents = (state) => stateContents(state);
 function stateContents(state, keep = null) {
   const fitted = fitState(withoutTakeClosings(state), keep);
   if (fitted === null) throw error("artifact_too_large", "The coordination state exceeds 1 MiB with its history and closed gates dropped and was not written.");
@@ -1596,6 +1608,7 @@ export {
   checkpointPause,
   closeShipGate,
   closeTakenGate,
+  coordinationStateContents,
   earlierReason,
   effectiveSettings,
   historyEntryProblem,
@@ -1604,6 +1617,7 @@ export {
   mergeCoordinationState,
   migratedModels,
   readCoordinationState,
+  readCoordinationStateBytes,
   recordPersonAction,
   updateCoordinationState,
   validEarlierName,

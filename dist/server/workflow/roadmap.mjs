@@ -221,6 +221,11 @@ async function loadRoadmap(resolved) {
   if (kept) return structuredClone(await kept.layer.derived(`roadmap-record\0${kept.relative}\0${revision}`, () => parseRoadmap(contents, revision)));
   return parseRoadmap(contents, revision);
 }
+function readRoadmapBytes(bytes) {
+  const parsed = parseRoadmap(bytes, "");
+  if (!parsed.valid) throw new Error(parsed.errors[0]);
+  return parsed.record;
+}
 function parseRoadmap(contents, revision) {
   let raw;
   try {
@@ -955,12 +960,14 @@ export {
   getRoadmap,
   mergeRoadmapRecord,
   readRoadmap,
+  readRoadmapBytes,
   readRoadmapRecord,
   readStoreWorkspaceName,
   readWorkspaceName,
   roadmapAcknowledgement,
   roadmapComponents,
   roadmapViewOf,
+  serializeRoadmap,
   updateRoadmap,
   withWorkItems,
   workspaceNameProblem

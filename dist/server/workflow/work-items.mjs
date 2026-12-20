@@ -112,8 +112,9 @@ function shapingRecordErrors(raw) {
   if (raw.proposals !== void 0 && (!Array.isArray(raw.proposals) || raw.proposals.some((value) => !isRecord(value)))) errors.push("proposals must be an array of objects.");
   return errors;
 }
-const serialize = (record) => `${JSON.stringify(record, null, 2)}
+const shapingRecordContents = (record) => `${JSON.stringify(record, null, 2)}
 `;
+const serialize = shapingRecordContents;
 const revisionOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function parseShapingRecord(item, bytes) {
   if (bytes === null) return { revision: null, record: null };
@@ -1317,10 +1318,12 @@ export {
   isLink,
   itemStage,
   mergeShapingRecord,
+  parseShapingRecord,
   readShapingRecord,
   recordWorkItemAnswer,
   refuseUnansweredRounds,
   roundsAnswered,
+  shapingRecordContents,
   shapingRecordErrors,
   unmetConditions,
   updateWorkItem,
