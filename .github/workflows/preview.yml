@@ -137,6 +137,8 @@ jobs:
   preview-verify:
     name: "Preview: verify"
     needs: [preview-plan, preview-package]
+    # A skipped runtime job upstream would skip this job by default, so it runs on the package's result alone.
+    if: always() && needs.preview-package.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
