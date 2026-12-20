@@ -1,0 +1,202 @@
+name: Preview
+
+# A pull request labelled `preview` gets a package of its head that installs beside the stable plugin, from the catalog `prism-preview`.
+# The package is committed on the branch preview/pr-<number>, moved on every build with no tag and no GitHub release, so release-please,
+# which reads only vX.Y.Z tags and releases, never sees it. A pull request that changes the native runtime also gets its bundles on a
+# prerelease tagged preview-pr-<number>-<build>. Closing the pull request deletes the branch and those prereleases.
+# Only branches of this repository get previews: a fork's pull request runs with a token that cannot write here.
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preview-plan:
+    name: Plan the preview
+    if: >-
+      github.event.action != 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(github.event.pull_request.labels.*.name, 'preview')
+      && (github.event.action != 'labeled' || github.event.label.name == 'preview')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      runtime: ${{ steps.files.outputs.runtime }}
+      build: ${{ github.run_number }}
+      assets_tag: preview-pr-${{ github.event.pull_request.number }}-${{ github.run_number }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Mark the preview as building
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f state=pending -f context=Preview \
+            -f description="Building the preview of #$NUMBER." -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+      # The bundles of the latest release serve every preview whose pull request leaves the runtime's sources alone.
+      - name: Find whether the pull request changes the native runtime
+        id: files
+        run: |
+          runtime=false
+          for page in $(seq 1 30); do
+            names=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files?per_page=100&page=$page" --jq '.[].filename')
+            [ -z "$names" ] && break
+            if printf '%s\n' "$names" | grep -Eq '^(src/native-runtime/|scripts/native-build/|scripts/build-native-runtime\.mjs$)'; then runtime=true; break; fi
+          done
+          echo "Changes the native runtime: $runtime"
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+
+  preview-runtime:
+    name: "Preview: runtime"
+    needs: preview-plan
+    if: needs.preview-plan.outputs.runtime == 'true'
+    uses: ./.github/workflows/native-runtime.yml
+    with:
+      source_ref: ${{ github.event.pull_request.head.sha }}
+      release_tag: ${{ needs.preview-plan.outputs.assets_tag }}
+
+  preview-package:
+    name: "Preview: package"
+    needs: [preview-plan, preview-runtime]
+    if: always() && needs.preview-plan.result == 'success' && (needs.preview-runtime.result == 'success' || needs.preview-runtime.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.build.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      BUILD: ${{ needs.preview-plan.outputs.build }}
+      ASSETS_TAG: ${{ needs.preview-plan.outputs.assets_tag }}
+      RUNTIME: ${{ needs.preview-plan.outputs.runtime }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - name: Build the runtime
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+      - uses: actions/download-artifact@v4
+        if: needs.preview-plan.outputs.runtime == 'true'
+        with:
+          pattern: native-*
+          path: assets
+          merge-multiple: true
+      - name: Publish the preview's bundles on a prerelease
+        if: needs.preview-plan.outputs.runtime == 'true'
+        run: |
+          node scripts/native-build/model-mirror.mjs assets
+          gh release view "$ASSETS_TAG" > /dev/null 2>&1 || gh release create "$ASSETS_TAG" --prerelease --latest=false --target "${{ github.event.pull_request.head.sha }}" \
+            --title "Preview of #$NUMBER, build $BUILD" --notes "Native runtime bundles of a pull request preview. Deleted when #$NUMBER closes."
+          gh release upload "$ASSETS_TAG" assets/* --clobber
+      - name: Build the preview package
+        id: build
+        run: |
+          if [ "$RUNTIME" = true ]; then
+            mkdir -p "$RUNNER_TEMP/natives" && cp assets/*.json "$RUNNER_TEMP/natives/"
+            built=$(node scripts/release-package.mjs preview-build "$RUNNER_TEMP/package" "$GITHUB_REPOSITORY" "$NUMBER" "$BUILD" "$ASSETS_TAG" "$RUNNER_TEMP/natives")
+          else
+            built=$(node scripts/release-package.mjs preview-build "$RUNNER_TEMP/package" "$GITHUB_REPOSITORY" "$NUMBER" "$BUILD")
+          fi
+          echo "$built"
+          echo "version=$(node -p 'JSON.parse(process.argv[1]).version' "$built")" >> "$GITHUB_OUTPUT"
+      # Each build continues the branch from its previous package, and the push replaces the branch whatever it held.
+      - name: Commit the package to the preview branch
+        id: commit
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          branch="preview/pr-$NUMBER"
+          parent=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+          sha=$(node scripts/release-package.mjs commit "$RUNNER_TEMP/package" "$parent" "chore: preview $VERSION
+
+          Built from #$NUMBER at ${{ github.event.pull_request.head.sha }}.")
+          git push --force origin "$sha:refs/heads/$branch"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  # The preview installs from GitHub in both hosts through a catalog pinned to the branch's new commit, as the channel switch installs it.
+  preview-verify:
+    name: "Preview: verify"
+    needs: [preview-plan, preview-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - name: Install Claude Code and Codex
+        run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
+      - name: Install the preview from GitHub and call Prism through both hosts
+        run: |
+          catalog=$(node scripts/release-package.mjs preview-catalog "$RUNNER_TEMP/catalog" "$GITHUB_REPOSITORY" "${{ github.event.pull_request.number }}" "${{ needs.preview-package.outputs.sha }}")
+          node scripts/host-smoke.mjs --marketplace "$catalog" claude codex
+
+  preview-report:
+    name: "Preview: report"
+    needs: [preview-plan, preview-runtime, preview-package, preview-verify]
+    if: always() && needs.preview-plan.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+      VERSION: ${{ needs.preview-package.outputs.version }}
+      SHA: ${{ needs.preview-package.outputs.sha }}
+      VERIFIED: ${{ needs.preview-verify.result }}
+    steps:
+      # The status names the version and the commit of the branch, which the channel switch and the ship gate read.
+      - name: Report the preview on the pull request's head
+        run: |
+          if [ "$VERIFIED" = success ]; then
+            state=success; description="$VERSION on preview/pr-$NUMBER at ${SHA:0:12}"
+          else
+            state=failure; description="The preview of #$NUMBER did not build or install."
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f state="$state" -f context=Preview \
+            -f description="$description" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+
+  preview-cleanup:
+    name: Remove the preview
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Delete the preview branch and the preview's prereleases
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/preview/pr-$NUMBER" > /dev/null 2>&1; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/preview/pr-$NUMBER"
+            echo "Deleted preview/pr-$NUMBER."
+          fi
+          gh release list --limit 1000 --json tagName --jq ".[].tagName | select(startswith(\"preview-pr-$NUMBER-\"))" | while read -r tag; do
+            gh release delete "$tag" --yes --cleanup-tag
+            echo "Deleted $tag."
+          done

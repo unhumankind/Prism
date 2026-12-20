@@ -15,6 +15,7 @@ Follow these conventions and check every coupled file whenever you change a work
 | `.github/workflows/validate.yml` | `CI` | `pull_request`, push to `main`, daily cron, `workflow_call` | Build `dist/`, run test shards, timing tests, static checks, and host smoke tests |
 | `.github/workflows/native-runtime.yml` | `Native runtime` | Native/runtime path changes on PR, `workflow_dispatch`, `workflow_call` | Build and test native semantic runtime bundles across five platforms |
 | `.github/workflows/release.yml` | `Release` | Push to `main`, `workflow_dispatch` | Run release readiness checks and publish packages and release assets |
+| `.github/workflows/preview.yml` | `Preview` | `pull_request` labeled `preview`, synchronize, reopened, closed | Build a same-repository pull request's preview package onto `preview/pr-<number>`, verify it installs in both hosts, report the `Preview` commit status, and delete the branch and `preview-pr-<number>-*` prereleases when the pull request closes |
 | `.github/workflows/verify-package.yml` | `Verify release package` | `workflow_call` | Verify draft package installation and public release assets across five platforms |
 | `.github/workflows/contribution.yml` | `Contribution rules` | `pull_request_target` | Enforce DCO sign-off, ownership declaration, proposal link, and authorization |
 | `.github/workflows/report-main-failure.yml` | `Report main failures` | `workflow_run` on `CI` for `main` | Comment on the open `ci-main-failure` issue when `CI` fails on push or schedule |
@@ -54,6 +55,7 @@ Follow these conventions and check every coupled file whenever you change a work
 - Updating contributor skills under `.agents/skills/` stays out of released plugin packages because [`scripts/release-package.mjs`](../../../scripts/release-package.mjs) packages `.agents/plugins` rather than `.agents`.
 - Renaming `store-compat` or its `Store compatibility` name, or changing how it finds the pinned release or the `store-format` label, requires updating the frozen [`test/server/store-compat-ci.test.mjs`](../../../test/server/store-compat-ci.test.mjs) through a contract change.
 - The `store-compat` job asks for `pull-requests: read`, so each `release.yml` job that calls `validate.yml` grants it too, because a reusable workflow's jobs may ask only for what the caller grants.
+- The `Preview` commit status and the `preview/pr-<number>` branch are what the channel switch reads, and `scripts/host-smoke.mjs` installs `prism@<catalog name>`, so the preview's `prism-preview` catalog name in `scripts/release-package.mjs` and those names change together.
 - Renaming `static-checks` or moving `npm run check:store-access` requires updating [`test/server/store-access-check.test.mjs`](../../../test/server/store-access-check.test.mjs).
 - Renaming `Store read performance` or its scheduled-failure reporting step requires updating [`test/server/store-read-performance-check.test.mjs`](../../../test/server/store-read-performance-check.test.mjs).
 
