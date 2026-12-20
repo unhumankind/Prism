@@ -1,18 +1,9 @@
 {
-  "version": 1,
-  "settings": {
-    "project.product.name": "Sample",
-    "project.tracker.labels": [
-      "sample"
-    ]
-  },
-  "history": [
+  "kind": "project-settings",
+  "samples": [
     {
-      "key": "project.product.name",
-      "before": null,
-      "after": "Sample",
-      "at": "2026-01-02T03:04:05.678Z",
-      "via": "agent"
+      "path": "project-settings.json",
+      "content": "{\n  \"version\": 1,\n  \"settings\": {\n    \"project.product.name\": \"Sample\",\n    \"project.tracker.labels\": [\n      \"sample\"\n    ]\n  },\n  \"history\": [\n    {\n      \"key\": \"project.product.name\",\n      \"before\": null,\n      \"after\": \"Sample\",\n      \"at\": \"2026-01-02T03:04:05.678Z\",\n      \"via\": \"agent\"\n    }\n  ]\n}\n"
     }
   ]
 }

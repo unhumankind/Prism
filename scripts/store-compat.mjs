@@ -7,13 +7,15 @@
 // save-samples runs a release alone through the same writes on a made-up store and saves one sample of each record kind it writes, in the form it writes it.
 // Usage: node scripts/store-compat.mjs check-samples [--build <dir>] [--samples <dir>] [--store-format-change]
 //        node scripts/store-compat.mjs cross-release --release <dir> [--build <dir>] [--samples <dir>] [--work <dir>] [--store-format-change]
-//        node scripts/store-compat.mjs save-samples --release <dir> [--samples <dir>]
+//        node scripts/store-compat.mjs save-samples --release <dir> [--samples <dir>] [--work <dir>]
+// Samples are packed one file per record kind, <samples>/<release or unreleased>/<kind>.json, as scripts/store-compat/samples.mjs reads and writes them.
 // Each failure prints as its own line starting "fail: "; the command exits 0 with none, 1 with any, and 2 with "error: <reason>" on stderr for a setup error.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { packedText, readPackedFiles, readSampleFolder, SampleFolderError, writePackedFile } from "./store-compat/samples.mjs";
 import { readRecords, startPrism, turnPaths, writeRecords } from "./store-compat/scenario.mjs";
 import { movedBranchFindings, readTree, turnFindings, unknownKindFindings } from "./store-compat/trees.mjs";
 
@@ -27,7 +29,7 @@ class SetupError extends Error {}
 const COMMANDS = {
   "check-samples": { options: { "--build": "value", "--samples": "value", "--store-format-change": "flag" }, run: checkSamples },
   "cross-release": { options: { "--release": "value", "--build": "value", "--samples": "value", "--work": "value", "--store-format-change": "flag" }, run: crossRelease },
-  "save-samples": { options: { "--release": "value", "--samples": "value" }, run: saveSamples }
+  "save-samples": { options: { "--release": "value", "--samples": "value", "--work": "value" }, run: saveSamples }
 };
 
 function parseArguments(argv) {
@@ -51,18 +53,6 @@ function parseArguments(argv) {
   return { command, spec, options };
 }
 
-// Each file below a folder, as forward-slash paths relative to it, in name order.
-function filesBelow(base, relative = "") {
-  const files = [];
-  const entries = readdirSync(path.join(base, relative), { withFileTypes: true }).sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
-  for (const entry of entries) {
-    const child = relative ? `${relative}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) files.push(...filesBelow(base, child));
-    else if (entry.isFile()) files.push(child);
-  }
-  return files;
-}
-
 const releaseParts = (name) => RELEASE_NAME.exec(name).slice(1).map(Number);
 const byRelease = (left, right) => {
   const [a, b] = [releaseParts(left), releaseParts(right)];
@@ -70,12 +60,24 @@ const byRelease = (left, right) => {
   return 0;
 };
 
-function sampleFormat(file) {
+function sampleFormat(name, bytes) {
   let value;
-  try { value = JSON.parse(readFileSync(file, "utf8")); }
-  catch { throw new SetupError(`${file} is no store format record`); }
-  if (!Number.isSafeInteger(value?.format)) throw new SetupError(`${file} names no whole store format`);
+  try { value = JSON.parse(bytes.toString("utf8")); }
+  catch { throw new SetupError(`${name} is no store format record`); }
+  if (!Number.isSafeInteger(value?.format)) throw new SetupError(`${name} names no whole store format`);
   return value.format;
+}
+
+/** The sample folders of a samples folder, each a release number or unreleased, with the samples each holds, read from its packed files. */
+function readSampleFolders(samples) {
+  if (!existsSync(samples) || !statSync(samples).isDirectory()) throw new SetupError(`the samples folder ${samples} does not exist`);
+  const folders = readdirSync(samples, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const unknown = folders.filter((name) => name !== UNRELEASED && !RELEASE_NAME.test(name));
+  if (unknown.length) throw new SetupError(`the samples folder holds ${unknown.join(", ")}, which is neither a release nor ${UNRELEASED}`);
+  const releases = folders.filter((name) => name !== UNRELEASED).sort(byRelease);
+  const held = new Map();
+  for (const folder of [...releases, ...(folders.includes(UNRELEASED) ? [UNRELEASED] : [])]) held.set(folder, readSampleFolder(samples, folder));
+  return { releases, unreleased: folders.includes(UNRELEASED), held };
 }
 
 async function loadBuild(build) {
@@ -126,11 +128,7 @@ async function checkSamples(options) {
   const build = path.resolve(options["--build"] ?? REPOSITORY);
   const samples = path.resolve(options["--samples"] ?? path.join(REPOSITORY, "test/store-samples"));
   const loaded = await loadBuild(build);
-  if (!existsSync(samples) || !statSync(samples).isDirectory()) throw new SetupError(`the samples folder ${samples} does not exist`);
-  const folders = readdirSync(samples, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  const unknown = folders.filter((name) => name !== UNRELEASED && !RELEASE_NAME.test(name));
-  if (unknown.length) throw new SetupError(`the samples folder holds ${unknown.join(", ")}, which is neither a release nor ${UNRELEASED}`);
-  const releases = folders.filter((name) => name !== UNRELEASED).sort(byRelease);
+  const { releases, unreleased, held: folderSamples } = readSampleFolders(samples);
   const failures = [];
   const lines = [];
 
@@ -138,11 +136,11 @@ async function checkSamples(options) {
   const formats = new Map();
   let carried = 0, released = null;
   for (const release of releases) {
-    const file = path.join(samples, release, STORE_FORMAT_FILE);
-    if (existsSync(file)) carried = released = sampleFormat(file);
+    const sample = folderSamples.get(release).find((item) => item.path === STORE_FORMAT_FILE);
+    if (sample) carried = released = sampleFormat(`${release}/${STORE_FORMAT_FILE}`, sample.bytes);
     formats.set(release, carried);
   }
-  if (folders.includes(UNRELEASED)) formats.set(UNRELEASED, loaded.format);
+  if (unreleased) formats.set(UNRELEASED, loaded.format);
   if (released !== null && loaded.format > released) {
     const raised = `store format raised from ${released} to ${loaded.format}`;
     if (options["--store-format-change"]) lines.push(raised);
@@ -151,15 +149,13 @@ async function checkSamples(options) {
 
   const held = new Set();
   let checked = 0;
-  for (const folder of [...releases, ...(folders.includes(UNRELEASED) ? [UNRELEASED] : [])]) {
-    const base = path.join(samples, folder);
-    for (const relative of filesBelow(base)) {
+  for (const [folder, samplesHeld] of folderSamples) {
+    for (const { path: relative, bytes } of samplesHeld) {
       const kind = loaded.storeRecordKind(relative);
       if (kind !== null) held.add(kind);
       if (formats.get(folder) !== loaded.format) continue;
       const name = `${folder}/${relative}`;
       if (kind === null) { failures.push(`fail: sample ${name}: no record kind in this build`); continue; }
-      const bytes = readFileSync(path.join(base, relative));
       let written;
       try { written = Buffer.from(await loaded.roundTripRecord(relative, bytes)); }
       catch (error) { failures.push(`fail: sample ${name}: unreadable: ${error instanceof Error ? error.message : String(error)}`); continue; }
@@ -202,13 +198,10 @@ async function loadSide(side, folder, { kinds = side === "build" } = {}) {
   return { side, folder, version, format: STORE_FORMAT };
 }
 
-/** The newest sample at each store path: release folders by semantic version, then unreleased/, each later one replacing an earlier one's file. */
+/** The bytes of the newest sample at each store path: release folders by semantic version, then unreleased/, each later one replacing an earlier one's sample. */
 function newestSamples(samples) {
-  if (!existsSync(samples) || !statSync(samples).isDirectory()) throw new SetupError(`the samples folder ${samples} does not exist`);
-  const folders = readdirSync(samples, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  const ordered = [...folders.filter((name) => RELEASE_NAME.test(name)).sort(byRelease), ...(folders.includes(UNRELEASED) ? [UNRELEASED] : [])];
   const newest = new Map();
-  for (const folder of ordered) for (const relative of filesBelow(path.join(samples, folder))) newest.set(relative, path.join(samples, folder, relative));
+  for (const held of readSampleFolders(samples).held.values()) for (const { path: relative, bytes } of held) newest.set(relative, bytes);
   return newest;
 }
 
@@ -289,9 +282,9 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
   git(work, "init", "-q", "--bare", "-b", "main", remote);
   const seed = path.join(work, "seed");
   git(work, "clone", "-q", remote, seed);
-  for (const [relative, file] of seeds) {
+  for (const [relative, bytes] of seeds) {
     mkdirSync(path.dirname(path.join(seed, relative)), { recursive: true });
-    copyFileSync(file, path.join(seed, relative));
+    writeFileSync(path.join(seed, relative), bytes);
   }
   git(seed, "add", "-A", "--force");
   git(seed, "commit", "-q", "--allow-empty", "-m", "The newest record sample at each store path");
@@ -428,9 +421,14 @@ async function saveSamples(options) {
   const release = await loadSide("release", path.resolve(options["--release"]), { kinds: true });
   if (!RELEASE_NAME.test(release.version)) throw new SetupError(`the release's version ${release.version} is not a release number such as 1.2.3`);
   const samples = path.resolve(options["--samples"] ?? path.join(REPOSITORY, "test/store-samples"));
-  const work = mkdtempSync(path.join(os.tmpdir(), "prism-store-samples-"));
+  const given = options["--work"] !== undefined;
+  const work = given ? path.resolve(options["--work"]) : mkdtempSync(path.join(os.tmpdir(), "prism-store-samples-"));
+  if (given) {
+    if (existsSync(work) && readdirSync(work).length) throw new SetupError(`the work folder ${work} is not empty`);
+    mkdirSync(work, { recursive: true });
+  }
   try { return await runSaveSamples({ release, samples, work }); }
-  finally { await removeWork(work); }
+  finally { if (!given) await removeWork(work); }
 }
 
 async function runSaveSamples({ release, samples, work }) {
@@ -465,14 +463,14 @@ async function runSaveSamples({ release, samples, work }) {
 
   // The shapes of the samples that releases already saved, by kind; a hand-made sample under unreleased/ is no release's form.
   mkdirSync(samples, { recursive: true });
-  const folders = readdirSync(samples, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const { releases, unreleased } = readSampleFolders(samples);
   const shapes = new Map();
-  for (const folder of folders.filter((name) => RELEASE_NAME.test(name))) {
-    for (const relative of filesBelow(path.join(samples, folder))) {
+  for (const folder of releases) {
+    for (const { path: relative, bytes } of readSampleFolder(samples, folder)) {
       const kind = release.storeRecordKind(relative);
       if (kind === null) continue;
       if (!shapes.has(kind)) shapes.set(kind, new Set());
-      shapes.get(kind).add(recordShape(readFileSync(path.join(samples, folder, relative))));
+      shapes.get(kind).add(recordShape(bytes));
     }
   }
 
@@ -487,33 +485,23 @@ async function runSaveSamples({ release, samples, work }) {
   for (const [kind, relative] of chosen) {
     const bytes = withoutMachineFolders(written.bytes(written.files.get(relative)), machine);
     if (shapes.get(kind)?.has(recordShape(bytes))) { console.log(`unchanged ${kind}`); continue; }
-    const target = path.join(samples, release.version, relative);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, bytes);
+    mkdirSync(path.join(samples, release.version), { recursive: true });
+    writeFileSync(path.join(samples, release.version, `${kind}.json`), packedText(kind, [{ path: relative, bytes }]));
     console.log(`saved ${kind} ${release.version}/${relative}`);
   }
-  if (folders.includes(UNRELEASED)) {
-    const unreleased = path.join(samples, UNRELEASED);
-    for (const relative of filesBelow(unreleased)) {
-      const kind = release.storeRecordKind(relative);
-      if (kind === null || !chosen.has(kind)) continue;
-      rmSync(path.join(unreleased, relative));
-      console.log(`replaced ${kind} ${UNRELEASED}/${relative}`);
+  if (unreleased) {
+    for (const packed of readPackedFiles(samples, UNRELEASED)) {
+      const left = packed.samples.filter((sample) => {
+        const kind = release.storeRecordKind(sample.path);
+        if (kind === null || !chosen.has(kind)) return true;
+        console.log(`replaced ${kind} ${UNRELEASED}/${sample.path}`);
+        return false;
+      });
+      if (left.length !== packed.samples.length) writePackedFile(samples, UNRELEASED, packed.file, packed.kind, left);
     }
-    removeEmptyFolders(unreleased);
   }
   for (const kind of release.STORE_RECORD_KINDS) if (!chosen.has(kind)) console.log(`not written by ${release.version}: ${kind}`);
   return 0;
-}
-
-// Remove each empty folder below a folder, leaving the folder itself.
-function removeEmptyFolders(base, relative = "") {
-  for (const entry of readdirSync(path.join(base, relative), { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const child = path.join(relative, entry.name);
-    removeEmptyFolders(base, child);
-    if (!readdirSync(path.join(base, child)).length) rmSync(path.join(base, child), { recursive: true });
-  }
 }
 
 async function main(argv) {
@@ -521,7 +509,7 @@ async function main(argv) {
     const { spec, options } = parseArguments(argv);
     return await spec.run(options);
   } catch (error) {
-    if (!(error instanceof SetupError)) throw error;
+    if (!(error instanceof SetupError || error instanceof SampleFolderError)) throw error;
     console.error(`error: ${error.message}`);
     return 2;
   }

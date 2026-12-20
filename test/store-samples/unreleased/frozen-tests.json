@@ -1,0 +1,9 @@
+{
+  "kind": "frozen-tests",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/slices/sample-part/frozen-tests.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"tests\": [\n    {\n      \"path\": \"test/sample.test.mjs\",\n      \"content\": \"Ly8gYSBtYWRlLXVwIHRlc3QK\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

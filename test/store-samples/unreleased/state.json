@@ -1,0 +1,9 @@
+{
+  "kind": "state",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/state.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"settings\": {\n    \"autonomy\": \"conservative\",\n    \"commit\": \"on\",\n    \"push\": \"off\"\n  },\n  \"active\": [],\n  \"pending\": [],\n  \"next\": [\n    \"Implement sample-part.\"\n  ],\n  \"evidence\": [\n    \"sample evidence\"\n  ]\n}\n"
+    }
+  ]
+}

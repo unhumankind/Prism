@@ -1,0 +1,9 @@
+{
+  "kind": "format-migration",
+  "samples": [
+    {
+      "path": "format-migrations/run-0123456789abcdef.json",
+      "content": "{\n  \"id\": \"run-0123456789abcdef\",\n  \"set\": {\n    \"type\": \"adr\",\n    \"scope\": {\n      \"kind\": \"repository\",\n      \"repository\": \"sample\",\n      \"label\": \"sample\"\n    },\n    \"formatVersion\": 1,\n    \"artifacts\": []\n  },\n  \"cause\": \"findings\",\n  \"status\": \"finished\",\n  \"startedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"endedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"nonce\": \"0123456789abcdef\",\n  \"migrations\": []\n}\n"
+    }
+  ]
+}

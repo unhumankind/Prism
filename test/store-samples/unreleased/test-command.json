@@ -1,0 +1,9 @@
+{
+  "kind": "test-command",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/slices/sample-part/test-command.json",
+      "content": "{\n  \"component\": \"sample/sample\",\n  \"entry\": null,\n  \"command\": \"npm test\",\n  \"folder\": \"\",\n  \"chosenBy\": \"configuration\",\n  \"from\": null,\n  \"manifests\": {\n    \"package.json\": \"2222222222222222222222222222222222222222\",\n    \"Makefile\": null\n  },\n  \"recordedAt\": \"2026-01-02T03:04:05.678Z\"\n}\n"
+    }
+  ]
+}

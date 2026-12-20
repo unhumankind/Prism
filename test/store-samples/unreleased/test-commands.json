@@ -1,0 +1,9 @@
+{
+  "kind": "test-commands",
+  "samples": [
+    {
+      "path": "test-commands/sample/sample.json",
+      "content": "{\n  \"component\": \"sample/sample\",\n  \"entries\": [\n    {\n      \"id\": \"entry-0123456789abcdef\",\n      \"state\": \"confirmed\",\n      \"command\": \"npm test\",\n      \"folder\": \"\",\n      \"sources\": [\n        \"package.json\"\n      ],\n      \"reason\": \"A made-up reason.\",\n      \"recordedAt\": \"2026-01-02T03:04:05.678Z\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

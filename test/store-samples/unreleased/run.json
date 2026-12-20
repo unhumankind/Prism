@@ -1,0 +1,9 @@
+{
+  "kind": "run",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/slices/sample-part/runs/verification-001767323045678-012345.json",
+      "content": "{\n  \"kind\": \"verification\",\n  \"startedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"finishedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"command\": \"npm test\",\n  \"component\": \"sample/sample\",\n  \"designAcceptedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"durationMs\": 1000,\n  \"exitCode\": 0,\n  \"signal\": null,\n  \"timedOut\": false,\n  \"passed\": true,\n  \"outputTail\": \"ok\",\n  \"tree\": \"3333333333333333333333333333333333333333\",\n  \"checkout\": {\n    \"repository\": \"sample\",\n    \"remote\": \"https://example.com/sample.git\",\n    \"branch\": \"main\",\n    \"head\": \"4444444444444444444444444444444444444444\",\n    \"dirty\": null\n  }\n}\n"
+    }
+  ]
+}
