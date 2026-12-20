@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.49.0](https://github.com/unhumankind/Prism/compare/v0.48.0...v0.49.0) (2026-12-20)
+
+
+### Added
+
+* check on every pull request that the latest release and the build share a store, with samples packed one file per record kind ([#741](https://github.com/unhumankind/Prism/issues/741)) ([257b809](https://github.com/unhumankind/Prism/commit/257b80972936f0adb4f76669f6c87a2c21933b0e))
+
 ## [0.48.0](https://github.com/unhumankind/Prism/compare/v0.47.3...v0.48.0) (2026-12-20)
 
 
