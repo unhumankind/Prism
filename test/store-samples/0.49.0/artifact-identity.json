@@ -1,0 +1,9 @@
+{
+  "kind": "artifact-identity",
+  "samples": [
+    {
+      "path": "artifact-identity/adrs/sample-1.md",
+      "content": "{\"id\":\"a928325ab1e281a34251905ed5f71551\"}\n"
+    }
+  ]
+}

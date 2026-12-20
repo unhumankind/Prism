@@ -1,0 +1,9 @@
+{
+  "kind": "approval-asker",
+  "samples": [
+    {
+      "path": "approval-askers/approval-b136ed04a75e.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"harness\": \"store-compat\",\n  \"machine\": \"runnervmee2he\",\n  \"machineId\": \"machine-76492070e8a6ed85\",\n  \"account\": null,\n  \"checkout\": \"project/main\",\n  \"cloud\": null,\n  \"launched\": false,\n  \"askedAt\": \"2026-12-20T17:43:44.559Z\",\n  \"holder\": \"82ce3869bbf5dc77\",\n  \"holds\": {}\n}\n"
+    }
+  ]
+}

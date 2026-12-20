@@ -1,9 +1,0 @@
-{
-  "kind": "artifact-identity",
-  "samples": [
-    {
-      "path": "artifact-identity/repositories/sample/requirements/sample.md",
-      "content": "{\"id\":\"55555555555555555555555555555555\"}\n"
-    }
-  ]
-}

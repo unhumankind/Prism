@@ -1,9 +1,0 @@
-{
-  "kind": "setting",
-  "samples": [
-    {
-      "path": "initiatives/sample-1/settings/autonomy.json",
-      "content": "{\n  \"schemaVersion\": 1,\n  \"setting\": \"autonomy\",\n  \"entries\": [\n    {\n      \"id\": \"setting-0123456789abcdef\",\n      \"value\": \"conservative\",\n      \"resolver\": \"agent\",\n      \"evidence\": {\n        \"reason\": null\n      },\n      \"strength\": \"recorder-word\",\n      \"identity\": null,\n      \"recordedBy\": {\n        \"machine\": \"sample-host\",\n        \"harness\": \"Sample Harness\",\n        \"checkout\": \"sample/main\"\n      },\n      \"at\": \"2026-01-02T03:04:05.678Z\"\n    }\n  ]\n}\n"
-    }
-  ]
-}
