@@ -61,6 +61,7 @@ async function readRecords(directory) {
 }
 
 // Writes the package tree for one release into `out`, which must not exist or must be replaceable.
+// With metadata null, the checkout's runtime manifest is kept as it is, which on main names the latest release's assets.
 export async function buildPackage({ checkout, out, repository, tag, metadata }) {
   const files = [...trackedFiles(checkout), ...await generatedFiles(checkout)];
   await rm(out, { recursive: true, force: true });
@@ -74,6 +75,7 @@ export async function buildPackage({ checkout, out, repository, tag, metadata })
   // A marketplace added at a package tag then installs exactly that package.
   await localCatalog(out);
   const original = JSON.parse(await readFile(path.join(checkout, RUNTIME_MANIFEST), "utf8"));
+  if (metadata === null) return { files: files.length, manifest: original };
   const manifest = publishedManifest(original, await readRecords(metadata), releaseBase(repository, tag));
   await writeFile(path.join(out, RUNTIME_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
   return { files: files.length, manifest };
@@ -134,6 +136,73 @@ export function commitPackage(checkout, directory, { parent, message }) {
   }
 }
 
+// A preview of a pull request is a package of its head, named `<latest release>-pr.<number>.<build>`, which Prism never compares with a release.
+// It is offered by a catalog of its own name, so it installs beside the stable plugin, and its branch is force-pushed on each build with no tag.
+export const PREVIEW_CATALOG = "prism-preview";
+export const CHANNEL_FILE = "channel.json";
+const PLUGIN_MANIFESTS = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json"];
+export const previewBranch = pullRequest => `preview/pr-${pullRequest}`;
+export const previewAssetsTag = (pullRequest, build) => `preview-pr-${pullRequest}-${build}`;
+
+export function previewVersion(release, pullRequest, build) {
+  if (!/^\d+\.\d+\.\d+$/.test(release)) throw new Error(`A preview builds on a release version such as 1.2.3, not ${release}.`);
+  for (const [name, value] of [["pull request", pullRequest], ["build", build]]) {
+    if (!/^[1-9]\d*$/.test(String(value))) throw new Error(`The ${name} number must be a whole number above 0, not ${value}.`);
+  }
+  return `${release}-pr.${pullRequest}.${build}`;
+}
+
+// The release a checkout's catalog pins, read from its package tag, on which a preview's version builds.
+export async function pinnedRelease(checkout) {
+  const marketplace = JSON.parse(await readFile(path.join(checkout, CATALOGS[0]), "utf8"));
+  const ref = marketplace.plugins?.[0]?.source?.ref ?? "";
+  if (!ref.startsWith(PACKAGE_TAG_PREFIX)) throw new Error(`${CATALOGS[0]} pins no package tag.`);
+  return ref.slice(PACKAGE_TAG_PREFIX.length);
+}
+
+// Marks a built package as a preview: its version in every plugin manifest, its catalogs named prism-preview, and a channel file
+// that names the channel, pull request, and build, so the preview can keep apart from the stable plugin.
+export async function markPreview(directory, { release, pullRequest, build }) {
+  const version = previewVersion(release, pullRequest, build);
+  for (const manifest of PLUGIN_MANIFESTS) {
+    const file = path.join(directory, manifest);
+    let plugin;
+    try { plugin = JSON.parse(await readFile(file, "utf8")); } catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    plugin.version = version;
+    await writeFile(file, `${JSON.stringify(plugin, null, 2)}\n`);
+  }
+  for (const catalog of CATALOGS) {
+    const file = path.join(directory, catalog);
+    const marketplace = JSON.parse(await readFile(file, "utf8"));
+    marketplace.name = PREVIEW_CATALOG;
+    await writeFile(file, `${JSON.stringify(marketplace, null, 2)}\n`);
+  }
+  const channel = { schemaVersion: 1, channel: "preview", release, pullRequest: Number(pullRequest), build: Number(build), version };
+  await writeFile(path.join(directory, CHANNEL_FILE), `${JSON.stringify(channel, null, 2)}\n`);
+  return channel;
+}
+
+// Writes a catalog named prism-preview whose entries pin a preview branch at one commit.
+export async function writePreviewCatalog(directory, checkout, repository, pullRequest, sha) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Supply the GitHub repository as owner/name.");
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Pin the preview commit's full SHA.");
+  const ref = previewBranch(pullRequest);
+  const sources = {
+    ".claude-plugin/marketplace.json": { source: "github", repo: repository, ref, sha },
+    ".agents/plugins/marketplace.json": { source: "url", url: `https://github.com/${repository}.git`, ref, sha }
+  };
+  await rm(directory, { recursive: true, force: true });
+  for (const catalog of CATALOGS) {
+    const marketplace = JSON.parse(await readFile(path.join(checkout, catalog), "utf8"));
+    if (marketplace.plugins?.length !== 1) throw new Error(`${catalog} must list exactly one plugin.`);
+    marketplace.name = PREVIEW_CATALOG;
+    marketplace.plugins[0].source = sources[catalog];
+    await mkdir(path.dirname(path.join(directory, catalog)), { recursive: true });
+    await writeFile(path.join(directory, catalog), `${JSON.stringify(marketplace, null, 2)}\n`);
+  }
+  return directory;
+}
+
 // Serves a package from a local repository in place of GitHub, so it installs through its pinned catalog before anything is published.
 // Git reads the returned configuration through GIT_CONFIG_GLOBAL, which rewrites the repository's GitHub URL to the local one.
 export async function servePackage({ checkout, directory, repository, ref, work }) {
@@ -155,7 +224,9 @@ const usage = `Usage:
   node scripts/release-package.mjs pin <owner/repo> <package-tag> <sha> [package-dir]
   node scripts/release-package.mjs catalog <out> <owner/repo> <package-tag> <sha>
   node scripts/release-package.mjs commit <package-dir> <parent-sha|""> <message>
-  node scripts/release-package.mjs serve <package-dir> <owner/repo> <package-tag> <work-dir>`;
+  node scripts/release-package.mjs serve <package-dir> <owner/repo> <package-tag> <work-dir>
+  node scripts/release-package.mjs preview-build <out> <owner/repo> <pull-request> <build> [<assets-tag> <metadata-dir>]
+  node scripts/release-package.mjs preview-catalog <out> <owner/repo> <pull-request> <sha>`;
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const checkout = fileURLToPath(new URL("..", import.meta.url));
@@ -179,6 +250,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const [directory, repository, ref, work] = args;
     const served = await servePackage({ checkout, directory: path.resolve(directory), repository, ref, work: path.resolve(work) });
     process.stdout.write(`${Object.entries(served).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);
+  } else if (command === "preview-build" && (args.length === 4 || args.length === 6)) {
+    // Without an assets tag the package keeps the checkout's manifest, the latest release's bundles; with one it names the bundles built for the preview.
+    const [out, repository, pullRequest, build, tag, metadata] = args;
+    const release = await pinnedRelease(checkout);
+    const { files, manifest } = await buildPackage({ checkout, out: path.resolve(out), repository, tag: tag ?? null, metadata: metadata ? path.resolve(metadata) : null });
+    const channel = await markPreview(path.resolve(out), { release, pullRequest, build });
+    process.stdout.write(`${JSON.stringify({ files, assetVersion: manifest.assetVersion, version: channel.version })}\n`);
+  } else if (command === "preview-catalog" && args.length === 4) {
+    const [out, repository, pullRequest, sha] = args;
+    process.stdout.write(`${await writePreviewCatalog(path.resolve(out), checkout, repository, pullRequest, sha)}\n`);
   } else {
     process.stderr.write(`${usage}\n`);
     process.exit(2);

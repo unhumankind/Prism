@@ -5,7 +5,7 @@
 // A third check, codex-turn, runs one real Codex model turn against a scripted local Responses API, so the hooks run too.
 // Each check also proves that the session's hooks and calls reached the one personal server in the host's Prism folder rather than running apart.
 // Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn|antigravity]...  (defaults to claude, codex, codex-turn; CLAUDE_BIN, CODEX_BIN, AGY_BIN override the executables)
-// --marketplace installs prism@prism from that marketplace instead of this checkout, which is how a release checks its package.
+// --marketplace installs prism from that marketplace instead of this checkout, which is how a release checks its package; the plugin id follows the catalog name, prism@prism or prism@prism-preview.
 // A CLAUDE_BIN, CODEX_BIN, or AGY_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -30,6 +30,9 @@ const TIMEOUT_MS = 180000;
 const work = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-host-smoke-")));
 // The repository's own marketplace files describe the published package, so both hosts install the checkout through a generated one.
 const marketplace = given ?? await writeDevMarketplace(path.join(work, "marketplace"), checkout);
+// A preview's catalog is named prism-preview, so the plugin's id and cache folder follow the catalog's own name.
+const CATALOG = given ? JSON.parse(await readFile(path.join(given, ".claude-plugin", "marketplace.json"), "utf8")).name : "prism";
+const PLUGIN_ID = `prism@${CATALOG}`;
 const launcher = (bin, args) => /\.[cm]?js$/i.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
 const run = (command, args, options = {}) => execFileSync(...launcher(command, args), { stdio: "pipe", encoding: "utf8", ...options });
 const start = (command, args, options) => spawn(...launcher(command, args), options);
@@ -86,7 +89,7 @@ const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review
 // Modules the smoke test calls come from the plugin the host installed, which is the package under test, because a release checks a
 // package from a checkout that has no built runtime. Both hosts keep a plugin in <home>/plugins/cache/<marketplace>/<plugin>/<folder>.
 async function installedModule({ pluginHome }, ...relative) {
-  const cache = path.join(pluginHome, "plugins", "cache", "prism", "prism");
+  const cache = path.join(pluginHome, "plugins", "cache", CATALOG, "prism");
   const folders = await readdir(cache).catch(() => []);
   const files = folders.map((folder) => path.join(cache, folder, ...relative)).filter((file) => existsSync(file));
   if (files.length !== 1) throw new Error(`expected one installed ${relative.join("/")} in ${cache}, found ${files.length ? files.join(", ") : "none"}`);
@@ -185,7 +188,7 @@ async function claude({ project, id }) {
   const host = { appFolder, pluginHome: env.CLAUDE_CONFIG_DIR };
   await mkdir(env.HOME, { recursive: true });
   run(bin, ["plugin", "marketplace", "add", marketplace], { env });
-  run(bin, ["plugin", "install", "prism@prism"], { env });
+  run(bin, ["plugin", "install", PLUGIN_ID], { env });
   const tool = `mcp__plugin_prism_prism-review__${TOOL}`;
   let result = null;
   let offered = false;
@@ -315,7 +318,7 @@ async function addCodexPlugin({ bin, env }) {
   await mkdir(env.HOME, { recursive: true });
   await mkdir(env.CODEX_HOME, { recursive: true });
   run(bin, ["plugin", "marketplace", "add", marketplace], { env });
-  run(bin, ["plugin", "add", "prism@prism"], { env });
+  run(bin, ["plugin", "add", PLUGIN_ID], { env });
 }
 
 // Codex: start a thread in the project and call the tool through the app server.
@@ -358,7 +361,7 @@ async function codexTurn() {
     const server = await appServer(bin, project, env);
     try { return await server.request("hooks/list", { cwds: [project] }); } finally { server.close(); }
   })();
-  const hooks = (listed?.data ?? []).flatMap((entry) => entry.hooks ?? []).filter((hook) => hook.pluginId === "prism@prism");
+  const hooks = (listed?.data ?? []).flatMap((entry) => entry.hooks ?? []).filter((hook) => hook.pluginId === PLUGIN_ID);
   if (hooks.length === 0) throw new Error(`codex: hooks/list shows no Prism hooks: ${JSON.stringify(listed).slice(0, 500)}`);
   const trust = hooks.map((hook) => {
     const [hash, contentHash] = hook.currentHash.split("/");

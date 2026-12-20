@@ -600,6 +600,17 @@ GitHub copies the pull request title into the body of a merge commit, so release
 The squash commit's subject is the pull request title, so write that title as a Conventional Commit.
 Release-please also reads each Conventional Commit line in the squash commit's body as its own entry, so keep only the lines that name separate changes worth listing.
 
+## Previewing a pull request
+
+Label a pull request of this repository `preview` to get a package of its head that installs beside the stable plugin.
+The `Preview` workflow builds the package with the release's own script, names it `<latest release>-pr.<number>.<build>`, and commits it to the branch `preview/pr-<number>`, which every push to the pull request moves.
+Its catalog is named `prism-preview`, so the plugin installs as `prism@prism-preview`, and its `channel.json` names the channel, pull request, and build.
+A pull request that changes the native runtime also gets its bundles on a prerelease tagged `preview-pr-<number>-<build>`; any other preview uses the bundles of the latest release.
+The workflow installs the preview from GitHub in Claude Code and Codex, then sets the `Preview` commit status on the head to its version and commit.
+Closing the pull request deletes the branch and its prereleases.
+Pull requests from forks get no preview, because their token cannot write to this repository.
+Do not install a preview on a machine with real records until the channel switch, which keeps a preview's server and store apart from the stable plugin's, ships.
+
 ## Cutting a release
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please).

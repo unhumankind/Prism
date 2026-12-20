@@ -136,3 +136,55 @@ test("a served package is reachable at the GitHub URL through the returned git c
     await Promise.all([rm(out, { recursive: true, force: true }), rm(work, { recursive: true, force: true })]);
   } finally { await cleanup(); }
 });
+
+test("a preview version builds on a release with the pull request and build numbers, and refuses anything else", async () => {
+  const { previewVersion } = await import("./release-package.mjs");
+  assert.equal(previewVersion("0.49.0", 735, 4), "0.49.0-pr.735.4");
+  assert.throws(() => previewVersion("0.49.0-pr.1.1", 735, 4), /release version/);
+  assert.throws(() => previewVersion("0.49.0", 0, 4), /pull request number/);
+  assert.throws(() => previewVersion("0.49.0", 735, "4; rm"), /build number/);
+});
+
+test("a preview package keeps the release's runtime manifest, carries the preview version in every plugin manifest, a prism-preview catalog, and a channel file", async () => {
+  const { markPreview, pinnedRelease } = await import("./release-package.mjs");
+  const { root: checkout, cleanup } = await fixture();
+  await pinCatalog(checkout, repository, "prism--v1.2.3", "a".repeat(40));
+  const out = path.join(checkout, "..", `${path.basename(checkout)}-preview`);
+  try {
+    const { manifest } = await buildPackage({ checkout, out, repository, tag: null, metadata: null });
+    assert.equal(manifest.assetVersion, "development");
+    assert.equal(await readFile(path.join(out, "vendor/native-runtime/manifest.json"), "utf8"), await readFile(path.join(checkout, "vendor/native-runtime/manifest.json"), "utf8"));
+    const channel = await markPreview(out, { release: await pinnedRelease(checkout), pullRequest: "735", build: "4" });
+    assert.deepEqual(channel, { schemaVersion: 1, channel: "preview", release: "1.2.3", pullRequest: 735, build: 4, version: "1.2.3-pr.735.4" });
+    assert.deepEqual(JSON.parse(await readFile(path.join(out, "channel.json"), "utf8")), channel);
+    for (const manifestFile of [".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json"]) {
+      assert.equal(JSON.parse(await readFile(path.join(out, manifestFile), "utf8")).version, "1.2.3-pr.735.4");
+    }
+    for (const catalog of [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"]) {
+      const marketplace = JSON.parse(await readFile(path.join(out, catalog), "utf8"));
+      assert.equal(marketplace.name, "prism-preview");
+      assert.equal(marketplace.plugins[0].name, "prism");
+    }
+  } finally {
+    await rm(out, { recursive: true, force: true });
+    await cleanup();
+  }
+});
+
+test("a preview catalog is named prism-preview and pins the pull request's preview branch at one commit", async () => {
+  const { writePreviewCatalog } = await import("./release-package.mjs");
+  const { root: checkout, cleanup } = await fixture();
+  const out = path.join(checkout, "..", `${path.basename(checkout)}-catalog`);
+  try {
+    await writePreviewCatalog(out, checkout, repository, 735, "b".repeat(40));
+    const claude = JSON.parse(await readFile(path.join(out, ".claude-plugin/marketplace.json"), "utf8"));
+    const codex = JSON.parse(await readFile(path.join(out, ".agents/plugins/marketplace.json"), "utf8"));
+    assert.equal(claude.name, "prism-preview");
+    assert.deepEqual(claude.plugins[0].source, { source: "github", repo: repository, ref: "preview/pr-735", sha: "b".repeat(40) });
+    assert.deepEqual(codex.plugins[0].source, { source: "url", url: `https://github.com/${repository}.git`, ref: "preview/pr-735", sha: "b".repeat(40) });
+    await assert.rejects(writePreviewCatalog(out, checkout, repository, 735, "main"), /full SHA/);
+  } finally {
+    await rm(out, { recursive: true, force: true });
+    await cleanup();
+  }
+});
