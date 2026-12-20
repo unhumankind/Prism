@@ -99,7 +99,9 @@ export async function startPrism({ build, root, env }) {
     }
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
   };
-  return { call, stop };
+  // The last lines the server wrote to stderr, which a check names when the server did not do what it waited for.
+  const log = () => stderr;
+  return { call, stop, log };
 }
 
 /**

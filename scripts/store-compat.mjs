@@ -179,6 +179,24 @@ async function checkSamples(options) {
 
 const SYNC_MS = 120 * 1000;
 const POLL_MS = 250;
+// Past Prism's 30-second pull interval, so a read started then pulls again.
+const READ_AGAIN_MS = 31 * 1000;
+
+/** What a clone held when a wait for its sync ran out: its commit and the remote's, its uncommitted files, the named files the remote lacks, its last sync outcome, and the server's last stderr lines. */
+function syncState({ store, head, tip, status, names, files, log }) {
+  let outcome = "none";
+  try { const last = JSON.parse(readFileSync(path.join(store, ".prism-sync", "status.json"), "utf8")); outcome = `${last.state} at ${last.at}${last.message ? `: ${String(last.message).trim().split("\n")[0]}` : ""}`; } catch {}
+  const missing = names.filter((name) => !files.has(name));
+  const lines = [
+    `  clone ${head}, remote ${tip ?? "none"}`,
+    `  uncommitted: ${status ? status.split("\n").slice(0, 10).join("; ") : "none"}`,
+    `  not on the remote: ${missing.length ? missing.join(", ") : "none"}`,
+    `  last sync: ${outcome}`
+  ];
+  const tail = (log ?? "").trim().split("\n").slice(-10).filter(Boolean);
+  if (tail.length) lines.push("  server stderr:", ...tail.map((line) => `    ${line}`));
+  return lines.join("\n");
+}
 const NO_ASSETS = { schemaVersion: 1, assetVersion: "none", bundles: {}, model: { id: "none/none", revision: "none", files: [] } };
 // Variables of the caller that could point a build or Git at a person's records, home, or settings; none reaches a build or a Git command of the check.
 const CALLER_VARIABLES = /^(PRISM_|CLAUDE_|CODEX_|GIT_)/;
@@ -307,13 +325,18 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
   }
 
   // Wait until the clone's records reached the remote: nothing uncommitted, the clone's commit the remote's tip, and every file named on the remote.
-  const synced = async (who, store, names) => {
+  // A running server is read again past Prism's pull interval, as an agent's next read would, so one pull that ended without moving the clone is not the only one;
+  // a stopped one passes only its log, which a timeout names.
+  const synced = async (who, store, names, prism = null) => {
     const deadline = Date.now() + SYNC_MS;
+    let readAt = Date.now();
     for (;;) {
-      const clean = git(store, "status", "--porcelain", "--untracked-files=all") === "";
+      // Prism's own sync state under .prism-sync/ is never shared, so a store whose seed has no .gitignore for it still counts as clean.
+      const status = git(store, "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).prism-sync");
       const head = git(store, "rev-parse", "HEAD");
-      if (clean && head === tip() && names.every((name) => tree().files.has(name))) return;
-      if (Date.now() > deadline) throw new SetupError(`${who.side} ${who.version} did not sync within ${SYNC_MS / 1000} seconds`);
+      if (status === "" && head === tip() && names.every((name) => tree().files.has(name))) return;
+      if (Date.now() > deadline) throw new SetupError(`${who.side} ${who.version} did not sync within ${SYNC_MS / 1000} seconds\n${syncState({ store, head, tip: tip(), status, names, files: tree().files, log: prism?.log() })}`);
+      if (prism?.call && Date.now() - readAt >= READ_AGAIN_MS) { readAt = Date.now(); await prism.call("get_roadmap", {}); }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
   };
@@ -328,7 +351,7 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
     try {
       // A read pulls a stale clone, so the other side's last records are read once the clone holds the remote's tip.
       await prism.call("get_roadmap", {});
-      await synced(who, store, []);
+      await synced(who, store, [], prism);
       if (read) {
         for (const refused of await readRecords(prism, read)) {
           found.push(`fail: ${who.side} ${who.version} cannot read ${refused.tool} ${refused.target}: ${refused.message}`);
@@ -343,7 +366,7 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
       await prism.stop();
     }
     // A build syncs what it holds as it stops, so its push is awaited once it stopped.
-    if (wrote) await synced(who, store, [`initiatives/${name}/initiative.json`]);
+    if (wrote) await synced(who, store, [`initiatives/${name}/initiative.json`], { log: prism.log });
     const after = tree();
     found.push(...turnFindings({ before, after, side: who.side, version: who.version }));
     if (who.side === "build") found.push(...unknownKindFindings({ before, after, version: who.version, storeRecordKind: build.storeRecordKind }));
@@ -371,7 +394,7 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
       const prism = await startPrism({ build: release.folder, root: project.root, env: { ...env, CLAUDE_PROJECT_DIR: project.root } });
       try {
         await prism.call("get_roadmap", {});
-        await synced(release, fresh, []);
+        await synced(release, fresh, [], prism);
       } finally {
         await prism.stop();
       }
@@ -453,7 +476,7 @@ async function runSaveSamples({ release, samples, work }) {
   }
   const deadline = Date.now() + SYNC_MS;
   for (;;) {
-    const clean = git(store, "status", "--porcelain", "--untracked-files=all") === "";
+    const clean = git(store, "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).prism-sync") === "";
     if (clean && git(store, "rev-parse", "HEAD") === tip() && tree().files.has(`initiatives/${SAMPLE_NAME}/initiative.json`)) break;
     if (Date.now() > deadline) throw new SetupError(`${release.side} ${release.version} did not sync within ${SYNC_MS / 1000} seconds`);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
