@@ -16,6 +16,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { type FolderTable, knownStoreReads, onStoreEntriesDropped, StoreReadError, storeFileOf, storeLayers, storePathsWritten, storeReads, withStoreReadScope } from "./store-reads.mjs";
 import { type FormatCheck, beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { pluginChannel, unreadableChannelReason } from "../channel.mjs";
 
 // Machine records live under .prism beside the workflow config, or in the record store the workflow config names; human documents and generated views stay under the configured paths.
 // A record keeps its .prism path as its address in both cases: only recordStoreOf and resolveRecordFile know where its file lives.
@@ -434,13 +435,20 @@ function withLayer(store: RecordStore): RecordStore {
   return store;
 }
 
+const previewNeedsRemote = (what: string) => `${what}, and this Prism is a preview of a pull request, which uses only the prepared clone of a record store named by a Git remote, so it reads and writes no record here.`;
+
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const root = await projectRoot(projectRootPath);
+  // A preview whose channel.json cannot be read knows no pull request, so it has no preview branch to sync and uses no store at all.
+  const channel = pluginChannel();
+  if (channel.channel === "preview" && channel.pullRequest === null) throw fail("store_unavailable", unreadableChannelReason());
   const checkoutless = checkoutlessRoots.get(root);
   if (checkoutless) return withLayer({ root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true });
   const config = await readWorkflowConfig(root);
   const { workspace } = config;
   const configured = workspace?.store ?? null;
+  // A preview runs unmerged code, so it writes records only into the prepared clone of a store named by a Git remote, on its own branch, never into a checkout or a store folder.
+  if (configured === null && channel.channel === "preview") throw fail("store_unavailable", previewNeedsRemote("This project names no record store and keeps its records in the checkout"));
   if (configured === null) return { root, base: path.join(root, RECORD_DIRECTORY), contain: root, external: false, sync: false };
   checkArtifactFolders(config);
   if (isRemoteStore(configured)) {
@@ -451,6 +459,7 @@ async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   // A URL of any other transport would make Git start the remote helper of its name, so it names no store, and no folder of that spelling is looked for.
   const transport = unknownTransport(configured);
   if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
+  if (channel.channel === "preview") throw fail("store_unavailable", previewNeedsRemote(`The record store ${configured} named under Workspace in .prism/workflow.md is a local folder`), { store: configured });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason: string) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
   // A read scope takes the store's folder as an earlier read found it, until a sync that Git could not describe drops it, so a warm read looks at no folder above a store file again.
@@ -590,6 +599,9 @@ export async function recordSyncStatus(projectRootPath: string) {
  */
 export async function describeRecordStore(projectRootPath: string) {
   const root = await projectRoot(projectRootPath);
+  // A preview whose channel.json cannot be read knows no pull request, so it has no preview branch to sync and uses no store at all.
+  const channel = pluginChannel();
+  if (channel.channel === "preview" && channel.pullRequest === null) throw fail("store_unavailable", unreadableChannelReason());
   const checkoutless = checkoutlessRoots.get(root);
   if (checkoutless) return { kind: "remote", label: checkoutless.label, location: checkoutless.base, sync: checkoutless.sync };
   const configured = (await readWorkflowConfig(root)).workspace?.store ?? null;

@@ -4,6 +4,7 @@ import { access, lstat, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { log } from "./log.mjs";
+import { channelFolder } from "./channel.mjs";
 import { PLUGIN_ROOT } from "./plugin-root.mjs";
 import { helloVariable } from "./machine-environment.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, readDiscovery, trustedDirectory } from "./review/review-app-discovery.mjs";
@@ -224,10 +225,10 @@ export async function reach(directory: string, until: () => number, { onStopping
   return null;
 }
 
-/** The folder a session apart uses as its state folder: PRISM_APART_DIR, or one of this user's in the system's temporary folder. */
+/** The folder a session apart uses as its state folder: PRISM_APART_DIR, or one of this user's in the system's temporary folder, with -preview appended in a preview. */
 export function apartFolder(env: NodeJS.ProcessEnv = process.env) {
-  if (env.PRISM_APART_DIR) return path.resolve(env.PRISM_APART_DIR);
-  return path.join(tmpdir(), process.platform === "win32" ? "prism-apart" : `prism-apart-${process.getuid?.() ?? "user"}`);
+  if (env.PRISM_APART_DIR) return channelFolder(path.resolve(env.PRISM_APART_DIR));
+  return channelFolder(path.join(tmpdir(), process.platform === "win32" ? "prism-apart" : `prism-apart-${process.getuid?.() ?? "user"}`));
 }
 
 /** Creates the apart folder private to the user, and answers whether it is. */

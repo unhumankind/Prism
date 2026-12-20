@@ -3,6 +3,7 @@ import { appendFile, lstat, mkdir, open, readFile, rename, rm, stat } from "node
 import { constants, type Stats } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { channelFolder } from "../channel.mjs";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 
@@ -19,7 +20,13 @@ const FALLBACK_LOG_BYTES = 256 * 1024;
 /** The file through which a review app announces itself to sessions; a newer app may add fields. */
 export interface Discovery { protocol: number; port: number; controlToken: string; viewerToken: string; pid: number; [field: string]: unknown }
 
+// A preview plugin uses the stable folder with -preview appended to its last name, so its server, lock, port, logs, settings, and store clones never meet the stable ones.
 export function reviewAppDirectory(env = process.env) {
+  return channelFolder(stableReviewAppDirectory(env));
+}
+
+/** The app folder of the stable channel, whatever channel this plugin runs in. */
+export function stableReviewAppDirectory(env = process.env) {
   if (env.PRISM_REVIEW_APP_DIR) {
     return path.resolve(env.PRISM_REVIEW_APP_DIR);
   }
