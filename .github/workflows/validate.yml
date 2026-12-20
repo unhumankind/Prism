@@ -361,6 +361,9 @@ jobs:
       - name: Check that no test sleeps a fixed time before a check
         run: npm run check:test-waits
 
+      - name: Check that no tracked path is too long for a Windows clone
+        run: npm run check:path-lengths
+
       - name: Check that store files are read through the store read layer
         run: npm run check:store-access
 
