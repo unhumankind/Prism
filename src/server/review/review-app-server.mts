@@ -49,6 +49,7 @@ import { createCachedValue } from "./cached-value.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs";
 import { PLUGIN_ROOT } from "../plugin-root.mjs";
+import { stableFolder } from "../channel.mjs";
 import { releaseKey } from "../installed-releases.mjs";
 import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
 import { markArrived, type MoveRecord, readArrival, writeMoveRecord } from "./release-move.mjs";
@@ -573,7 +574,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   // The Prism plugin of each harness: the listing reads it with the page's write session, and a change or a dismissal comes from the
   // review page with it, as a change to the app's workspaces does. A change runs only after the person confirms it outside the browser.
   const serverRelease = () => String(pluginVersion ?? "unknown");
-  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  // A harness run may load the stable plugin, so it takes the stable folder, from which a preview plugin derives its own again.
+  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: stableFolder(directory) });
   let harnessChange = false;
 
   async function harnessListing() {
@@ -1349,7 +1351,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
 
   // Earlier versions of registry agents that no launched session runs on any more are removed at start and on every sweep, so one
   // kept for a session goes even when the process that updated the agent, or the session's own supervisor, ended first.
-  const agentEnv = { ...process.env, PRISM_REVIEW_APP_DIR: directory };
+  const agentEnv = { ...process.env, PRISM_REVIEW_APP_DIR: stableFolder(directory) };
   void sweepUnusedVersions(agentEnv);
   const sweep = setInterval(() => {
     void sweepUnusedVersions(agentEnv);

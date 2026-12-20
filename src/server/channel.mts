@@ -45,6 +45,15 @@ export function previewFolder(folder: string) {
   return path.basename(resolved).endsWith(PREVIEW_SUFFIX) ? resolved : `${resolved}${PREVIEW_SUFFIX}`;
 }
 
+/**
+ * The stable folder from which this channel's folder is derived: in a preview, the folder without the -preview that ends its last name, else the folder itself.
+ * A process that this plugin launches, which may load the plugin of either channel, takes this folder, so a preview plugin appends -preview again and a stable plugin keeps the stable folder.
+ */
+export function stableFolder(folder: string) {
+  const resolved = path.resolve(folder);
+  return inPreview() && path.basename(resolved).endsWith(PREVIEW_SUFFIX) ? resolved.slice(0, -PREVIEW_SUFFIX.length) : resolved;
+}
+
 /** The folder this channel uses in place of a stable folder: the folder itself in the stable channel, else its preview folder. */
 export const channelFolder = (folder: string) => (inPreview() ? previewFolder(folder) : folder);
 
