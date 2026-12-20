@@ -9,7 +9,7 @@ description: "Reference for all Prism, host, and Git environment variables used 
 
 | Variable | Effect | Details |
 |---|---|---|
-| `PRISM_REVIEW_APP_DIR` | Overrides Prism's application/state folder (`~/Library/Application Support/Prism`, `%LOCALAPPDATA%\Prism`, `$XDG_STATE_HOME/prism`, or `~/.local/state/prism`). | [Application folder](../shared-records/setup-and-sync.md#application-folder) |
+| `PRISM_REVIEW_APP_DIR` | Overrides Prism's application/state folder (`~/Library/Application Support/Prism`, `%LOCALAPPDATA%\Prism`, `$XDG_STATE_HOME/prism`, or `~/.local/state/prism`); a preview plugin (`channel.json` at its root) uses the folder with `-preview` appended, never clones a store, and refuses a local-folder store or a project without a record store with `store_unavailable`. | [Application folder](../shared-records/setup-and-sync.md#application-folder) |
 | `PRISM_REVIEW_APP=off` | Disables the shared personal server for Prism development so each session and hook runs its own process and review server. | [Opening at session start and CLI commands](personal-server.md#opening-at-session-start-and-cli-commands) |
 | `PRISM_REVIEW_BROWSER_ON_START=off` | Prevents opening the review browser when a session starts, regardless of personal settings. | [Personal settings](../getting-started/configuration.md#personal-settings) |
 | `PRISM_REVIEW_APP_REACHABLE` | Set to `yes` or `no` in the MCP server's environment to indicate whether a session can reach a review app. | [Answering in the conversation](../workflow/autonomy-and-questions.md#answering-in-the-conversation) |
@@ -24,7 +24,7 @@ description: "Reference for all Prism, host, and Git environment variables used 
 | `PRISM_CODENIB_COMMAND` | Path or command for CodeNib `0.2.3`; overrides the project configuration and `PATH`. | [Prepare an external provider](../code-intelligence/providers-and-search.md#prepare-an-external-provider) |
 | `PRISM_RUN_OPTIONS_TIMEOUT_MS` | Wait timeout in milliseconds (200 to 60000, default 20000) when probing a host for its models and options. | [Probing host models and efforts](review-app-api.md#probing-host-models-and-efforts) |
 | `PRISM_LAUNCH_STOP_GRACE_MS` | Wait in milliseconds (default 10000) after stopping a launched session before ending the host process. | [Stop, resume, or continue a session](../review-app/launched-sessions.md#stop-resume-or-continue-a-session) |
-| `PRISM_APART_DIR` | Directory for store clones when a session runs apart from the personal server. | [Connecting sessions and running apart](personal-server.md#connecting-sessions-and-running-apart) |
+| `PRISM_APART_DIR` | Directory for store clones when a session runs apart from the personal server; a preview plugin uses it with `-preview` appended. | [Connecting sessions and running apart](personal-server.md#connecting-sessions-and-running-apart) |
 | `PRISM_LOG_LEVEL` | Log verbosity (`debug`, `info` default, `warn`, `error`, or `off`). | [Logs](personal-server.md#logs) |
 | `PRISM_LOG_DIR` | Overrides the folder where `logs/prism.log` is written. | [Logs](personal-server.md#logs) |
 | `PRISM_STORE_FORMAT` | Test setting: acts as a release at an earlier store format when set to a whole number below the release's format. | [When a newer Prism changed the store](../shared-records/collaboration-and-conflicts.md#when-a-newer-prism-changed-the-store) |

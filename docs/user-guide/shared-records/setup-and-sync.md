@@ -42,6 +42,11 @@ The access waits for the clone, and every later access on the machine uses it.
 Every checkout, worktree, and host on the machine whose configuration names a spelling of the same store identity shares that one clone, so Claude Code and Codex read and write the same clone.
 See [Store and server upgrades across releases](../reference/upgrading.md#store-and-server-upgrades-across-releases) if an older clone from Prism 0.16 or 0.20 moves to this layout on first access.
 
+A preview plugin, one whose root holds `channel.json`, uses the same folder with `-preview` appended to its last name, such as `~/Library/Application Support/Prism-preview`, `%LOCALAPPDATA%\Prism-preview`, `$XDG_STATE_HOME/prism-preview`, or `<PRISM_REVIEW_APP_DIR>-preview`, unless that name already ends in `-preview`.
+Its personal server, settings, logs, and `stores` folder live there, apart from those of stable Prism, so a stable and a preview server run at once.
+A preview never clones a store: a record access whose clone is missing from the preview's `stores` folder is refused with `store_unavailable`, and the message names the command of the stable Prism that prepares the clone on the preview's own branch.
+A preview also refuses with `store_unavailable`, and writes nothing, a store named as a local folder, a folder store added as a workspace, and a project that names no record store and keeps its records in the checkout, because it uses only the prepared clone of a store named by a Git remote.
+
 ### Automatic sync behavior
 
 Store sync is on by default for a remote store, so Prism keeps the clone in step with the remote without you running Git in it:
