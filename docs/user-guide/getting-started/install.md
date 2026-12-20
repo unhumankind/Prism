@@ -16,6 +16,9 @@ Prism runs on macOS and Linux (x64 and arm64) and Windows (x64).
 /plugin install prism@prism
 ```
 
+On Claude Code and Antigravity, Prism exposes `wait_for_user_gate` and `verify_slice` via MCP so long waits and test runs auto-background, while all other workflow tools run through the `prism` CLI that the session-start hook adds to `PATH`.
+In interactive Claude Code sessions, adding `Bash(prism *)` to allowed tools avoids repeated shell prompts on Prism CLI commands.
+
 **Codex** 0.147.0 or later
 
 ```bash
