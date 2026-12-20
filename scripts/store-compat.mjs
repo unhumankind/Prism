@@ -331,7 +331,8 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
     const deadline = Date.now() + SYNC_MS;
     let readAt = Date.now();
     for (;;) {
-      const status = git(store, "status", "--porcelain", "--untracked-files=all");
+      // Prism's own sync state under .prism-sync/ is never shared, so a store whose seed has no .gitignore for it still counts as clean.
+      const status = git(store, "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).prism-sync");
       const head = git(store, "rev-parse", "HEAD");
       if (status === "" && head === tip() && names.every((name) => tree().files.has(name))) return;
       if (Date.now() > deadline) throw new SetupError(`${who.side} ${who.version} did not sync within ${SYNC_MS / 1000} seconds\n${syncState({ store, head, tip: tip(), status, names, files: tree().files, log: prism?.log() })}`);
@@ -475,7 +476,7 @@ async function runSaveSamples({ release, samples, work }) {
   }
   const deadline = Date.now() + SYNC_MS;
   for (;;) {
-    const clean = git(store, "status", "--porcelain", "--untracked-files=all") === "";
+    const clean = git(store, "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).prism-sync") === "";
     if (clean && git(store, "rev-parse", "HEAD") === tip() && tree().files.has(`initiatives/${SAMPLE_NAME}/initiative.json`)) break;
     if (Date.now() > deadline) throw new SetupError(`${release.side} ${release.version} did not sync within ${SYNC_MS / 1000} seconds`);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
