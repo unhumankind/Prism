@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.0](https://github.com/unhumankind/Prism/compare/v0.47.3...v0.48.0) (2026-12-20)
+
+
+### Added
+
+* check on every pull request that the latest release and the build share a store safely ([#735](https://github.com/unhumankind/Prism/issues/735)) ([2974a5d](https://github.com/unhumankind/Prism/commit/2974a5d243e56cf0cace05da1c136c8431d7fd98))
+
 ## [0.47.3](https://github.com/unhumankind/Prism/compare/v0.47.2...v0.47.3) (2026-12-17)
 
 
