@@ -1,9 +1,0 @@
-{
-  "kind": "roadmap",
-  "samples": [
-    {
-      "path": "roadmap.json",
-      "content": "{\n  \"schemaVersion\": 1,\n  \"serves\": \"A made-up product that sample records describe.\",\n  \"workspaceName\": \"sample\",\n  \"initiatives\": [\n    {\n      \"id\": \"sample-1\",\n      \"title\": \"Sample initiative\",\n      \"intent\": \"A made-up intent.\",\n      \"band\": \"Now\",\n      \"requirements\": [],\n      \"requires\": [],\n      \"rationale\": \"A made-up rationale.\",\n      \"decision\": null\n    }\n  ],\n  \"openQuestions\": [\n    \"Which sample comes next?\"\n  ],\n  \"history\": [\n    {\n      \"actor\": \"agent\",\n      \"operation\": \"add_initiative\",\n      \"id\": \"sample-1\",\n      \"at\": \"2026-01-02T03:04:05.678Z\"\n    }\n  ]\n}\n"
-    }
-  ]
-}

@@ -1,0 +1,9 @@
+{
+  "kind": "roadmap",
+  "samples": [
+    {
+      "path": "roadmap.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"serves\": \"\",\n  \"initiatives\": [\n    {\n      \"id\": \"sample-1\",\n      \"title\": \"Records of sample-1\",\n      \"intent\": \"Exercise every record kind.\",\n      \"band\": \"Now\",\n      \"requirements\": [],\n      \"requires\": [],\n      \"decision\": null\n    }\n  ],\n  \"openQuestions\": [],\n  \"history\": [\n    {\n      \"actor\": \"agent\",\n      \"operation\": \"add_initiative\",\n      \"id\": \"sample-1\",\n      \"at\": \"2026-12-20T17:43:44.382Z\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

@@ -1,9 +1,0 @@
-{
-  "kind": "artifact-status",
-  "samples": [
-    {
-      "path": "artifact-status/repositories/sample/requirements/sample.md/status.json",
-      "content": "{\"status\":\"Draft\",\"acceptedVersion\":null,\"approval\":null,\"pending\":[],\"closed\":[],\"history\":[]}\n"
-    }
-  ]
-}

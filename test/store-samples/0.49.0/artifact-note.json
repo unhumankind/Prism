@@ -1,0 +1,9 @@
+{
+  "kind": "artifact-note",
+  "samples": [
+    {
+      "path": "artifact-notes/requirements/sample-1.md/n-6ac95ab718d73548/2026-12-20T17-43-44-463Z-8ce5339b.json",
+      "content": "{\"kind\":\"note\",\"location\":\"requirements/sample-1.md\",\"version\":\"sha256:383a31240747133a1b6a7bc762af1c26be0ebf8e384dfe82f064ead7bd0c7416\",\"block\":{\"index\":0,\"kind\":\"heading\",\"text\":\"# Records of sample-1\",\"shown\":\"Records of sample-1\"},\"words\":null,\"type\":\"comment\",\"text\":\"A made-up note.\",\"author\":{\"type\":\"agent\",\"name\":\"store-compat\",\"harness\":null,\"model\":null,\"workItem\":\"sample-1\",\"session\":\"82ce3869bbf5dc77\",\"startedBy\":\"Store check\",\"machine\":\"runnervmee2he\"},\"mentions\":[],\"at\":\"2026-12-20T17:43:44.463Z\"}\n"
+    }
+  ]
+}

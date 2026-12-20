@@ -1,9 +1,0 @@
-{
-  "kind": "initiative",
-  "samples": [
-    {
-      "path": "initiatives/sample-1/initiative.json",
-      "content": "{\n  \"schemaVersion\": 1,\n  \"id\": \"sample-1\",\n  \"slices\": {\n    \"sample-1\": {\n      \"title\": \"Sample scope\",\n      \"status\": \"split\",\n      \"parent\": null,\n      \"requirements\": [\n        \"docs/requirements/sample.md#1\"\n      ],\n      \"dependencies\": [],\n      \"splitEvidence\": {\n        \"kind\": \"contract_size\"\n      }\n    },\n    \"sample-part\": {\n      \"title\": \"Sample part\",\n      \"outcome\": \"A made-up outcome.\",\n      \"status\": \"in-progress\",\n      \"parent\": \"sample-1\",\n      \"requirements\": [\n        \"docs/requirements/sample.md#1\"\n      ],\n      \"dependencies\": [],\n      \"component\": \"sample/sample\",\n      \"design\": {\n        \"acceptedAt\": \"2026-01-02T03:04:05.678Z\",\n        \"frozenTests\": [\n          {\n            \"path\": \"test/sample.test.mjs\",\n            \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n          }\n        ],\n        \"review\": \"none\",\n        \"views\": []\n      }\n    }\n  },\n  \"history\": [\n    {\n      \"actor\": \"agent\",\n      \"operation\": \"create\",\n      \"slug\": \"sample-1\",\n      \"at\": \"2026-01-02T03:04:05.678Z\"\n    }\n  ]\n}\n"
-    }
-  ]
-}

@@ -1,0 +1,9 @@
+{
+  "kind": "state",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/state.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"settings\": {\n    \"autonomy\": \"full\"\n  },\n  \"active\": [],\n  \"pending\": [],\n  \"next\": [],\n  \"evidence\": [],\n  \"closed\": [\n    {\n      \"id\": \"gate-b97d92f99413\",\n      \"kind\": \"decision\",\n      \"slice\": \"sample-1\",\n      \"question\": \"Should Prism run `npm test` in sample-1 as the test command of the component project/sample-1?\",\n      \"context\": \"An agent discovered this command for the component project/sample-1, to run all of its tests from sample-1.\\n\\nIt read the command from:\\n- `sample-1/package.json`\\n\\nIts reason: The package's test script runs the tests.\\n\\nConfirming it lets verification run it for the slices of this component; rejecting it, with a note on what is wrong, makes Prism discover the command again.\",\n      \"artifacts\": [\n        \"sample-1/package.json\"\n      ],\n      \"options\": [\n        {\n          \"id\": \"confirm\",\n          \"label\": \"Confirm this command\",\n          \"consequence\": \"Verification of this component's slices runs this command in this folder.\"\n        },\n        {\n          \"id\": \"reject\",\n          \"label\": \"Reject this command\",\n          \"consequence\": \"No slice of this component verifies with it, and an agent discovers the command again with your note.\"\n        }\n      ],\n      \"recommended\": {\n        \"option\": \"confirm\",\n        \"reason\": \"The package's test script runs the tests.\"\n      },\n      \"askedAt\": \"2026-12-20T17:43:44.512Z\",\n      \"closedAt\": \"2026-12-20T17:43:44.512Z\",\n      \"reason\": \"The package's test script runs the tests.\",\n      \"choice\": \"confirm\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

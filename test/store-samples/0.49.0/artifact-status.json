@@ -1,0 +1,9 @@
+{
+  "kind": "artifact-status",
+  "samples": [
+    {
+      "path": "artifact-status/adrs/sample-1.md/status.json",
+      "content": "{\"status\":\"Proposed\",\"acceptedVersion\":null,\"approval\":null,\"pending\":[],\"closed\":[],\"history\":[]}\n"
+    }
+  ]
+}

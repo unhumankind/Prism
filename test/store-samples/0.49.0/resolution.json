@@ -1,0 +1,9 @@
+{
+  "kind": "resolution",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/resolutions/gate-b97d92f99413/asking-eb0758d69b01dc0b.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"gate\": \"gate-b97d92f99413\",\n  \"askedAt\": \"2026-12-20T17:43:44.512Z\",\n  \"target\": \"gate:sample-1/gate-b97d92f99413\",\n  \"kind\": \"decision\",\n  \"outcome\": \"answered\",\n  \"choice\": \"confirm\",\n  \"note\": null,\n  \"resolver\": \"policy\",\n  \"evidence\": {\n    \"policy\": \"autonomy\",\n    \"value\": \"full\",\n    \"setting\": \"setting-ebb091c700241ce5\"\n  },\n  \"strength\": \"recorder-word\",\n  \"identity\": null,\n  \"recordedBy\": {\n    \"machine\": \"runnervmee2he\",\n    \"harness\": \"store-compat\",\n    \"checkout\": \"project/main\"\n  },\n  \"at\": \"2026-12-20T17:43:44.512Z\"\n}\n"
+    }
+  ]
+}

@@ -1,9 +1,0 @@
-{
-  "kind": "work-item",
-  "samples": [
-    {
-      "path": "initiatives/sample-1/work-item.json",
-      "content": "{\n  \"inputs\": [\n    {\n      \"id\": \"input-0123abcd\",\n      \"text\": \"A made-up input.\",\n      \"at\": \"2026-01-02T03:04:05.678Z\"\n    }\n  ],\n  \"questions\": [],\n  \"findings\": [\n    {\n      \"id\": \"finding-0123abcd\",\n      \"text\": \"A made-up finding.\"\n    }\n  ],\n  \"gaps\": [],\n  \"adrs\": [],\n  \"ready\": null,\n  \"origin\": null,\n  \"merges\": [],\n  \"splitInto\": null,\n  \"mergedInto\": null,\n  \"kill\": null,\n  \"changedAt\": \"2026-01-02T03:04:05.678Z\"\n}\n"
-    }
-  ]
-}

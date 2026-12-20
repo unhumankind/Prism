@@ -1,9 +1,0 @@
-{
-  "kind": "artifact",
-  "samples": [
-    {
-      "path": "artifacts/repositories/sample/requirements/sample.md",
-      "content": "# Sample requirements\n\nStatus: Draft\n\n## Requirements\n\n1. When a sample is read, the reader shall keep it.\n"
-    }
-  ]
-}
