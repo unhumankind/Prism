@@ -14,18 +14,24 @@ async function json(relativePath) {
   return JSON.parse(await readFile(new URL(`../../${relativePath}`, import.meta.url), "utf8"));
 }
 
-test("exposes Prism tools as CLI binaries with no MCP servers in any host manifest", async () => {
+test("exposes hybrid CLI and MCP entry points with wait/verify scoped on Claude and Antigravity and full MCP on Codex", async () => {
   const claudeManifest = await json(".claude-plugin/plugin.json");
   const codexManifest = await json(".codex-plugin/plugin.json");
+  const claudeMcp = await json(".claude-mcp.json");
+  const codexMcp = await json(".codex-mcp.json");
   const antigravityMcp = await json("mcp_config.json");
 
-  assert.equal(Object.hasOwn(claudeManifest, "mcpServers"), false);
-  assert.equal(Object.hasOwn(codexManifest, "mcpServers"), false);
-  await assert.rejects(access(new URL("../../.claude-mcp.json", import.meta.url)), { code: "ENOENT" });
-  await assert.rejects(access(new URL("../../.codex-mcp.json", import.meta.url)), { code: "ENOENT" });
-  assert.deepEqual(antigravityMcp, { mcpServers: {} });
-  assert.equal(PACKAGE_ENTRIES.includes(".claude-mcp.json"), false);
-  assert.equal(PACKAGE_ENTRIES.includes(".codex-mcp.json"), false);
+  assert.equal(claudeManifest.mcpServers, "./.claude-mcp.json");
+  assert.equal(codexManifest.mcpServers, "./.codex-mcp.json");
+  assert.equal(claudeMcp.mcpServers["prism-review"].env.PRISM_MCP_TOOLS, "wait_for_user_gate,verify_slice");
+  assert.equal(Object.hasOwn(codexMcp.mcpServers["prism-review"].env ?? {}, "PRISM_MCP_TOOLS"), false);
+  assert.ok(Array.isArray(codexMcp.mcpServers["prism-review"].env_vars));
+  assert.ok(codexMcp.mcpServers["prism-review"].env_vars.includes("PRISM_LAUNCH"));
+  assert.equal(antigravityMcp.mcpServers["prism-review"].env.PRISM_MCP_TOOLS, "wait_for_user_gate,verify_slice");
+  assert.equal(antigravityMcp.mcpServers["prism-review"].tools.wait_for_user_gate.background, "always");
+  assert.ok(PACKAGE_ENTRIES.includes(".claude-mcp.json"));
+  assert.ok(PACKAGE_ENTRIES.includes(".codex-mcp.json"));
+  assert.ok(PACKAGE_ENTRIES.includes("mcp_config.json"));
 
   await access(new URL("../../dist/server/cli.mjs", import.meta.url));
   await access(new URL("../../dist/server/bin/prism.cmd", import.meta.url));

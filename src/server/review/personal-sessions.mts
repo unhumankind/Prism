@@ -35,7 +35,7 @@ const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // The variables Prism reads from a session, SESSION_VARIABLE, come to a context from its hello and never from this process's environment.
 // Variables that place the server's own state, which only the server sets for a context.
 // No credential travels either, whatever the hello sends: helloVariable refuses one by its name in any letter case.
-const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV|PRISM_RELEASE_NOTICE)$/;
+const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV|PRISM_RELEASE_NOTICE|PRISM_MCP_TOOLS)$/;
 // Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.
 export const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
 

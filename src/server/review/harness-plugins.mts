@@ -29,7 +29,7 @@ export const CATALOG_FOLDER = "harness-catalog";
 export const catalogRef = (release: string) => `prism--v${release}`;
 const PACKAGE_ROOT_ENTRIES = [
   ".claude-plugin", ".codex-plugin", ".antigravity-plugin", ".agents",
-  "mcp_config.json", "hooks.json", "skills", "hooks", "vendor", "assets",
+  ".claude-mcp.json", ".codex-mcp.json", "mcp_config.json", "hooks.json", "skills", "hooks", "vendor", "assets",
   "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"
 ];
 const DIST_PACKAGE_ENTRIES = ["server", "hooks", "native-runtime"];

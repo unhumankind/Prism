@@ -456,6 +456,56 @@ async function runViaDirectServer(
   }
 }
 
+const LEGACY_SESSION_TIMEOUT_MS = 10_000;
+const LEGACY_CLOSE_TIMEOUT_MS = 2_000;
+
+async function sendViaLegacySession(
+  discovery: any,
+  hello: ReturnType<typeof relayHello>,
+  rpcRequest: ReturnType<typeof buildRpcRequest>,
+  setCancel: (fn: () => void) => void
+): Promise<JsonRpcResponse> {
+  const opened = await controlRequest(discovery, "POST", "/control/sessions", hello, LEGACY_SESSION_TIMEOUT_MS);
+  const sessionId = typeof opened?.session === "string" ? opened.session.trim() : "";
+  if (!sessionId) {
+    throw Object.assign(new Error("The personal Prism server opened a legacy session without a session id."), { reachable: false });
+  }
+  setCancel(() => {
+    void controlRequest(
+      discovery,
+      "POST",
+      `/control/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        message: {
+          jsonrpc: "2.0",
+          method: "notifications/cancelled",
+          params: { requestId: rpcRequest.id, reason: "CLI process interrupted." }
+        }
+      },
+      1000
+    ).catch(() => {});
+  });
+  try {
+    const raw = await controlRequest(
+      discovery,
+      "POST",
+      `/control/sessions/${encodeURIComponent(sessionId)}/messages`,
+      { message: rpcRequest },
+      null,
+      { limit: CONTROL_CALL_LIMIT }
+    );
+    return unwrapRpcMessage(raw);
+  } finally {
+    void controlRequest(
+      discovery,
+      "DELETE",
+      `/control/sessions/${encodeURIComponent(sessionId)}`,
+      undefined,
+      LEGACY_CLOSE_TIMEOUT_MS
+    ).catch(() => {});
+  }
+}
+
 async function sendToPersonalServer(
   discovery: any,
   hello: ReturnType<typeof relayHello>,
@@ -466,7 +516,7 @@ async function sendToPersonalServer(
   const deadline = Date.now() + RESTART_WAIT_MS;
 
   for (let attempt = 0; attempt <= MAX_RESTART_RETRIES; attempt++) {
-    const cancelSignal = () => {
+    let cancelActive = () => {
       void controlRequest(
         currentDiscovery,
         "POST",
@@ -482,18 +532,28 @@ async function sendToPersonalServer(
         1000
       ).catch(() => {});
     };
+    const cancelSignal = () => cancelActive();
     process.once("SIGINT", cancelSignal);
     process.once("SIGTERM", cancelSignal);
     try {
-      const raw = await controlRequest(
-        currentDiscovery,
-        "POST",
-        "/control/cli/call",
-        { hello, message: rpcRequest },
-        null,
-        { limit: CONTROL_CALL_LIMIT }
-      );
-      return unwrapRpcMessage(raw);
+      try {
+        const raw = await controlRequest(
+          currentDiscovery,
+          "POST",
+          "/control/cli/call",
+          { hello, message: rpcRequest },
+          null,
+          { limit: CONTROL_CALL_LIMIT }
+        );
+        return unwrapRpcMessage(raw);
+      } catch (cliError: any) {
+        if (cliError?.reachable === true && cliError?.status === 404) {
+          return await sendViaLegacySession(currentDiscovery, hello, rpcRequest, (fn) => {
+            cancelActive = fn;
+          });
+        }
+        throw cliError;
+      }
     } catch (error: any) {
       const retryable = error?.status === 503 || error?.reachable === false;
       const shouldRetry =

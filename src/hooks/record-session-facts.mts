@@ -106,9 +106,11 @@ export async function recordSessionFacts({
   if (hookEventName === "SessionStart" && !hookInput.agent_id && !antigravitySubagent && !hookInput.subagent) {
     const prismCommand = pluginPath("dist", "server", "bin", "prism");
     const isCodex = capture.record?.host?.harness === "codex-cli" || Boolean(environment.CODEX_VERSION || environment.CODEX_THREAD_ID);
-    cliHint = (hookInput.antigravity || isCodex)
-      ? `Prism tools run as CLI commands via ${prismCommand}: run "${prismCommand} tools" to list tools, "${prismCommand} help <tool>" for parameters, and batch multiple calls in one bash script or "${prismCommand} batch".`
-      : `Prism tools run as CLI commands via prism (or ${prismCommand}): run "prism tools" to list tools, "prism help <tool>" for parameters, and batch multiple Prism calls in one shell script or "prism batch".`;
+    if (!isCodex) {
+      cliHint = hookInput.antigravity
+        ? `Prism workflow tools run as CLI commands via ${prismCommand} (use MCP for wait_for_user_gate and verify_slice): run "${prismCommand} tools" to list tools, "${prismCommand} help <tool> [--field <path>] [--op <name>]" for parameters, and chain multiple calls in one shell script or "${prismCommand} batch".`
+        : `Prism workflow tools run as CLI commands via prism (or ${prismCommand}; use MCP for wait_for_user_gate and verify_slice): run "prism tools" to list tools, "prism help <tool> [--field <path>] [--op <name>]" for parameters, and chain multiple Prism calls in one shell script or "prism batch".`;
+    }
   }
   return { ...capture, hookOutput, cliHint };
 }

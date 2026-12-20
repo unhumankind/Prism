@@ -94,7 +94,7 @@ export function controlRequest(discovery: any, method: string, route: string, bo
 // variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
 // of the starting session, whatever its name, reaches it or a run it launches.
 // Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_\w+)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS|PRISM_LAUNCH_\w+)$/i;
 
 /**
  * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and

@@ -27,6 +27,25 @@ export function migrationProjectOf(env = process.env) {
   return typeof project === "string" && path.isAbsolute(project) ? project : null;
 }
 
+export const MCP_TOOLS_VARIABLE = "PRISM_MCP_TOOLS";
+
+/** The comma-separated tool allowlist that PRISM_MCP_TOOLS names for MCP tools/list, or null when unset or empty. */
+export function mcpToolFilterOf(env: NodeJS.ProcessEnv = process.env): Set<string> | null {
+  const raw = env?.[MCP_TOOLS_VARIABLE];
+  if (typeof raw !== "string") return null;
+  const names = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+  return names.length > 0 ? new Set(names) : null;
+}
+
+/** The tools a server lists: migration scope wins first, then PRISM_MCP_TOOLS if set, else all tools. */
+export function listedMcpTools(tools: any, env: NodeJS.ProcessEnv = process.env) {
+  const scope = migrationScopeOf(env);
+  if (scope !== null) return scopedTools(tools, scope);
+  const allowed = mcpToolFilterOf(env);
+  if (allowed === null) return tools;
+  return tools.filter((tool: any) => allowed.has(tool.name));
+}
+
 /** The tools a server lists: all of them, or only the run's own under a scope, whose projectRoot the launch gives, so a call may leave it out. */
 export function scopedTools(tools: any, run: any) {
   if (run === null) return tools;

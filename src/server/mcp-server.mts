@@ -72,7 +72,7 @@ import { reportFormatFinding } from "./workflow/format-findings.mjs";
 import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
 import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
-import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
+import { listedMcpTools, migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
 import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
 import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries, withAnswerReader } from "./workflow/note-deliveries.mjs";
@@ -568,10 +568,10 @@ function waitUnsupportedReason(metadata?: any) {
     if (metadata?.["prism/cliWait"] === "defer") {
       return "The CLI call disabled waiting (--no-wait).";
     }
-    if (clientHost() === "codex" && metadata?.["prism/cliWait"] !== "block") {
-      return "Codex cannot wait during a shell command.";
+    if (metadata?.["prism/cliWait"] === "block") {
+      return null;
     }
-    return null;
+    return "Shell commands cannot auto-background long waits; use the MCP wait_for_user_gate or verify_slice tool, pass --wait to block in the shell, or let the Stop hook wait.";
   }
   const own = Number(process.env.PRISM_TOOL_TIMEOUT_MS);
   if (/\bantigravity\b/i.test(clientName ?? "")) {
@@ -622,9 +622,10 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
   let value;
   const unsupported = waitUnsupportedReason(metadata);
   const cli = currentCliCall();
+  const host = clientHost();
   const hookSession = callSessionId(metadata)
-    ?? (cli?.harness === "codex" ? cli.sessionId : null)
-    ?? (clientHost() === "codex" && typeof metadata?.["prism/cliSessionId"] === "string" && metadata["prism/cliSessionId"].trim()
+    ?? ((cli?.harness === "codex" || cli?.harness === "claude-code") ? cli.sessionId : null)
+    ?? ((host === "codex" || host === "claude-code") && typeof metadata?.["prism/cliSessionId"] === "string" && metadata["prism/cliSessionId"].trim()
       ? metadata["prism/cliSessionId"].trim()
       : null);
   // Only the initiative's coordinator when the wait starts has it end on the person's changes; one step of the session tells whether it coordinates and which entries it holds at its start.
@@ -1679,7 +1680,7 @@ input.on("line", async (line) => {
         serverInfo: { name: "prism-review", version: pluginManifest.version }
       });
     } else if (request.method === "tools/list") {
-      const listed = scopedTools(tools, MIGRATION_SCOPE);
+      const listed = MIGRATION_SCOPE !== null ? scopedTools(tools, MIGRATION_SCOPE) : (personalContext ? tools : listedMcpTools(tools, process.env));
       // A read of run options closes the agent once it finds the marker, so the marker follows the list onto the output.
       if (await result(request.id, { tools: listed })) markToolsListed(process.env, process.argv, listed.map((tool: any) => tool.name));
     } else if (request.method === "tools/call") {

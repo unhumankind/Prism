@@ -1,11 +1,13 @@
 # Prism CLI usage
 
-Every Prism workflow tool runs as a subcommand of the `prism` CLI inside a shell call rather than as an individual MCP tool.
-Group multiple reads, checks, or state updates into one shell script or a `prism batch` call whenever their parameters are known together so the agent completes several Prism steps in one shell invocation.
+On Claude Code and Antigravity, `wait_for_user_gate` and `verify_slice` run through the `prism-review` MCP server so long waits and test suites stay alive in the background with heartbeats, while all other Prism workflow tools run as subcommands of the `prism` CLI.
+On Codex and ACP hosts, Prism exposes all workflow tools through its sandbox-safe MCP server, so call the MCP tools directly there.
+Group multiple CLI reads, checks, or state updates into one shell script or a `prism batch` call whenever their parameters are known together so the agent completes several Prism steps in one shell invocation.
+In interactive Claude Code sessions, adding `Bash(prism *)` to allowed tools avoids repeated shell prompts on Prism CLI commands.
 
 ## Finding the binary and discovering tools
 
-Run `prism` directly when the session hook adds it to `PATH` (as in Claude Code), or invoke the plugin binary directly when `prism` is not on `PATH` (as in Codex and Antigravity).
+Run `prism` directly when the session hook adds it to `PATH` (as in Claude Code), or invoke the plugin binary directly when `prism` is not on `PATH` (as in Antigravity).
 When the session start notice names a path such as `<plugin>/dist/server/bin/prism`, save it in a shell variable or invoke it directly in your script.
 
 ```bash

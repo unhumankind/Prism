@@ -168,13 +168,19 @@ async function finish(stdout: string, stderr: string, exitCode: number) {
   process.exit(exitCode);
 }
 
+export function toPosixShellPath(filePath: string): string {
+  const match = /^([A-Za-z]):[\\/](.*)$/.exec(filePath);
+  if (!match) return filePath;
+  return `/${match[1].toLowerCase()}/${match[2].replaceAll("\\", "/")}`;
+}
+
 async function writeClaudeCliEnvironment(input: string) {
   try {
     if (eventOf(input) !== "SessionStart") return;
     const envFile = process.env.CLAUDE_ENV_FILE?.trim();
     if (!envFile) return;
-    const binDir = pluginPath("dist", "server", "bin");
-    const binFile = path.join(binDir, "prism");
+    const binDir = toPosixShellPath(pluginPath("dist", "server", "bin"));
+    const binFile = toPosixShellPath(path.join(pluginPath("dist", "server", "bin"), "prism"));
     let sessionId: string | null = null;
     try {
       const parsed = JSON.parse(input);

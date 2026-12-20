@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 import { control, hostEnv, startApp, stateFolder } from "./fixtures/personal-server.mjs";
-import { removeLast } from "./fixtures/teardown.mjs";
+import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { settled } from "./fixtures/wait.mjs";
 import {
   CliUsageError,
@@ -25,10 +26,17 @@ import {
 } from "../../dist/server/workflow/cli-call-context.mjs";
 import { recordCallAgentHook } from "../../dist/hooks/record-call-agent.mjs";
 import { recordSessionTrace } from "../../dist/hooks/record-session-trace.mjs";
+import { recordSessionFacts } from "../../dist/hooks/record-session-facts.mjs";
+import { toPosixShellPath } from "../../dist/server/hook-relay.mjs";
+import { helloVariable } from "../../dist/server/machine-environment.mjs";
+import { appEnvironment } from "../../dist/server/review/review-app-client.mjs";
+import { contextEnvironment } from "../../dist/server/review/personal-sessions.mjs";
+import { newCredential, prepareDirectory, proveResponse, verifyRequest, writeDiscovery } from "../../dist/server/review/review-app-discovery.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PRISM_BIN = path.join(ROOT, "dist/server/bin/prism");
 const CLI_SCRIPT = path.join(ROOT, "dist/server/cli.mjs");
+const MCP_SCRIPT = path.join(ROOT, "dist/server/mcp.mjs");
 const FACTS_HOOK = path.join(ROOT, "dist/hooks/record-session-facts.mjs");
 
 async function tempDir(context, prefix) {
@@ -461,7 +469,8 @@ test("writes CLAUDE_ENV_FILE idempotently on SessionStart and attributes Bash & 
   const start1 = await execCommand(process.execPath, [FACTS_HOOK], { cwd: root, env: hookEnv, input: startPayload });
   assert.equal(start1.code, 0, start1.stderr);
   const startOut = JSON.parse(start1.stdout);
-  assert.match(startOut.hookSpecificOutput.additionalContext, /Prism tools run as CLI commands/);
+  assert.match(startOut.hookSpecificOutput.additionalContext, /Prism workflow tools run as CLI commands/);
+  assert.match(startOut.hookSpecificOutput.additionalContext, /wait_for_user_gate and verify_slice/);
   const envContent1 = await readFile(envFile, "utf8");
   assert.match(envContent1, /export PATH=/);
   assert.match(envContent1, /export PRISM_CLI_BIN=/);
@@ -564,4 +573,241 @@ test("writes CLAUDE_ENV_FILE idempotently on SessionStart and attributes Bash & 
     if (prevAppDir === undefined) delete process.env.PRISM_REVIEW_APP_DIR;
     else process.env.PRISM_REVIEW_APP_DIR = prevAppDir;
   }
+});
+
+async function listMcpTools(extraEnv) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [MCP_SCRIPT], {
+      cwd: ROOT,
+      env: isolatedEnv({
+        PRISM_NATIVE_ASSET_MANIFEST: path.join(ROOT, "test/server/fixtures/native-manifest-unavailable.json"),
+        ...extraEnv
+      }),
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    let settledResult = null;
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      for (const line of stdout.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.id === 2 && !settledResult) {
+            settledResult = msg;
+            child.stdin.end();
+          }
+        } catch {}
+      }
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        reject(new Error(`mcp.mjs exited ${code}: ${stderr}`));
+        return;
+      }
+      if (!Array.isArray(settledResult?.result?.tools)) {
+        reject(new Error(`missing tools/list result: ${stdout.slice(0, 500)}`));
+        return;
+      }
+      resolve(settledResult.result.tools.map((tool) => tool.name).sort());
+    });
+    child.stdin.write(
+      [
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "test", version: "1.0.0" }, capabilities: {} } }),
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
+        JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })
+      ].join("\n") + "\n"
+    );
+  });
+}
+
+test("PRISM_MCP_TOOLS filters standalone MCP tools/list, preserves full list for personal contexts, and yields to migration scope", async (context) => {
+  const dir = await tempDir(context, "prism-mcp-filter-");
+
+  const hybrid = await listMcpTools({
+    PRISM_REVIEW_APP: "off",
+    PRISM_REVIEW_APP_DIR: dir,
+    PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice"
+  });
+  assert.deepEqual(hybrid, ["verify_slice", "wait_for_user_gate"]);
+
+  const personal = await listMcpTools({
+    PRISM_PERSONAL_CONTEXT: "1",
+    PRISM_REVIEW_APP_DIR: dir,
+    PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice"
+  });
+  assert.ok(personal.length > 50, `expected full tool list in personal context, got ${personal.length}`);
+
+  const scoped = await listMcpTools({
+    PRISM_REVIEW_APP: "off",
+    PRISM_REVIEW_APP_DIR: dir,
+    PRISM_MIGRATION_RUN: "run-0123456789abcdef",
+    PRISM_MIGRATION_PROJECT: dir,
+    PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice"
+  });
+  assert.deepEqual(scoped, ["fail_migration_run", "finish_migration_run", "get_artifact", "get_migration_run", "propose_migration"]);
+});
+
+test("isolates PRISM_MCP_TOOLS from helloVariable, appEnvironment, and contextEnvironment", async (context) => {
+  const dir = await tempDir(context, "prism-env-iso-");
+  assert.equal(helloVariable("PRISM_MCP_TOOLS"), false);
+  const appEnv = appEnvironment(dir, { ...process.env, PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice" });
+  assert.equal(Object.hasOwn(appEnv, "PRISM_MCP_TOOLS"), false);
+  const ctxEnv = contextEnvironment(
+    {
+      cwd: dir,
+      projectDir: dir,
+      pluginData: null,
+      hostSession: null,
+      environment: { PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice" },
+      arguments: [],
+      commandEnvironment: null
+    },
+    dir,
+    { ...process.env, PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice" }
+  );
+  assert.equal(Object.hasOwn(ctxEnv, "PRISM_MCP_TOOLS"), false);
+});
+
+async function startSignedMockServer(context, handler) {
+  const appDir = await tempDir(context, "prism-legacy-app-");
+  await prepareDirectory(appDir);
+  const controlToken = newCredential();
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const url = req.url ?? "/";
+    const nonce = verifyRequest(controlToken, req.headers["x-prism-control"], req.method, url, bodyText);
+    if (!nonce) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ message: "bad signature" }));
+      return;
+    }
+    const answer = handler(req.method, url, bodyText ? JSON.parse(bodyText) : undefined);
+    const responseText = JSON.stringify(answer.body ?? {});
+    res.writeHead(answer.status ?? 200, {
+      "content-type": "application/json",
+      "x-prism-proof": proveResponse(controlToken, nonce, responseText)
+    });
+    res.end(responseText);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  defer(context, () => new Promise((resolve) => server.close(() => resolve())));
+  await writeDiscovery(appDir, {
+    protocol: 2,
+    port: server.address().port,
+    controlToken,
+    viewerToken: newCredential(),
+    pid: process.pid
+  });
+  return appDir;
+}
+
+test("falls back from 404 /control/cli/call to legacy /control/sessions and retries after 503", async (context) => {
+  const root = await createSampleProject(context);
+
+  const legacyCalls = [];
+  const legacyDir = await startSignedMockServer(context, (method, url, body) => {
+    legacyCalls.push(`${method} ${url}`);
+    if (method === "GET" && url === "/control/health") {
+      return { body: { ok: true, protocol: 2, startedBy: "plugin" } };
+    }
+    if (method === "POST" && url === "/control/cli/call") {
+      return { status: 404, body: { message: "Not found" } };
+    }
+    if (method === "POST" && url === "/control/sessions") {
+      return { body: { session: "legacy-sess-1", release: "0.49.0", protocol: 2, startedBy: "plugin" } };
+    }
+    if (method === "POST" && url === "/control/sessions/legacy-sess-1/messages") {
+      return {
+        body: {
+          message: {
+            jsonrpc: "2.0",
+            id: body?.message?.id,
+            result: { content: [{ type: "text", text: "{}" }], structuredContent: { exists: false, valid: true, via: "legacy" } }
+          }
+        }
+      };
+    }
+    if (method === "DELETE" && url === "/control/sessions/legacy-sess-1") {
+      return { body: {} };
+    }
+    return { status: 404, body: { message: `Unexpected ${method} ${url}` } };
+  });
+
+  const legacyOut = await execCommand(PRISM_BIN, ["get_roadmap"], {
+    cwd: root,
+    env: { PRISM_REVIEW_APP_DIR: legacyDir, PRISM_REVIEW_BROWSER_ON_START: "off" }
+  });
+  assert.equal(legacyOut.code, 0, legacyOut.stderr);
+  assert.equal(JSON.parse(legacyOut.stdout).via, "legacy");
+  assert.ok(legacyCalls.includes("POST /control/cli/call"));
+  assert.ok(legacyCalls.includes("POST /control/sessions"));
+  assert.ok(legacyCalls.includes("POST /control/sessions/legacy-sess-1/messages"));
+  await settled(() => legacyCalls.includes("DELETE /control/sessions/legacy-sess-1"), true);
+
+  let cliAttempts = 0;
+  const upgradeDir = await startSignedMockServer(context, (method, url, body) => {
+    if (method === "GET" && url === "/control/health") {
+      return { body: { ok: true, protocol: 2, startedBy: "plugin" } };
+    }
+    if (method === "POST" && url === "/control/cli/call") {
+      cliAttempts += 1;
+      if (cliAttempts === 1) {
+        return { status: 503, body: { message: "This Prism server is stopping." } };
+      }
+      return {
+        body: {
+          message: {
+            jsonrpc: "2.0",
+            id: body?.message?.id,
+            result: { content: [{ type: "text", text: "{}" }], structuredContent: { exists: false, valid: true, via: "upgraded" } }
+          }
+        }
+      };
+    }
+    return { status: 404, body: { message: `Unexpected ${method} ${url}` } };
+  });
+
+  const upgradeOut = await execCommand(PRISM_BIN, ["get_roadmap"], {
+    cwd: root,
+    env: { PRISM_REVIEW_APP_DIR: upgradeDir, PRISM_REVIEW_BROWSER_ON_START: "off" }
+  });
+  assert.equal(upgradeOut.code, 0, upgradeOut.stderr);
+  assert.equal(JSON.parse(upgradeOut.stdout).via, "upgraded");
+  assert.equal(cliAttempts, 2);
+});
+
+test("toPosixShellPath converts Windows drive paths for Git Bash CLAUDE_ENV_FILE", () => {
+  assert.equal(toPosixShellPath("C:\\Users\\me\\bin"), "/c/Users/me/bin");
+  assert.equal(toPosixShellPath("d:/work/bin"), "/d/work/bin");
+  assert.equal(toPosixShellPath("/usr/local/bin"), "/usr/local/bin");
+});
+
+test("recordSessionFacts emits hybrid CLI hints for Claude and Antigravity and omits CLI hint for Codex", async (context) => {
+  const root = await createSampleProject(context);
+
+  const claude = await recordSessionFacts({
+    input: Readable.from([JSON.stringify({ session_id: "claude-s1", hook_event_name: "SessionStart", source: "startup", cwd: root })]),
+    environment: { CLAUDE_PROJECT_DIR: root }
+  });
+  assert.match(claude.cliHint ?? "", /Prism workflow tools run as CLI commands/);
+  assert.match(claude.cliHint ?? "", /wait_for_user_gate and verify_slice/);
+
+  const agy = await recordSessionFacts({
+    input: Readable.from([JSON.stringify({ hookEventName: "SessionStart", conversationId: "agy-s1", workspacePaths: [root] })]),
+    environment: { PRISM_REVIEW_APP_DIR: path.join(root, ".app") }
+  });
+  assert.match(agy.cliHint ?? "", /Prism workflow tools run as CLI commands/);
+  assert.match(agy.cliHint ?? "", /wait_for_user_gate and verify_slice/);
+
+  const codex = await recordSessionFacts({
+    input: Readable.from([JSON.stringify({ session_id: "codex-s1", hook_event_name: "SessionStart", source: "startup", cwd: root })]),
+    environment: { CODEX_VERSION: "0.147.0", CODEX_THREAD_ID: "codex-s1" }
+  });
+  assert.equal(codex.cliHint, null);
 });
