@@ -1,9 +1,0 @@
-{
-  "kind": "housekeeping",
-  "samples": [
-    {
-      "path": ".gitignore",
-      "content": "# Transient lock and write files of Prism records, and the store's sync state.\n*.lock\n.*.tmp\n/.prism-sync/\n"
-    }
-  ]
-}
