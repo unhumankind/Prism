@@ -6,7 +6,7 @@ sdm: "0.3"
 
 # Open the Prism app
 
-1. Call `present_review` with the active project root, and pass the project-relative paths of any artifacts the person names as `artifacts`.
-2. If `present_review` is unavailable, run `node <plugin folder>/dist/server/cli.mjs review` in the project root, with the first named artifact path as its argument, where the plugin folder is two folders above this file.
+1. Call `present_review` in the active project root (via `prism present_review` or MCP), passing the project-relative paths of any artifacts the person names as `artifacts`.
+2. If `present_review` is unavailable or fails, run `prism review` in the project root with the first named artifact path as its argument, using `<plugin folder>/dist/server/bin/prism` when `prism` is not on `PATH`, where the plugin folder is two folders above this file.
 3. Report the URL in one line.
 4. If Prism reports that it could not open a browser, tell the person that the URL opens a tab that can only read.

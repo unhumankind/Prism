@@ -1,9 +1,11 @@
 // Under the personal server, this takes the context marker out of the environment before any of the hook's own code runs.
 import { personalContext } from "./machine-environment.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { Readable } from "node:stream";
-import { pluginVersion } from "./plugin-root.mjs";
+import { pluginPath, pluginVersion } from "./plugin-root.mjs";
 import { apartFolder, apartNotice, folderProblem, prepareApartFolder, reach, relayHello, sleep, timeoutReason, untrustedApartMessage } from "./relay-connection.mjs";
-import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
+import { readDiscovery, reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { controlRequest } from "./review/review-app-client.mjs";
 
 // Each hook command as the host runs it: a relay that sends its standard input to the person's personal server, which runs that hook of
@@ -166,6 +168,56 @@ async function finish(stdout: string, stderr: string, exitCode: number) {
   process.exit(exitCode);
 }
 
+export function toPosixShellPath(filePath: string): string {
+  const match = /^([A-Za-z]):[\\/](.*)$/.exec(filePath);
+  if (!match) return filePath;
+  return `/${match[1].toLowerCase()}/${match[2].replaceAll("\\", "/")}`;
+}
+
+async function writeClaudeCliEnvironment(input: string) {
+  try {
+    if (eventOf(input) !== "SessionStart") return;
+    const envFile = process.env.CLAUDE_ENV_FILE?.trim();
+    if (!envFile) return;
+    const rawBinPath = path.join(pluginPath("dist", "server", "bin"), "prism");
+    if (process.platform !== "win32") {
+      await fs.access(rawBinPath, fs.constants.X_OK).catch(() => fs.chmod(rawBinPath, 0o755)).catch(() => {});
+    }
+    const binDir = toPosixShellPath(pluginPath("dist", "server", "bin"));
+    const binFile = toPosixShellPath(rawBinPath);
+    let sessionId: string | null = null;
+    try {
+      const parsed = JSON.parse(input);
+      if (typeof parsed?.session_id === "string" && parsed.session_id.trim()) {
+        sessionId = parsed.session_id.trim();
+      }
+    } catch {}
+    const existing = await fs.readFile(envFile, "utf8").catch(() => "");
+    if (existing.includes("PRISM_CLI_BIN=")) return;
+    const shQuote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
+    const lines = [
+      `export PATH=${shQuote(binDir)}:"$PATH"`,
+      `export PRISM_CLI_BIN=${shQuote(binFile)}`,
+      `export PRISM_CLI_HOST='claude-code'`,
+      ...(sessionId ? [`export PRISM_SESSION_ID=${shQuote(sessionId)}`] : [])
+    ];
+    await fs.mkdir(path.dirname(envFile), { recursive: true });
+    const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
+    await fs.appendFile(envFile, `${prefix}${lines.join("\n")}\n`, "utf8");
+  } catch {}
+}
+
+async function endCliSessionOnSessionEnd(input: string) {
+  try {
+    if (eventOf(input) !== "SessionEnd" || personalContext || reviewAppDisabled()) return;
+    const session = hostSessionOf(input);
+    if (!session) return;
+    const discovery = await readDiscovery(reviewAppDirectory());
+    if (!discovery) return;
+    await controlRequest(discovery, "POST", "/control/cli/end", { hostSession: session }, 1000);
+  } catch {}
+}
+
 /** Runs a hook command: relayed to the personal server, or here when the server started it, when it is turned off, or apart. */
 export async function runHookCommand(
   hook: string,
@@ -173,10 +225,12 @@ export async function runHookCommand(
   textOf?: (input: NodeJS.ReadableStream) => Promise<string>
 ) {
   const input = await readInput();
+  await writeClaudeCliEnvironment(input);
   const agyEvent = antigravityEventOf(input);
   if (!personalContext && !reviewAppDisabled()) {
     const answer = await relayed(input, [{ hook, args: process.argv.slice(2) }]);
     if (answer) {
+      await endCliSessionOnSessionEnd(input);
       const stdout = agyEvent ? formatAntigravityOutput(agyEvent, answer.stdout) : answer.stdout;
       await finish(stdout, answer.stderr, answer.exitCode);
       return;
@@ -205,13 +259,15 @@ export async function runHookGroup(hooks: string[], textOf: (hook: string, input
     const agyEvent = antigravityEventOf(input);
     await finish(agyEvent ? formatAntigravityOutput(agyEvent, joined) : joined, "", 0);
   };
+  const input = await readInput();
+  await writeClaudeCliEnvironment(input);
   if (personalContext || reviewAppDisabled()) {
-    await here(await readInput());
+    await here(input);
     return;
   }
-  const input = await readInput();
   const answer = await relayed(input, [{ hook: "run-hooks", args: hooks }], hooks.map((hook) => ({ hook, args: [] })));
   if (answer) {
+    await endCliSessionOnSessionEnd(input);
     const agyEvent = antigravityEventOf(input);
     const stdout = agyEvent ? formatAntigravityOutput(agyEvent, answer.stdout) : answer.stdout;
     await finish(stdout, answer.stderr, answer.exitCode);
