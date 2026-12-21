@@ -38,7 +38,7 @@ export function testFiles(root = ROOT) {
 }
 
 // The test files whose tests assert a wall-clock bound of the app, which --timing runs alone; a file listed here that is gone fails the timing run.
-export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-reads.test.mjs", "code-place-file-view-browser.test.mjs", "note-records-bounds.test.mjs", "personal-server-relay-timing.test.mjs", "taken-revision-timing.test.mjs"]);
+export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-reads.test.mjs", "code-place-file-view-browser.test.mjs", "component-index-preparation-timing.test.mjs", "note-records-bounds.test.mjs", "personal-server-relay-timing.test.mjs", "taken-revision-timing.test.mjs"]);
 
 /** The test files that the shards split: every test file but the timing files. */
 export function shardedFiles(root = ROOT) {
