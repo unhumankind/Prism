@@ -90,7 +90,7 @@ function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIME
     request.end(text || void 0);
   });
 }
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_LAUNCH_\w+)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS|PRISM_LAUNCH_\w+)$/i;
 const AGENT_HOST_SETTINGS = Object.freeze(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]);
 function agentHostSettings(env = process.env) {
   return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name]]] : []));

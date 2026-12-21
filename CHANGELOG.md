@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.50.0](https://github.com/unhumankind/Prism/compare/v0.49.0...v0.50.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* run Claude and Antigravity workflow tools via CLI while keeping wait/verify and Codex on MCP
+
+### Added
+
+* run Claude and Antigravity workflow tools via CLI while keeping wait/verify and Codex on MCP ([e1ccc43](https://github.com/unhumankind/Prism/commit/e1ccc43687e91416b5531fdde1e4d174b4a35495))
+
+
+### Fixed
+
+* **store-compat:** read again while waiting for a sync, and count a clone as synced whatever .prism-sync holds ([#743](https://github.com/unhumankind/Prism/issues/743)) ([c60a64a](https://github.com/unhumankind/Prism/commit/c60a64a76094f0a73a85aad21ff94e9be2ea1ac3))
+
 ## [0.49.0](https://github.com/unhumankind/Prism/compare/v0.48.0...v0.49.0) (2026-12-20)
 
 

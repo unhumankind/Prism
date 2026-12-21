@@ -15,6 +15,20 @@ function migrationProjectOf(env = process.env) {
   const project = env?.[MIGRATION_PROJECT_VARIABLE];
   return typeof project === "string" && path.isAbsolute(project) ? project : null;
 }
+const MCP_TOOLS_VARIABLE = "PRISM_MCP_TOOLS";
+function mcpToolFilterOf(env = process.env) {
+  const raw = env?.[MCP_TOOLS_VARIABLE];
+  if (typeof raw !== "string") return null;
+  const names = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+  return names.length > 0 ? new Set(names) : null;
+}
+function listedMcpTools(tools, env = process.env) {
+  const scope = migrationScopeOf(env);
+  if (scope !== null) return scopedTools(tools, scope);
+  const allowed = mcpToolFilterOf(env);
+  if (allowed === null) return tools;
+  return tools.filter((tool) => allowed.has(tool.name));
+}
 function scopedTools(tools, run) {
   if (run === null) return tools;
   return tools.filter((tool) => MIGRATION_RUN_TOOLS.includes(tool.name)).map((tool) => {
@@ -94,6 +108,9 @@ async function scopedCheckoutArtifact(run, args, projectRoot) {
   return { artifact: { path: file, scope: null, content: bytes.toString("utf8"), version: artifactVersion(bytes) } };
 }
 export {
+  MCP_TOOLS_VARIABLE,
+  listedMcpTools,
+  mcpToolFilterOf,
   migrationProjectOf,
   migrationScopeOf,
   scopeRefusal,

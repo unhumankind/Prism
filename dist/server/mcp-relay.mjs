@@ -12,7 +12,7 @@ import { appAlive, readDiscovery, reviewAppDirectory } from "./review/review-app
 import { controlRequest } from "./review/review-app-client.mjs";
 import { movedNotice, movedToolUnavailable, notMovedNotice, notRunNotice, releaseUnavailable, withNotice } from "./review/plugin-releases.mjs";
 import { acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
-import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
+import { listedMcpTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_DRAIN_SECONDS, readServerSettings } from "./workflow/personal-settings.mjs";
 const REACH_MS = 5e3;
 const STARTING_MS = 30 * 1e3;
@@ -273,8 +273,15 @@ function childLine(state, server, line) {
   const entry = key === null ? void 0 : state.inFlight.get(key);
   if (entry && (value.result !== void 0 || value.error !== void 0)) {
     state.inFlight.delete(key);
-    if (entry.method === "tools/list" && entry.child === state.child && Array.isArray(value.result?.tools)) {
-      state.tools = new Set(value.result.tools.map((tool) => tool?.name).filter((name) => typeof name === "string"));
+    if (entry.method === "tools/list" && Array.isArray(value.result?.tools)) {
+      if (entry.child === state.child) {
+        state.tools = new Set(value.result.tools.map((tool) => tool?.name).filter((name) => typeof name === "string"));
+      }
+      const listed = listedMcpTools(value.result.tools, process.env);
+      if (listed.length !== value.result.tools.length) {
+        void write({ ...value, result: { ...value.result, tools: listed } });
+        return;
+      }
     }
     if (entry.method === "tools/call" && !entry.cancelled && state.notes.length > 0 && value.result && Array.isArray(value.result.content)) {
       for (const note of state.notes.splice(0)) value.result = withNotice(value.result, note.text);
@@ -595,7 +602,7 @@ input.on("line", (line) => {
   }
   if (request.method === "tools/list") {
     void toolList.then(async ({ tools }) => {
-      const listed = scopedTools(tools, migrationScopeOf(process.env));
+      const listed = listedMcpTools(tools, process.env);
       if (await write({ jsonrpc: "2.0", id: request.id, result: { tools: listed } })) markToolsListed(markerEnv, process.argv, listed.map((tool) => tool.name));
     });
     return;

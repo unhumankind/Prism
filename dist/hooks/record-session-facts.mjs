@@ -15,6 +15,7 @@ import { codexSessionDirectory, writeCodexSession } from "../server/session/agen
 import { holderOf } from "../server/workflow/slice-claims.mjs";
 import { apartLines, normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 import { releaseNotice } from "../server/machine-environment.mjs";
+import { pluginPath } from "../server/plugin-root.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = /* @__PURE__ */ new Set(["SessionStart", "UserPromptSubmit"]);
 async function readHookInput(input = process.stdin) {
@@ -72,11 +73,11 @@ async function recordSessionFacts({
     });
   }
   const dataDirectory = environment.PLUGIN_DATA || environment.CLAUDE_PLUGIN_DATA;
+  const hookEventName = typeof hookInput.hook_event_name === "string" ? hookInput.hook_event_name : null;
   let hookOutput = null;
   if (dataDirectory && (capture.record || claudeCodeSessionDigest)) {
     if (capture.record) await writeHostSessionFacts(capture.record, { dataDirectory });
     const sessionDigest = capture.record?.sessionDigest ?? claudeCodeSessionDigest;
-    const hookEventName = typeof hookInput.hook_event_name === "string" ? hookInput.hook_event_name : null;
     if (CONTEXT_EVENTS.has(hookEventName)) {
       hookOutput = {
         hookSpecificOutput: {
@@ -86,10 +87,18 @@ async function recordSessionFacts({
       };
     }
   }
-  return { ...capture, hookOutput };
+  let cliHint = null;
+  if (hookEventName === "SessionStart" && !hookInput.agent_id && !antigravitySubagent && !hookInput.subagent) {
+    const prismCommand = pluginPath("dist", "server", "bin", "prism");
+    const isCodex = capture.record?.host?.harness === "codex-cli" || Boolean(environment.CODEX_VERSION || environment.CODEX_THREAD_ID);
+    if (!isCodex) {
+      cliHint = hookInput.antigravity ? `Prism workflow tools run as CLI commands via ${prismCommand} (use MCP for wait_for_user_gate and verify_slice): run "${prismCommand} tools" to list tools, "${prismCommand} help <tool> [--field <path>] [--op <name>]" for parameters, and chain multiple calls in one shell script or "${prismCommand} batch".` : `Prism workflow tools run as CLI commands via prism (or ${prismCommand}; use MCP for wait_for_user_gate and verify_slice): run "prism tools" to list tools, "prism help <tool> [--field <path>] [--op <name>]" for parameters, and chain multiple Prism calls in one shell script or "prism batch".`;
+    }
+  }
+  return { ...capture, hookOutput, cliHint };
 }
-function withStartLines(hookOutput, event) {
-  const lines = event === "SessionStart" ? [...apartLines(), ...releaseNotice ? [releaseNotice] : []] : [];
+function withStartLines(hookOutput, event, cliHint = null) {
+  const lines = event === "SessionStart" ? [...cliHint ? [cliHint] : [], ...apartLines(), ...releaseNotice ? [releaseNotice] : []] : [];
   if (!lines.length) return hookOutput;
   const added = hookOutput?.hookSpecificOutput?.additionalContext;
   return { ...hookOutput, hookSpecificOutput: { ...hookOutput?.hookSpecificOutput, hookEventName: "SessionStart", additionalContext: [...added ? [added] : [], ...lines].join("\n") } };
@@ -98,16 +107,19 @@ async function hookText(input) {
   const written = [];
   let event = null;
   let hookOutput = null;
+  let cliHint = null;
   try {
     const text = await readHookInput(input);
     try {
       event = normalizeHookInput(JSON.parse(text))?.hook_event_name;
     } catch {
     }
-    hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
+    const captured = await recordSessionFacts({ input: Readable.from([text]) });
+    hookOutput = captured.hookOutput;
+    cliHint = captured.cliHint ?? null;
   } catch {
   }
-  const output = withStartLines(hookOutput, event);
+  const output = withStartLines(hookOutput, event, cliHint);
   if (output) written.push(`${JSON.stringify(output)}
 `);
   return written.join("");
