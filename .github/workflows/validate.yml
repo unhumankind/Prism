@@ -182,6 +182,11 @@ jobs:
           name: built-dist
           path: dist
 
+      # actions/upload-artifact zips dist and strips POSIX execute bits, so restore +x on the CLI wrapper.
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -283,6 +288,10 @@ jobs:
         with:
           name: built-dist
           path: dist
+
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
 
       - name: Determine whether timing tests run browser tests
         id: plan
@@ -583,6 +592,10 @@ jobs:
           name: built-dist
           path: dist
 
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
       - name: Install Claude Code and Codex
         run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
 
@@ -636,6 +649,10 @@ jobs:
           name: built-dist
           path: dist
 
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
       # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the host-smoke job;
       # the model turn itself runs on the latest Codex through CODEX_BIN.
       - name: Install the oldest supported Codex
@@ -681,6 +698,9 @@ jobs:
         with:
           name: built-dist
           path: dist
+
+      - name: Restore executable modes in built dist
+        run: chmod +x dist/server/bin/prism
 
       - name: Extract the release that the catalog pins
         run: |

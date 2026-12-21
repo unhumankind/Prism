@@ -179,8 +179,12 @@ async function writeClaudeCliEnvironment(input: string) {
     if (eventOf(input) !== "SessionStart") return;
     const envFile = process.env.CLAUDE_ENV_FILE?.trim();
     if (!envFile) return;
+    const rawBinPath = path.join(pluginPath("dist", "server", "bin"), "prism");
+    if (process.platform !== "win32") {
+      await fs.access(rawBinPath, fs.constants.X_OK).catch(() => fs.chmod(rawBinPath, 0o755)).catch(() => {});
+    }
     const binDir = toPosixShellPath(pluginPath("dist", "server", "bin"));
-    const binFile = toPosixShellPath(path.join(pluginPath("dist", "server", "bin"), "prism"));
+    const binFile = toPosixShellPath(rawBinPath);
     let sessionId: string | null = null;
     try {
       const parsed = JSON.parse(input);
