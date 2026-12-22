@@ -927,6 +927,26 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     return withRecordReads(() => loadAttention(root)).then((attention: any) => attention.gateCount, () => null);
   }
 
+  // What waits on the person in every workspace the app lists, as the desktop app's shell notifies it: each question of a gate, and each format
+  // migration run's question, with its workspace's name and the place that opens Attention with it selected. The item key is the one
+  // Attention's list gives the item, `gate:<gate id>` or `run:<run id>/<group id>`; a workspace whose records cannot be read lists none.
+  async function waitingItems() {
+    const waiting: { id: string; title: string; project: string; place: string }[] = [];
+    for (const entry of await workspaceList()) {
+      const view = await viewOf(entry.id).catch(() => null);
+      if (!view?.root) continue;
+      const attention: any = await withRecordReads(() => loadAttention(view.root)).catch(() => null);
+      for (const item of attention?.needsYou ?? []) {
+        const key = item?.type === "gate" ? `gate:${item.id}` : item?.type === "migration-question" ? `run:${item.run}/${item.group}` : null;
+        if (!key) continue;
+        const files = item.files ?? [];
+        const title = item.type === "gate" ? String(item.question ?? "") : `Format migration · ${files[0]?.path ?? item.label ?? ""}${files.length > 1 ? ` and ${files.length - 1} more` : ""}`;
+        waiting.push({ id: `${entry.id}/${item.type === "gate" ? `gate:${item.initiative?.id ?? ""}/${item.id}` : key}`, title, project: entry.name, place: `w/${entry.id}/?artifact=attention&item=${encodeURIComponent(key)}` });
+      }
+    }
+    return waiting;
+  }
+
   // The slow parts of one project's entry in the project list, each kept as PROJECT_SUMMARY_MS says.
   function projectSummary(project: any) {
     return {
@@ -1408,6 +1428,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   };
 
   // `move` names the move that this server's stop recorded, with the real folder of its plugin, for its process to complete once it closed.
-  // `grantedUrl` adds a fresh one-time write grant to a URL of this server, for a window that the desktop app opens.
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url: string) => withWriteGrant(url, writeSessions.issueGrant()), closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
+  // `grantedUrl` adds a fresh one-time write grant to a URL of this server, for a window that the desktop app opens, and `attention` lists
+  // what waits on the person, which the desktop app's shell notifies.
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url: string) => withWriteGrant(url, writeSessions.issueGrant()), attention: waitingItems, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }

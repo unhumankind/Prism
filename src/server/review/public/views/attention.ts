@@ -1192,6 +1192,11 @@ const PHONE_QUERY = "(max-width: 720px)";
 // A question chosen on a filtered page opens Everything with that question picked, so it can be answered there.
 let pendingSelection: any = null;
 
+/** Selects the item of Attention's list whose key is `key` the next time Attention draws, as a page opened with `item=<key>` asks. */
+export function selectItem(key: string) {
+  pendingSelection = key;
+}
+
 /** Opens Attention with the question `gate` selected and its answer form shown, as another page's Answer does. */
 export function openQuestion(ctx: any, gate: any) {
   if (gate) pendingSelection = `gate:${gate}`;
@@ -1360,7 +1365,8 @@ export function render(container: any, entity: any, ctx: any) {
       row: { icon: "lock", tone: "warning", unread: true, title: escapeHtml(item.action), meta: escapeHtml(["Permission", sessionPlace(item.initiative, item.host)].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
       detail: permissionDetail(item, permissionDrafts[item.id] ?? {})
     })),
-    ...timed.map(({ item, index }: any) => item.type !== "gate" ? { key: `note:${index}`, ...noteEntry(item, ctx) } : {
+    // A run's question keeps its key across listings, `run:<run id>/<group id>`, since the desktop app's notification opens it by that key.
+    ...timed.map(({ item, index }: any) => item.type !== "gate" ? { key: item.type === "migration-question" ? `run:${item.run}/${item.group}` : `note:${index}`, ...noteEntry(item, ctx) } : {
       key: `gate:${item.id}`,
       row: item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", tileTip: NO_RESULT_CHIP, unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host)].join(" · ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" · ")), end: shortTime(item.askedAt) },
       // An answered question waits here again only while its continuation failed, so it shows its answer with why and Try again.

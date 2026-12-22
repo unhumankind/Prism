@@ -4413,6 +4413,12 @@ async function initialize() {
     showHistory();
     if (ref && ref !== selectedPath) openRef(ref, { fromHistory: true });
   });
+  // A page opened at Attention with `item=<key>`, as the desktop app's notification opens one, shows that item selected with its sheet.
+  {
+    const address = new URLSearchParams(location.search);
+    const item = address.get("item");
+    if (item && address.get("artifact") === "attention") (await import("./views/attention.js")).selectItem(item);
+  }
   connectSessionEvents();
   renderNavigation();
   document.addEventListener("click", noteLinkOpened, { capture: true });

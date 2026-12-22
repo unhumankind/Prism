@@ -18,6 +18,7 @@ const REPLACE_WAIT_MS = 60 * 1000;
 const HEALTH_TIMEOUT_MS = 2000;
 const RETRY_MS = 100;
 const QUIT_PLACE = "?desktop=quit";
+const ATTENTION_MS = 60 * 1000;
 
 type Message = Record<string, unknown>;
 
@@ -41,6 +42,11 @@ function send(message: Message) {
 function replaceWaitMs() {
   const value = Number(process.env.PRISM_DESKTOP_REPLACE_WAIT_MS);
   return Number.isFinite(value) && value >= 0 ? value : REPLACE_WAIT_MS;
+}
+
+function attentionMs() {
+  const value = Number(process.env.PRISM_DESKTOP_ATTENTION_MS);
+  return Number.isFinite(value) && value > 0 ? value : ATTENTION_MS;
 }
 
 // Asks the personal server that answers in the folder, whoever started it, to close with a hand-off, once for each server.
@@ -125,6 +131,7 @@ export async function runDesktopEntry() {
   const stopOnce = (reason: string, code: number, closeServer: boolean) => {
     stopping ??= (async () => {
       log.info("desktop_stopping", { reason });
+      clearInterval(attentionTimer);
       if (closeServer) await app.close({ handoff: false });
       await app.closed;
       // A record that the server wrote in its last seconds is pushed by a detached process, since this one exits now.
@@ -143,6 +150,28 @@ export async function runDesktopEntry() {
 
   const opened = (place: unknown) => app.grantedUrl(placeUrl(root, place));
 
+  // What waits on the person goes to the shell when asked, and unasked whenever the list differs from the one it last sent, checked every
+  // PRISM_DESKTOP_ATTENTION_MS; the shell starts knowing of nothing that waits, so an empty list is never pushed first.
+  let lastAttention = JSON.stringify([]);
+  const sendAttention = async (waiting: unknown[]) => {
+    lastAttention = JSON.stringify(waiting);
+    await send({ type: "attention", waiting });
+  };
+  let checking = false;
+  const attentionTimer = setInterval(async () => {
+    if (checking || stopping) return;
+    checking = true;
+    try {
+      const waiting = await app.attention();
+      if (!stopping && JSON.stringify(waiting) !== lastAttention) await sendAttention(waiting);
+    } catch (error) {
+      log.warn("desktop_attention_failed", errorFields(error));
+    } finally {
+      checking = false;
+    }
+  }, attentionMs());
+  attentionTimer.unref();
+
   async function answer(line: string) {
     let message: unknown;
     try {
@@ -152,6 +181,7 @@ export async function runDesktopEntry() {
     }
     if (message === null || typeof message !== "object" || Array.isArray(message)) return send({ type: "error", message: "not a JSON object" });
     const { type } = message as Message;
+    if (type === "attention") return sendAttention(await app.attention());
     if (type === "sessions") return send({ type: "sessions", running: await runningLaunches() });
     if (type === "open") return send({ type: "open", url: opened((message as Message).place) });
     if (type === "quit") {
