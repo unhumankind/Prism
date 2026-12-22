@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,6 +10,7 @@ import path from "node:path";
 // its own stub first.
 // On Windows a folder is dropped whole, so the dialog program powershell.exe, which sits beside programs the suite needs, stays on
 // PATH; there the confirmation itself runs no dialog program outside the temporary directory under Node's test runner.
+// SHELL names a shell that reads no profile, so the desktop entry's read of the login environment cannot bring a host back to PATH.
 
 /** The hosts that Prism runs itself. */
 export const HOST_NAMES = Object.freeze(["claude", "codex"]);
@@ -52,6 +53,15 @@ if (!process.env.PRISM_TEST_PATH_GUARDED) {
   // and every other process reads a file that no one writes, in a private folder of this run, rather than one that the person or an
   // earlier run left elsewhere.
   process.env.PRISM_ACP_AGENTS = path.join(mkdtempSync(path.join(os.tmpdir(), "prism-test-acp-")), "acp-agents.json");
+  // The desktop entry reads the login environment from the shell that SHELL names, and the person's shell profile would put the real
+  // hosts back on PATH. SHELL names a shell that reads no profile instead: it takes its login and interactive flags and runs the command
+  // in the guarded environment. A test of the login environment names its own shell.
+  if (process.platform !== "win32") {
+    const shell = path.join(mkdtempSync(path.join(os.tmpdir(), "prism-test-shell-")), "sh");
+    writeFileSync(shell, '#!/bin/sh\nwhile [ "$1" = -l ] || [ "$1" = -i ]; do shift; done\nexec /bin/sh "$@"\n');
+    chmodSync(shell, 0o755);
+    process.env.SHELL = shell;
+  }
   // A test file that the runner starts in its own process imports this again, and finds PATH already guarded.
   process.env.PRISM_TEST_PATH_GUARDED = "1";
 }
