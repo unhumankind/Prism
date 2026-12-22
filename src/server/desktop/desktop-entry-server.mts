@@ -104,10 +104,13 @@ export async function runDesktopEntry() {
   // What the review app's page reads of the desktop app and asks of it: the start-at-login choice that the shell last sent, a change of it,
   // which the shell applies and sends back, and the quit that the person confirmed on the page.
   let openAtLogin: boolean | null = null;
+  // The page can ask to quit as soon as the server listens, before the entry can stop it, so such a quit waits until it can.
+  let quitAsked = false;
+  let quit = () => { quitAsked = true; };
   const desktop = {
     openAtLogin: () => openAtLogin,
     setOpenAtLogin: (value: boolean) => send({ type: "set", openAtLogin: value }),
-    quit: () => stop("quit")
+    quit: () => quit()
   };
 
   let app: any;
@@ -154,6 +157,7 @@ export async function runDesktopEntry() {
     return stopping;
   };
   const stop = (reason: string) => stopOnce(reason, 0, true);
+  quit = () => void stop("quit");
 
   // A server that closes by itself, as one that lost its lock does, ends the entry too.
   void app.closed.then(() => stopOnce("the server closed", 1, false));
@@ -209,7 +213,8 @@ export async function runDesktopEntry() {
     return send({ type: "error", message: `unknown message type ${String(type)}` });
   }
 
-  await send({ type: "ready", url: root, release: version });
+  if (quitAsked) quit();
+  else await send({ type: "ready", url: root, release: version });
 
   // Messages are answered one at a time, in the order they came, so each answer follows the one before it.
   let queue: Promise<unknown> = Promise.resolve();

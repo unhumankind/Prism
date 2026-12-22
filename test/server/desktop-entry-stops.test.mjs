@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { chmod, link, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { POSIX, control, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
-import { readyEntry, writeToken } from "./fixtures/desktop-entry.mjs";
+import { readyEntry, startEntry, writeToken } from "./fixtures/desktop-entry.mjs";
+import { defer } from "./fixtures/teardown.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // How the server's desktop entry keeps its environment, its present answers, and its one stop when the shell or the server goes away
@@ -67,4 +70,39 @@ test("§11 a server that closes by itself sends one stopped and exits 1, whateve
   entry.child.stdin.end();
   assert.deepEqual(await entry.exited, { code: 1, signal: null });
   assert.deepEqual(entry.messages.filter((message) => message.type === "stopped"), [{ type: "stopped", reason: "the server closed" }]);
+});
+
+test("§21 a quit that a tab sends while the entry still starts closes the server and exits 0 once the entry can stop", { skip: POSIX ? false : "a named pipe holds the start" }, async (context) => {
+  const folder = await stateFolder(context);
+  const first = await readyEntry(context, folder);
+  first.send({ type: "open", place: null });
+  const token = await writeToken((await first.next("open")).url);
+  assert.equal((await control(await readDiscovery(folder.directory), "/control/shutdown", { method: "POST", body: { handoff: true } })).status, 200);
+  await first.exited;
+  // The next entry listens on the same port with the tab's write session, and then waits at the list of projects, a pipe, until the test
+  // writes to it.
+  const projects = path.join(folder.directory, "review-app-projects.json");
+  const gate = path.join(folder.parent, "gate");
+  execFileSync("mkfifo", ["-m", "600", gate]);
+  await rm(projects, { force: true });
+  await link(gate, projects);
+  const go = async () => {
+    await writeFile(`${projects}.next`, "{}\n", { mode: 0o600 });
+    await rename(`${projects}.next`, projects);
+    const pipe = await open(gate, constants.O_WRONLY | constants.O_NONBLOCK);
+    await pipe.writeFile("{}\n");
+    await pipe.close();
+  };
+  const entry = startEntry(context, folder);
+  let held = true;
+  defer(context, () => held ? go().catch(() => {}) : null);
+  const target = new URL("api/desktop/quit", first.ready.url);
+  const status = await settled(() => fetch(target, { method: "POST", headers: { "X-Prism-Write": token, "Content-Type": "application/json", Origin: target.origin }, body: "{}" }).then((answer) => answer.status, () => null), 202);
+  assert.equal(status, 202, entry.stderr());
+  assert.equal(entry.messages.some(({ type }) => type === "ready"), false, "the quit came while the entry still started");
+  held = false;
+  await go();
+  assert.deepEqual(await entry.next("stopped"), { type: "stopped", reason: "quit" });
+  assert.deepEqual(await entry.exited, { code: 0, signal: null }, entry.stderr());
+  assert.equal(await readDiscovery(folder.directory), null, "the server closed");
 });
