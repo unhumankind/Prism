@@ -38,7 +38,7 @@ import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs"
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, folderGone, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, readRegistrations } from "./code-clones.mjs";
@@ -126,8 +126,12 @@ export function startReviewApp(options: any) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
 
-async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+// A server that the desktop app's entry starts passes `show`, which takes each browser open that this server would make, with the URL's
+// own write grant, and shows it in the desktop app's window instead, so a session's present and a read-only tab's request for a write tab
+// open no browser.
+async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
+  const browserOpener = typeof show === "function" ? async (url: string) => { show(url); return true; } : systemOpener;
   let releaseLock: any;
   const stopped = new Promise<any>((resolve) => { releaseLock = resolve; });
   let close: (options?: any) => Promise<any> = () => Promise.resolve();
@@ -1009,7 +1013,12 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   }
 
   // A present answer that tells a presenting process that declared acceptsGrant to open a browser carries the one-time grant that process adds to the URL it opens.
+  // On a desktop server the app shows the window itself, with a grant of its own, and the answer says so, so the presenting process opens no browser.
   function withGrant(answer: any, acceptsGrant: any) {
+    if (answer.open && typeof show === "function") {
+      show(withWriteGrant(answer.url, writeSessions.issueGrant()));
+      return { ...answer, shown: true };
+    }
     return answer.open && acceptsGrant ? { ...answer, writeGrant: writeSessions.issueGrant() } : answer;
   }
 
@@ -1397,5 +1406,6 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   };
 
   // `move` names the move that this server's stop recorded, with the real folder of its plugin, for its process to complete once it closed.
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
+  // `grantedUrl` adds a fresh one-time write grant to a URL of this server, for a window that the desktop app opens.
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url: string) => withWriteGrant(url, writeSessions.issueGrant()), closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }

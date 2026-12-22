@@ -71,8 +71,9 @@ async function appBackedReview(client: any, projectRoot: string, { startSession,
     setOpenTabs: (tabs: any) => viaApp(async () => (await client.present(projectRoot, { tabs, open: false })).session.openTabs, (review: any) => review.setOpenTabs(tabs)),
     open: (tabs: any, { group, by }: any = {}) => viaApp(async () => {
       const answer = await client.present(projectRoot, { tabs: normalizeTabs(tabs), ...(group === undefined ? {} : { group }), ...(by ? { by } : {}), open: true });
-      // The app never opens a browser; this session opens it in its own environment, with the app's grant in the fragment of only the URL it opens.
-      const opened = answer.open ? Boolean(await browserOpener(withWriteGrant(answer.url, answer.writeGrant))) : false;
+      // The app opens no browser; this session opens it in its own environment, with the app's grant in the fragment of only the URL it opens,
+      // unless the app answers that the desktop app showed it in its window.
+      const opened = answer.shown === true || (answer.open ? Boolean(await browserOpener(withWriteGrant(answer.url, answer.writeGrant))) : false);
       // A granted open that no browser took leaves the person with only the URL, which opens a tab that can only read, so the answer says so.
       return { url: answer.url, opened, ...(answer.open && !opened ? { openFailed: true } : {}), ...answer.session };
     }, (review: any) => review.open(tabs, { ...(group === undefined ? {} : { group }), ...(by ? { by } : {}) })),
@@ -170,7 +171,7 @@ export function createReviewServerPool({ start = startReviewServer, app }: any =
     if (!client || registered.has(projectRoot)) return;
     registered.add(projectRoot);
     const opener = app.openBrowser ?? openBrowser;
-    const started = open ? client.openAtStart(projectRoot).then((answer) => answer.open && opener(withWriteGrant(answer.url, answer.writeGrant))) : client.register(projectRoot);
+    const started = open ? client.openAtStart(projectRoot).then((answer) => answer.open && answer.shown !== true && opener(withWriteGrant(answer.url, answer.writeGrant))) : client.register(projectRoot);
     void started.catch(() => {});
   }
 
@@ -194,7 +195,7 @@ export async function startWorkspacesReview({ env = process.env, openBrowser: br
   const client = createReviewAppClient({ directory: reviewAppDirectory(env), ...app });
   try {
     const answer = await client.presentRoot();
-    const opened = answer.open ? Boolean(await browserOpener(withWriteGrant(answer.url, answer.writeGrant))) : false;
+    const opened = answer.shown === true || (answer.open ? Boolean(await browserOpener(withWriteGrant(answer.url, answer.writeGrant))) : false);
     return { url: answer.url, opened, ...(answer.open && !opened ? { openFailed: true } : {}) };
   } finally {
     await client.close();

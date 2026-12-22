@@ -1,0 +1,184 @@
+import { readFile } from "node:fs/promises";
+import readline from "node:readline";
+import { errorFields, log, startProcessLog } from "../log.mjs";
+import { pluginURL } from "../plugin-root.mjs";
+import { nameProcess } from "../process-title.mjs";
+import { controlRequest } from "../review/review-app-client.mjs";
+import { readDiscovery, reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { startReviewApp } from "../review/review-app-server.mjs";
+import { runningLaunches } from "../session/launched-sessions.mjs";
+import { launchRunSession, setRunLauncher } from "../workflow/migration-runs.mjs";
+import { configureRecordSync, handOffRecordSyncs } from "../workflow/record-store-sync.mjs";
+
+// The desktop entry starts the personal server in its own process with the desktop starter mark, after asking any personal server that
+// answers in the app folder to close with a hand-off, and then answers the shell's messages until the shell stops it or its input ends.
+// It never ends a process by a signal: stopping only closes its own server, whose launched sessions run under detached supervisors.
+
+const REPLACE_WAIT_MS = 60 * 1000;
+const HEALTH_TIMEOUT_MS = 2000;
+const RETRY_MS = 100;
+const QUIT_PLACE = "?desktop=quit";
+
+type Message = Record<string, unknown>;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Each message is one line, written before anything that follows it, so a line sent just before the process exits still reaches the shell.
+function send(message: Message) {
+  return new Promise<void>((resolve) => {
+    try {
+      process.stdout.write(`${JSON.stringify(message)}\n`, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function replaceWaitMs() {
+  const value = Number(process.env.PRISM_DESKTOP_REPLACE_WAIT_MS);
+  return Number.isFinite(value) && value >= 0 ? value : REPLACE_WAIT_MS;
+}
+
+// Asks the personal server that answers in the folder, whoever started it, to close with a hand-off, once for each server.
+async function askToClose(directory: string, asked: Set<string>) {
+  const discovery = await readDiscovery(directory).catch(() => null);
+  if (!discovery || typeof discovery.controlToken !== "string" || asked.has(discovery.controlToken)) return;
+  const health = await controlRequest(discovery, "GET", "/control/health", undefined, HEALTH_TIMEOUT_MS).catch(() => null);
+  if (!health) return;
+  asked.add(discovery.controlToken);
+  log.info("desktop_replacing_server", { startedBy: typeof health.startedBy === "string" ? health.startedBy : null, pluginVersion: typeof health.pluginVersion === "string" ? health.pluginVersion : null });
+  await controlRequest(discovery, "POST", "/control/shutdown", { handoff: true }, HEALTH_TIMEOUT_MS).catch((error: any) => log.warn("desktop_shutdown_unanswered", errorFields(error)));
+}
+
+// Starts the server once the folder's lock is free, or answers null when another server still holds it after the wait.
+async function startServer(directory: string, options: any) {
+  const deadline = Date.now() + replaceWaitMs();
+  const asked = new Set<string>();
+  for (;;) {
+    await askToClose(directory, asked);
+    try {
+      return await startReviewApp({ directory, ...options });
+    } catch (error: any) {
+      if (error?.code !== "lock_timeout") throw error;
+    }
+    if (Date.now() >= deadline) return null;
+    await sleep(Math.min(RETRY_MS, Math.max(0, deadline - Date.now())));
+  }
+}
+
+/** The URL of a place under the server's URL: a relative URL that stays under it, else the server's URL itself. */
+export function placeUrl(root: string, place: unknown) {
+  if (typeof place !== "string") return root;
+  // An absolute URL, also one without a scheme, never names a place.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(place) || /^[\\/]{2}/.test(place)) return root;
+  let target: URL;
+  try {
+    target = new URL(place, root);
+  } catch {
+    return root;
+  }
+  const base = new URL(root);
+  if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return root;
+  target.hash = "";
+  return target.href;
+}
+
+export async function runDesktopEntry() {
+  const { version } = JSON.parse(await readFile(pluginURL(".claude-plugin", "plugin.json"), "utf8"));
+  nameProcess("server", null, version);
+  startProcessLog("desktop-entry", { version });
+  configureRecordSync({ watchPending: true, log });
+  setRunLauncher(launchRunSession);
+  const directory = reviewAppDirectory();
+
+  let app: any;
+  try {
+    app = await startServer(directory, {
+      pluginVersion: version,
+      startedBy: "desktop",
+      // The desktop app keeps its server running until the person quits, so it never closes for idleness.
+      idleMs: Infinity,
+      show: (url: string) => void send({ type: "show", url })
+    });
+  } catch (error) {
+    log.warn("desktop_start_failed", errorFields(error));
+    await send({ type: "stopped", reason: `the server did not start: ${(error as any)?.message ?? String(error)}` });
+    await log.flush();
+    process.exit(1);
+  }
+  if (!app) {
+    log.info("process_stopping", { reason: "another Prism server did not close" });
+    await send({ type: "stopped", reason: "another Prism server did not close" });
+    await log.flush();
+    process.exit(1);
+  }
+  log.info("review_app_started", { port: app.port ?? null, startedBy: "desktop" });
+  const root: string = app.viewerUrl;
+
+  let stopping: Promise<void> | null = null;
+  const stop = (reason: string) => {
+    stopping ??= (async () => {
+      log.info("desktop_stopping", { reason });
+      await app.close({ handoff: false });
+      await app.closed;
+      // A record that the server wrote in its last seconds is pushed by a detached process, since this one exits now.
+      handOffRecordSyncs();
+      await send({ type: "stopped", reason });
+      log.info("process_stopping", { reason });
+      await log.flush();
+      process.exit(0);
+    })();
+    return stopping;
+  };
+
+  // A server that closes by itself, as one that lost its lock does, ends the entry too.
+  void app.closed.then(async () => {
+    if (stopping) return;
+    handOffRecordSyncs();
+    await send({ type: "stopped", reason: "the server closed" });
+    log.info("process_stopping", { reason: "the server closed" });
+    await log.flush();
+    process.exit(1);
+  });
+
+  const opened = (place: unknown) => app.grantedUrl(placeUrl(root, place));
+
+  async function answer(line: string) {
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      message = null;
+    }
+    if (message === null || typeof message !== "object" || Array.isArray(message)) return send({ type: "error", message: "not a JSON object" });
+    const { type } = message as Message;
+    if (type === "sessions") return send({ type: "sessions", running: await runningLaunches() });
+    if (type === "open") return send({ type: "open", url: opened((message as Message).place) });
+    if (type === "quit") {
+      const running = await runningLaunches();
+      if (running.length) return send({ type: "confirm", url: opened(QUIT_PLACE), running });
+      return stop("quit");
+    }
+    if (type === "stop") return stop("stop");
+    return send({ type: "error", message: `unknown message type ${String(type)}` });
+  }
+
+  await send({ type: "ready", url: root, release: version });
+
+  // Messages are answered one at a time, in the order they came, so each answer follows the one before it.
+  let queue: Promise<unknown> = Promise.resolve();
+  const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on("line", (line) => {
+    if (stopping) return;
+    queue = queue.then(() => answer(line)).catch((error) => {
+      log.warn("desktop_message_failed", errorFields(error));
+      return send({ type: "error", message: (error as any)?.message ?? String(error) });
+    });
+  });
+  input.on("close", () => {
+    queue = queue.then(() => stop("input closed"));
+  });
+  // A signal that the system sends this process closes its server as a stop does.
+  process.once("SIGINT", () => void stop("signal"));
+  process.once("SIGTERM", () => void stop("signal"));
+}

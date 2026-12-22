@@ -384,6 +384,20 @@ export async function resumeRefusal({ id, env = process.env }: { id: string; env
   return resolved?.available ? null : resolved?.reason ?? `Unknown host ${record.host}.`;
 }
 
+/**
+ * Every launched session of this machine whose last run is running, in any record store, most recently launched first: its launch id,
+ * its initiative or format migration run, and its checkout.
+ */
+export async function runningLaunches({ env = process.env, now = Date.now() }: { env?: NodeJS.ProcessEnv; now?: number } = {}) {
+  const running = [];
+  for (const { record } of await listLaunchRecords(env)) {
+    if (!record || !launchRunning(record, now)) continue;
+    const subject = subjectOf(record);
+    running.push({ id: record.id as string, title: (subject.migrationRun ?? subject.initiative ?? record.id) as string, project: String(record.checkout ?? ""), createdAt: Date.parse(record.createdAt) || 0 });
+  }
+  return running.sort((left, right) => right.createdAt - left.createdAt).map(({ id, title, project }) => ({ id, title, project }));
+}
+
 /** How the last run of a launch stands: "none", "running", "lost", or "ended", or null for an id that names no launch folder. */
 export async function launchRunStatus({ id, env = process.env }: { id: string; env?: NodeJS.ProcessEnv }) {
   if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return null;
