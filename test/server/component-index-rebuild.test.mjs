@@ -90,7 +90,7 @@ test("clause 32: a repository without components rebuilds its one index for its 
 
 test("clause 32: an invalid declaration prepares nothing for a component's rebuild", async (t) => {
   resetBackgroundPreparation();
-  const { root, storage } = await project(t, { components: ["## Components", "- net: packages/net", "- app: packages/net/app", ""].join("\n") });
+  const { root, storage } = await project(t, { components: ["## Components", "- net: packages/net", "- app: packages/net/", ""].join("\n") });
   const { runtime, control } = await fakeRuntime(storage);
   await rebuild(root, runtime, NET);
   await pause(50, "no build may start, and a build that does not start leaves nothing to wait for");

@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report a vulnerability privately through [GitHub's private vulnerability reporting](https://github.com/RumyantsevMichael/Prism/security/advisories/new).
+Report a vulnerability privately through [GitHub's private vulnerability reporting](https://github.com/unhumankind/Prism/security/advisories/new).
 Do not open a public issue, pull request, or discussion for it.
 
 Include what an attacker can do, the version or commit you tested, and the steps to reproduce it.

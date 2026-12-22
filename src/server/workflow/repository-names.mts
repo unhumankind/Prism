@@ -10,6 +10,7 @@ import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { StoreReadError, storeFileOf } from "./store-reads.mjs";
 import { execGit } from "../git.mjs";
 
 // A checkout names its repository to its record store, which registers each name with the remotes and root commit that prove which repository it is.
@@ -99,11 +100,32 @@ async function registrationsFolder(base: string, fail: any) {
 }
 
 /**
- * A registration file opened without following a link and without blocking, as { info, bytes }: info is the open file's bigint stat,
+ * A registration file read without following a link and without blocking, as { info, bytes }: info is the file's bigint stat,
  * and bytes its contents, or null when it is larger than the size limit or when unchanged(info) says the caller already holds them; never more than the limit plus one byte is read.
  * Null when the entry is no regular file, such as a FIFO or a device.
  */
 export async function readRegistrationFile(target: string, unchanged: (info: any) => boolean = () => false) {
+  const kept = storeFileOf(target);
+  if (!kept) return openRegistrationFile(target, unchanged);
+  // A registration of a known store is read through its store read layer, so a sync that left it unchanged does not open it again.
+  // The file is looked at first, so the bytes the layer answers are of that file or a later one, and a caller that keeps them by info reads a later file again.
+  const info = await lstat(target, { bigint: true });
+  if (info.isSymbolicLink()) throw Object.assign(new Error(`The registration ${path.basename(target)} is a symbolic link, which Prism does not follow.`), { code: "ELOOP" });
+  if (!info.isFile()) return null;
+  if (unchanged(info)) return { info, bytes: null };
+  let file;
+  try { file = await kept.layer.file(kept.relative, REGISTRATION_MAX_BYTES); }
+  catch (error) {
+    if (error instanceof StoreReadError && /is not a regular file/.test(error.message)) return null;
+    if (error instanceof StoreReadError && /symbolic link/.test(error.message)) throw Object.assign(error, { code: "ELOOP" });
+    throw error;
+  }
+  if (file === null) throw Object.assign(new Error(`The registration ${path.basename(target)} no longer exists.`), { code: "ENOENT" });
+  return { info, bytes: file.bytes };
+}
+
+// A registration file outside every known store, opened without following a link and without blocking.
+async function openRegistrationFile(target: string, unchanged: (info: any) => boolean) {
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
     const info = await handle.stat({ bigint: true });

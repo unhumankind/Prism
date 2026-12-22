@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ComponentError, readComponents } from "./components.mjs";
 import { type ProjectRecord, type StoredValue } from "./project-settings-store.mjs";
-import { convertedConfigurationText, editedYamlText, ProjectSettingsError, readSettingsOfFiles, SETTINGS, type SettingDefinition } from "./project-settings.mjs";
+import { changedItems, type ComponentChange } from "./component-changes.mjs";
+import { convertedConfigurationText, editedYamlText, ProjectSettingsError, readProjectSettings, readSettingsOfFiles, SETTINGS, updateProjectSettings, type SettingDefinition } from "./project-settings.mjs";
 import { checkSetting, SettingError } from "./setting-rules.mjs";
 import { markdownSections, parseWorkflowConfig, parseYamlConfig } from "./workflow-config.mjs";
 import type { EditValue } from "./yaml-edit.mjs";
@@ -17,7 +18,7 @@ export const CONFIG_FILES = Object.freeze({ yaml: ".prism/workflow.yaml", markdo
 /** A checkout's id: the first 16 hexadecimal digits of the SHA-256 of its real path, which is how the session server's settings read names a checkout. */
 export const checkoutId = (root: string) => createHash("sha256").update(root).digest("hex").slice(0, 16);
 
-/** The code-bound settings that the workspace settings window changes in a repository, in the settings' order. */
+/** The code-bound settings that the workspace settings window changes in a repository, in the settings' order; runtime dependencies are left out, since agents record them, and a save keeps them as they are. */
 export const REPOSITORY_KEYS = Object.freeze(["verification", "components"]);
 const definitionOf = (key: string) => SETTINGS.find((item) => item.key === key)!;
 
@@ -41,7 +42,7 @@ function trimmedText(value: string | null) {
 
 // A value as the settings answer gives it, for comparing a request's value with the one the configuration holds.
 function answerValue(key: string, value: unknown) {
-  if (key === "components") return value === null ? [] : (value as any[]).map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null, dependsOn: [...(item.dependsOn ?? [])] }));
+  if (key === "components") return value === null ? [] : (value as any[]).map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null }));
   return trimmedText(value as string | null);
 }
 
@@ -68,11 +69,10 @@ function sectionRange(lines: ReturnType<typeof markdownLines>, name: string) {
   return { heading: found.index, start: found.index + 1, end };
 }
 
-// A component's lines as a Markdown ## Components section declares it.
-const componentLines = (item: { name: string; folder: string; testCommand: string | null; dependsOn: string[] }) => [
+// A component's lines as a Markdown ## Components section declares it, without dependencies, which Prism works out itself.
+const componentLines = (item: { name: string; folder: string; testCommand: string | null }) => [
   `- ${item.name}: ${item.folder}`,
-  ...(item.testCommand ? [`  - Test command: ${item.testCommand}`] : []),
-  ...(item.dependsOn.length ? [`  - Depends on: ${item.dependsOn.join(", ")}`] : [])
+  ...(item.testCommand ? [`  - Test command: ${item.testCommand}`] : [])
 ];
 
 // A section's body replaced by the lines that body() gives for its old lines, changing no byte outside that body:
@@ -188,4 +188,19 @@ export async function plannedSave({ name, address, yaml, markdown, record, setti
   const named = [{ definition: definitionOf("repository"), value: name as EditValue }, ...(address ? [{ definition: definitionOf("store"), value: address as EditValue }] : [])];
   const text = editedYamlText("schemaVersion: 1\n", { schemaVersion: 1 }, [...named, ...changed.map(({ definition, value }) => ({ definition, value }))]);
   return { files: [{ path: CONFIG_FILES.yaml, content: text }], message: "Add Prism settings", store: [] };
+}
+
+/**
+ * Write a started slice's component changes into the checkout's .prism/workflow.yaml as update_project_settings writes components, leaving the file uncommitted:
+ * true when the file changed, false when it already declares every change. A Markdown configuration refuses with conversion_required, and changes nothing.
+ */
+export async function writeComponentChanges(projectRoot: string, slice: string, changes: ComponentChange[]) {
+  const current = await readProjectSettings(projectRoot);
+  if (current.format === "markdown") throw new ProjectSettingsError("conversion_required", `The slice ${slice} changes the components, which Prism writes into ${CONFIG_FILES.yaml} when it starts, and the configuration is ${CONFIG_FILES.markdown}, which Prism does not edit; convert it to ${CONFIG_FILES.yaml} first with update_project_settings { op: "convert" }, then start the slice again.`);
+  const items = (answerValue("components", current.settings.find((item) => item.key === "components")?.value ?? null) as { name: string; folder: string; testCommand: string | null }[]);
+  const repository = current.settings.find((item) => item.key === "repository")?.value;
+  const next = changedItems(items, changes, typeof repository === "string" ? repository : "", (item) => item);
+  if (isDeepStrictEqual(next, items)) return false;
+  await updateProjectSettings(projectRoot, { expectedRevision: current.revision, operations: [{ op: "set", key: "components", value: next }] });
+  return true;
 }

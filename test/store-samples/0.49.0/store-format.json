@@ -1,0 +1,9 @@
+{
+  "kind": "store-format",
+  "samples": [
+    {
+      "path": "store-format.json",
+      "content": "{\"schemaVersion\":1,\"format\":1,\"release\":\"0.49.0\"}\n"
+    }
+  ]
+}

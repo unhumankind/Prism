@@ -12,12 +12,16 @@ process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 // Claude Code sets this in a cloud session; each test sets it only where it checks chat approval.
 delete process.env.CLAUDE_CODE_REMOTE;
+delete process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
+delete process.env.PRISM_REVIEW_APP_REACHABLE;
 const { getInitiative, initiativeAcknowledgement, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 const { failingTests, runningVerifications, verificationBrief, verifySlice } = await import("../../dist/server/workflow/verification.mjs");
 const { checkSliceGate } = await import("../../dist/server/workflow/slice-gate.mjs");
 const { callConservationTool } = await import("../../dist/server/conservation/conservation-tools.mjs");
 const { getReview, updateReview } = await import("../../dist/server/review/review-ledger.mjs");
 const { answerUserGate, readCoordinationState, updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
+const { withFileLock } = await import("../../dist/server/workflow/artifact-store.mjs");
+const { reviewAppDirectory } = await import("../../dist/server/review/review-app-discovery.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
 const INITIATIVE = "reports";
@@ -80,12 +84,17 @@ test("a slice with an accepted design starts implementation without a design aud
   assert.equal(state.state.active[0].activity, "implementation");
 });
 
-test("verification needs an accepted design and a configured test command", async (context) => {
+test("verification needs an accepted design and a test command", async (context) => {
   const root = await project(context);
   await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }), /no accepted design/);
   await writeFile(path.join(root, ".prism", "workflow.md"), "## Paths\n- Plans: docs/plans\n");
   await accept(root);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }), /no test command/);
+  // A slice accepted while its component has no command records none, so verification asks for one instead of running anything (test-discovery.md§8).
+  const needed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(needed.status, "test_command_needed");
+  assert.equal(needed.state, "none");
+  await rm(path.join(root, ".prism/initiatives/reports/slices/download/test-command.json"));
+  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }), /no test command/, "a slice accepted before slices recorded their command reads the configuration as before");
 });
 
 test("the first run of a command waits for the user's browser approval, and a decline runs nothing", async (context) => {
@@ -110,27 +119,76 @@ test("the first run of a command waits for the user's browser approval, and a de
   await assert.rejects(readdir(path.join(root, ".prism/initiatives/reports/slices/download/runs")), { code: "ENOENT" });
 });
 
+// Verification holds this machine's asks' lock while it takes the state's lock, so a review app answer must not hold the state's lock while it takes the asks' lock.
+test("a review app answer to a sandbox ask releases the state's lock before it keeps what the page showed", async (context) => {
+  const root = await project(context);
+  await accept(root);
+  const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(asked.status, "approval_needed");
+  const asksFile = path.join(reviewAppDirectory(), "sandbox-asks.json");
+  let answering;
+  await withFileLock(asksFile, async () => {
+    answering = answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: asked.gateId, choice: "allow" });
+    await settled(async () => (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.find((item) => item.id === asked.gateId)?.answer, Boolean);
+    // Another state write while the asks' lock is held stands for verification taking the state's lock in that order.
+    const { revision } = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
+    await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: revision, changes: { activeOperations: [{ op: "start", entry: { slice: "download", activity: "implementation", workers: ["Develop download"], workspace: "." } }] } });
+  });
+  await answering;
+  const kept = JSON.parse(await readFile(asksFile, "utf8")).asks.find((ask) => ask.gate === asked.gateId && ask.initiative === INITIATIVE && ask.root === root);
+  assert.equal(kept.answered?.chosen?.id, "allow", "the answer as the page showed it is kept once the asks' lock is free");
+});
+
 function inCloud(context) {
   process.env.CLAUDE_CODE_REMOTE = "true";
   context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
 }
 
-test("in a cloud session the agent records the user's chat approval with their words", async (context) => {
+// Where a review app is reachable, or Prism cannot tell, the ask to run a test command outside a sandbox takes only the person's answer there.
+const ONLY_REVIEW_APP = "The ask to run a test command outside a harness's sandbox accepts only the person's answer in a review app, on this or any machine that shares the records; call verify_slice without chatApproval and wait for the answer with wait_for_user_gate.";
+
+test("in a cloud session the ask offers the chat path, and the person's quoted answer runs the command as a quoted answer", async (context) => {
   const root = await project(context);
   await accept(root);
   inCloud(context);
   const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
   assert.equal(asked.status, "approval_needed");
   assert.equal(asked.chatApproval, true);
-  assert.match(asked.message, /cannot open the review browser/);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", chatApproval: { quote: "Yes, run it." } }), /pass that gate's id as approvalGate/);
+  assert.match(asked.message, /in the conversation/);
   const passed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } });
   assert.equal(passed.status, "passed");
+  assert.deepEqual([passed.allowedBy.resolver, passed.allowedBy.evidence], ["quoted-answer", { quote: "Yes, run it." }]);
   const state = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state;
-  assert.equal(state.pending.length, 0);
-  assert.match(state.closed.find((item) => item.id === asked.gateId).reason, /in chat.*"Yes, run it\."/);
-  const approvals = JSON.parse(await readFile(path.join(privateData, "verification-approvals.json"), "utf8"));
-  assert.ok(Object.values(approvals.approved).some((item) => item.gate === asked.gateId && item.via === "chat" && item.quote === "Yes, run it."));
+  assert.equal(state.pending.some((item) => item.id === asked.gateId), false, "the ask is answered");
+  await assert.rejects(readFile(path.join(privateData, "verification-approvals.json"), "utf8"), { code: "ENOENT" });
+});
+
+test("a quoted chat answer is kept exactly as passed", async (context) => {
+  const root = await project(context);
+  await accept(root);
+  inCloud(context);
+  const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  const quote = "  Yes, run it.\n";
+  const passed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote } });
+  assert.equal(passed.status, "passed");
+  assert.deepEqual(passed.allowedBy.evidence, { quote });
+  const closed = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.closed.find((item) => item.id === asked.gateId);
+  assert.ok(closed.reason.includes(`"${quote}"`), "the closed gate's reason quotes the answer as passed");
+});
+
+test("a quoted chat answer answers only this initiative's ask of its gate id", async (context) => {
+  const root = await project(context);
+  await accept(root);
+  inCloud(context);
+  const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(asked.chatApproval, true);
+  // Gate ids are unique only within an initiative, so the same id kept for another initiative's ask is not this one.
+  const asksFile = path.join(reviewAppDirectory(), "sandbox-asks.json");
+  const stored = JSON.parse(await readFile(asksFile, "utf8"));
+  stored.asks = stored.asks.map((ask) => ask.gate === asked.gateId && ask.root === root ? { ...ask, initiative: "invoices" } : ask);
+  await writeFile(asksFile, `${JSON.stringify(stored, null, 2)}\n`);
+  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "validation_failed" && /answers only an ask that this machine's verification made/.test(error.message));
+  assert.ok((await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.some((item) => item.id === asked.gateId), "this initiative's ask stays open");
 });
 
 test("a session that can open the review browser refuses chat approval", async (context) => {
@@ -138,7 +196,7 @@ test("a session that can open the review browser refuses chat approval", async (
   await accept(root);
   const asked = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
   assert.equal(asked.chatApproval, undefined);
-  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes." } }), (error) => error.code === "chat_approval_unavailable");
+  await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes." } }), (error) => error.code === "resolution_not_accepted" && error.message === ONLY_REVIEW_APP);
 });
 
 test("an approval answer with a note and no choice neither allows nor declines", async (context) => {
@@ -214,6 +272,12 @@ test("a changed command asks again", async (context) => {
   const gateId = await approve(root);
   assert.equal((await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: gateId })).status, "passed");
   await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${node} check.mjs --again\n`);
+  // The slice keeps the command it was accepted with, so a changed Test command line needs a new command for it (test-discovery.md§8).
+  const needed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(needed.status, "test_command_needed");
+  assert.deepEqual(needed.changedManifests, [".prism/workflow.md"]);
+  // A slice accepted before slices recorded their command runs the configured one, which asks again once it changes.
+  await rm(path.join(root, ".prism/initiatives/reports/slices/download/test-command.json"));
   assert.equal((await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" })).status, "approval_needed");
 });
 
@@ -659,11 +723,21 @@ test("the acknowledgement counts a slice's contract defects", async (context) =>
 test("the placeholder test command of a project with no tests refuses without running or asking, and the real command takes over once set", async (context) => {
   const root = await project(context, "none yet");
   await accept(root);
+  // A slice accepted under the placeholder records that its component has no tests, so it never passes (test-discovery.md§8).
+  const none = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }).catch((error) => error);
+  assert.equal(none.code, "test_command_none");
+  const state = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
+  assert.equal(state.state?.pending?.length ?? 0, 0, "no approval is asked for the placeholder");
+  await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${node} check.mjs\n`);
+  const needed = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" });
+  assert.equal(needed.status, "test_command_needed", "setting the real command needs a new command for the slice");
+  assert.deepEqual(needed.changedManifests, [".prism/workflow.md"]);
+  // A slice accepted before slices recorded their command reads the configuration as before.
+  await rm(path.join(root, ".prism/initiatives/reports/slices/download/test-command.json"));
+  await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: none yet\n`);
   const refused = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" }).catch((error) => error);
   assert.equal(refused.code, "test_command_placeholder");
   assert.match(refused.message, /sets the real command in \.prism\/workflow\.md/);
-  const state = await readCoordinationState({ projectRoot: root, initiative: INITIATIVE });
-  assert.equal(state.state?.pending?.length ?? 0, 0, "no approval is asked for the placeholder");
   await writeFile(path.join(root, ".prism", "workflow.md"), `## Paths\n- Plans: docs/plans\n\n## Stack\n- Test command: ${node} check.mjs\n`);
   assert.equal((await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download" })).status, "approval_needed");
 });

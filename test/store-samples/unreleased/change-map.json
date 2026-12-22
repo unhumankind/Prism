@@ -1,0 +1,9 @@
+{
+  "kind": "change-map",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/slices/sample-part/change-map.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"changes\": [\n    {\n      \"path\": \"src/sample.mts\",\n      \"kind\": \"changed\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

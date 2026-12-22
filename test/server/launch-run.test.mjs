@@ -47,7 +47,7 @@ test("clause 2: without any supported host the launch is unavailable and names t
   const s = await runOptionsReview(t, { hosts: [] });
   const action = actionOf(await listing(s.base, TARGET, s.headers), "launch.run");
   assert.equal(action.available, false);
-  assert.equal(action.reason, "No host that Prism supports was found on this computer. Prism supports Claude Code and Codex.");
+  assert.equal(action.reason, "No host that Prism supports was found on this computer. Prism supports Claude Code, Codex, and Antigravity.");
   const refused = await launch(s);
   assert.equal(refused.status, 409);
   assert.equal(refused.json.code, "action_unavailable");

@@ -32,10 +32,12 @@ test("two presses of Try again on one gate send one wake, and the record keeps t
   assert.equal(answered.json.continuation.state, "failed", answered.text);
   await s.setWake({ code: 0 });
   // Both presses read the same listing, as a double click or a second tab does.
+  // Identical action requests in flight apply once and both get its result (store-read-performance.md §13).
   const { revision } = await continueAction(review, id);
   const press = () => apply(review.base, { action: "gate.continue", target: target(id), input: {}, revision }, review.headers);
   const results = await Promise.all([press(), press()]);
-  assert.deepEqual(results.map((result) => result.status).sort(), [200, 409], results.map((result) => result.text).join("\n"));
+  const statuses = results.map((result) => result.status).sort();
+  assert.ok(JSON.stringify(statuses) === "[200,409]" || (JSON.stringify(statuses) === "[200,200]" && results[0].text === results[1].text), results.map((result) => result.text).join("\n"));
   assert.equal((await settled(() => s.wakes(), (list) => list.length >= 2)).length, 2, "the answer's failed wake and one more");
   const record = continuationRecord(s.root, id);
   assert.deepEqual([record.kind, record.state], ["wake", "delivered"]);

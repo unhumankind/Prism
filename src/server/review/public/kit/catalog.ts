@@ -18,6 +18,8 @@ const noteOf = (tone: string, text: string) => `<prism-inline-note tone="${tone}
 
 // A list of facts, each a term and its value.
 const factsOf = (facts: [string, string][]) => `<prism-facts>${facts.map(([term, value]) => `<dt>${html(term)}</dt><dd>${html(value)}</dd>`).join("")}</prism-facts>`;
+// A labeled read-only list of items, each a name over its detail lines.
+const listedFactsOf = (label: string, items: [string, string[]][]) => `<prism-facts layout="list" label="${html(label)}">${items.map(([name, lines]) => `<div><dt>${html(name)}</dt>${lines.map((line) => `<dd>${html(line)}</dd>`).join("")}</div>`).join("")}</prism-facts>`;
 
 let ids = 0;
 const id = (prefix: string) => `${prefix}-${(ids += 1)}`;
@@ -104,6 +106,18 @@ function menuPickerOf({ label = "Goes to", heading = "Your answer goes to", valu
   const icon = `<prism-avatar slot="icon" kind="agent" size="sm" name="Claude Code"${live ? " live" : ""}></prism-avatar>`;
   return `<prism-menu-picker label="${html(label)}" heading="${html(heading)}"${value ? ` value="${html(value)}"` : ""}${placeholder ? ` placeholder="${html(placeholder)}"` : ""}${disabled ? " disabled" : ""}>${icon}${groups}</prism-menu-picker>`;
 }
+
+// A Goes to line with targets as Prism lists them for an answer.
+const GOES_TO_TARGETS = [
+  { value: "resume@vm", label: "Claude Code in api/main", display: "Claude Code · vm", detail: "Resumes it now on this computer", reason: null, group: "asker", consequence: "Resumes the session that asked with your answer." },
+  { value: "new-session@vm", label: "On this computer · vm", display: "New session · this computer", detail: "Starts Claude Code with the initiative's models", reason: null, group: "new-session", consequence: "Starts a new orchestration session with your answer." },
+  { value: "new-session@studio", label: "On studio", display: "New session · studio", detail: "Offline", reason: "studio is offline.", group: "new-session", consequence: "Starts a new orchestration session with your answer." }
+];
+const goesToOf = (targets: any[], extra = "") => `<prism-goes-to targets="${html(JSON.stringify(targets))}"${extra}></prism-goes-to>`;
+// A reply's status line in a state, with words, a time a few minutes ago, and one action at its end.
+const noteStatusOf = (state: string, words: string, { at = false, action = "" }: { at?: boolean; action?: string } = {}) => `<prism-note-status state="${state}"${at ? ` datetime="${new Date(Date.now() - 2 * 60000).toISOString()}"` : ""}>${html(words)}${action ? `<prism-button slot="action" size="sm" variant="ghost" text="${html(action)}"></prism-button>` : ""}</prism-note-status>`;
+// A single choice of chips: the options in order, one of them chosen, and Recommended after one.
+const chipChoiceOf = (options: string[], { value = "", recommended = -1, label = "Answer options" }: any = {}) => `<prism-chip-choice label="${html(label)}"${value ? ` value="${html(value)}"` : ""}>${options.map((option, index) => `<prism-chip value="o${index}">${html(option)}${index === recommended ? `<span slot="meta">Recommended</span>` : ""}</prism-chip>`).join("")}</prism-chip-choice>`;
 
 // A kit button that shows a message in the page's toast.
 function toastButton(caption: any, message: any, tone: any) {
@@ -193,6 +207,14 @@ function composerOf(text: string, { choose = -1, kinds = mentionKinds }: { choos
   return `<div class="catalog-composer"><prism-field id="${field}" type="textarea" label="Your note" value="${html(text)}" data-catalog-types="${choose}"></prism-field><prism-mention-picker for="${field}">${kinds}</prism-mention-picker></div>`;
 }
 const noteDoc = (blocks: string) => `<div class="catalog-notes"><prism-doc notes>${blocks}</prism-doc></div>`;
+
+// A document toolbar: the open-note navigator and the addressed count at its start, and with end, as the side panel shows a store document,
+// what the document is compared with, with when and by whom as its tooltip, and its changes toggle.
+function docToolbar(end = false, compared = "Compared with the accepted version") {
+  const start = `<prism-note-nav slot="start" index="1" total="3"></prism-note-nav><span slot="start">2 addressed</span>`;
+  const controls = end ? `<prism-inline-note slot="end" tone="muted" tip="accepted Today 08:40 by Dana Okafor" tabindex="0"><prism-icon slot="start" name="check-circle" size="xs" aria-hidden="true"></prism-icon><span>${html(compared)}</span></prism-inline-note><prism-button slot="end" size="sm" pressed="false" aria-pressed="false"><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>Show 4 changes</span></prism-button>` : "";
+  return `<prism-doc-toolbar>${start}${controls}</prism-doc-toolbar>`;
+}
 
 const SPECIMENS: Record<string, any> = {
   "prism-button": {
@@ -390,6 +412,14 @@ const SPECIMENS: Record<string, any> = {
     "long-text": choiceOf(`<prism-choice-option value="a">${LONG}</prism-choice-option>`),
     "unbroken-name": choiceOf(`<prism-choice-option value="a">${UNBROKEN}</prism-choice-option>`)
   },
+  "prism-chip-choice": {
+    default: chipChoiceOf(["Yes", "No"]),
+    chosen: chipChoiceOf(["Yes", "No"], { value: "o1" }),
+    meta: chipChoiceOf(["Stop at the end of the first day", "Retry until the month closes"], { value: "o1", recommended: 1 }),
+    wrap: `<div class="catalog-narrow">${chipChoiceOf(["Keep the export", "Drop the export", "Ask support first", "Decide at the next review"], { value: "o2" })}</div>`,
+    "long-text": `<div class="catalog-narrow">${chipChoiceOf([LONG, "No"], { value: "o0", recommended: 0 })}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${chipChoiceOf([UNBROKEN, "No"])}</div>`
+  },
   "prism-segmented": {
     default: `<prism-segmented label="View"><span value="board">Board</span><span value="list">List</span><span value="graph">Graph</span></prism-segmented>`,
     chosen: `<prism-segmented label="View" value="list"><span value="board">Board</span><span value="list">List</span><span value="graph">Graph</span></prism-segmented>`,
@@ -572,6 +602,13 @@ const SPECIMENS: Record<string, any> = {
     "long-text": menuPickerOf({ label: LONG, heading: LONG, value: "long", groups: `<prism-menu-group label="${LONG}"><prism-menu-item type="radio" value="long" data-display="${LONG}">${LONG}<span slot="detail">${LONG}</span></prism-menu-item></prism-menu-group>` }),
     "unbroken-name": menuPickerOf({ label: UNBROKEN, heading: UNBROKEN, value: "u", groups: `<prism-menu-group label="${UNBROKEN}"><prism-menu-item type="radio" value="u">${UNBROKEN}<span slot="detail">${UNBROKEN}</span></prism-menu-item></prism-menu-group>` })
   },
+  "prism-goes-to": {
+    several: goesToOf(GOES_TO_TARGETS),
+    one: goesToOf(GOES_TO_TARGETS.slice(0, 1)),
+    unavailable: goesToOf([GOES_TO_TARGETS[2], { ...GOES_TO_TARGETS[1], value: "new-session@mini", display: "New session · mini", label: "On mini", reason: "mini is offline.", detail: "Offline" }]),
+    "long-text": `<div class="catalog-narrow">${goesToOf([{ ...GOES_TO_TARGETS[0], display: LONG, label: LONG, detail: LONG }, GOES_TO_TARGETS[1]], ` label="${LONG}"`)}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${goesToOf([{ ...GOES_TO_TARGETS[0], display: UNBROKEN, label: UNBROKEN }])}</div>`
+  },
   "prism-disclosure": {
     closed: `<prism-disclosure summary="Earlier runs"><p>Three runs.</p></prism-disclosure>`,
     open: `<prism-disclosure summary="Raw record" open><prism-code><pre><code>{ "status": "passing" }</code></pre></prism-code></prism-disclosure>`,
@@ -666,6 +703,7 @@ const SPECIMENS: Record<string, any> = {
     rich: `<prism-doc><h2>Retries</h2><p>A request retries with <code>backoff</code> until <a href="#entry-prism-doc">a total deadline</a>.</p><ul><li>Each retry waits longer.</li><li>No retry outlives the deadline.</li></ul><blockquote><p>Retries never hide a failure.</p></blockquote><table><tr><th>Term</th><th>Meaning</th></tr><tr><td>Deadline</td><td>The time the last retry must end by.</td></tr></table><pre><code><span class="tok-keyword">const</span> deadline = <span class="tok-number">30</span>;</code></pre></prism-doc>`,
     notes: noteDoc(`<h3 data-block="0">Signed export</h3><p data-block="1">The system shall produce a report <mark data-notes="n-1">signed with the <mark data-notes="n-1 n-2">service key</mark></mark> within one minute.<prism-note-marker count="2" state="open" label="2 open notes"></prism-note-marker></p><p data-block="2" data-notes="n-3" data-current>A signature lets a reader check the report.<prism-note-marker count="1" state="open" current label="1 open note"></prism-note-marker></p><p data-block="3" data-notes="n-4" data-tone="changed">Downloads need a fresh sign-in.<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker></p><p data-block="4">An addressed note highlights nothing.<prism-note-marker count="12" state="addressed" label="12 addressed notes"></prism-note-marker></p>`),
     diff: `<prism-doc><h3>Retries</h3><p data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, counted from the first attempt,</ins> elapses<del class="prism-doc-del">, at most three times</del>.</p><p data-diff="removed">Each retry waits between 100 and 400 milliseconds.</p><p data-diff="added">Each retry waits up to half the previous wait.</p><ul><li>Recover from short failures.</li><li data-diff="added">Count the deadline from the first attempt.</li><li data-diff="removed">Retry forever.</li></ul></prism-doc>`,
+    "notes-with-changes": noteDoc(`<h3 data-block="0">Retries</h3><p data-block="1" data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, <mark data-notes="n-1">counted from the first attempt</mark>,</ins> elapses<del class="prism-doc-del">, at most three times</del>.<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker></p><p data-block="2" data-diff="added" data-notes="n-2">Each retry waits a random interval.<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker></p><p data-diff="added" data-block="3">Each retry waits up to half the previous wait.</p><ul><li data-block="4">Recover from short failures.</li><li data-diff="removed">Keep each retry cheap for the server.</li></ul>`),
     "long-text": `<prism-doc><h3>${LONG}</h3><p>${LONG} ${LONG}</p></prism-doc>`,
     "unbroken-name": `<prism-doc><h3>${UNBROKEN}</h3><p><code>${UNBROKEN}</code></p><table><tr><th>${UNBROKEN}</th><td>${UNBROKEN}</td></tr></table></prism-doc>`
   },
@@ -815,6 +853,7 @@ const third = 3;</code></pre></prism-code>`,
   "prism-inline-note": {
     warning: noteOf("warning", "Report retry attempts also changes lines 2–4, so whichever merges second will conflict."),
     info: noteOf("info", "Shown for the chosen branch only."),
+    muted: `<prism-inline-note tone="muted" tip="accepted Today 08:40 by Dana Okafor" tabindex="0"><prism-icon slot="start" name="check-circle" size="xs" aria-hidden="true"></prism-icon><span>Compared with the accepted version</span></prism-inline-note>`,
     "long-text": `<div class="catalog-narrow">${noteOf("warning", `${LONG} ${LONG}`)}${noteOf("info", LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${noteOf("warning", UNBROKEN)}</div>`
   },
@@ -822,7 +861,9 @@ const third = 3;</code></pre></prism-code>`,
     default: factsOf([["Harness", "Claude Code"], ["Computer", "studio"], ["Checkout", "payments-platform/main"], ["Asked", "14 min ago"]]),
     "long-value": `<div class="catalog-narrow">${factsOf([["Harness", "Claude Code"], ["Checkout", "payments-platform/feature/retry-total-deadline · cloud session"]])}</div>`,
     "long-text": `<div class="catalog-narrow">${factsOf([["Harness", LONG], ["Computer", LONG]])}</div>`,
-    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`
+    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`,
+    list: listedFactsOf("Depends on", [["api/signing", ["Manifest: packages/server/package.json — @api/signing", "Runtime: packages/server/main.ts — /sign"]], ["api/storage", ["Code: packages/server/store.ts — ../storage/index"]]]),
+    "list-long-text": `<div class="catalog-narrow">${listedFactsOf("Depends on", [[UNBROKEN, [LONG, `Code: ${UNBROKEN}.ts — ${UNBROKEN}`]]])}</div>`
   },
   "prism-note-marker": {
     open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,
@@ -840,6 +881,14 @@ const third = 3;</code></pre></prism-code>`,
     "long-text": `<prism-note-nav index="12345" total="123456"></prism-note-nav>`,
     "unbroken-name": `<div class="catalog-narrow"><prism-note-nav index="99999" total="123456"></prism-note-nav></div>`
   },
+  "prism-doc-toolbar": {
+    navigator: `<div class="catalog-document">${docToolbar()}</div>`,
+    "with-end": `<div class="catalog-document">${docToolbar(true)}</div>`,
+    wide: `<div class="catalog-document">${docToolbar(true)}</div>`,
+    narrow: `<div class="catalog-narrow">${docToolbar(true)}</div>`,
+    "long-text": `<div class="catalog-narrow">${docToolbar(true, LONG)}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${docToolbar(true, UNBROKEN)}</div>`
+  },
   "prism-note": {
     open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,
     question: `<prism-note type="question" state="open">${noteAuthor("Claude", { agent: true, item: "Authorize report access" })}<p>Should links expire after one hour?</p>${noteActions()}</prism-note>`,
@@ -849,9 +898,20 @@ const third = 3;</code></pre></prism-code>`,
     gone: `<prism-note type="comment" state="open" gone>${noteAuthor("Dana Okafor")}<p slot="on">Written on “<s>Scheduled exports</s>”</p><blockquote slot="earlier">Non-goals: <s>Scheduled exports</s>.</blockquote><p>Are we sure they stay a non-goal?</p>${noteActions()}</prism-note>`,
     addressed: `<prism-note type="comment" state="addressed">${noteAuthor("Dana Okafor")}<p>The key is the service key.</p>${noteThread(1)}</prism-note>`,
     collapsed: `<prism-note type="comment" state="addressed" collapsed>${noteAuthor("Dana Okafor-Lindqvist")}<p>${LONG}</p>${noteThread(2)}</prism-note>`,
+    answered: `<prism-note type="question" state="addressed" answered="Retry until the month closes" collapsed>${noteAuthor("Claude", { agent: true, item: "Billing on time" })}<p>Should a failed send keep retrying past the first day?</p><ol slot="thread"><li data-answer><strong>Dana Okafor</strong> Retry until the month closes</li><li><strong>Claude</strong> Resumed with the answer.</li></ol></prism-note>`,
     thread: `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(3)}${noteActions()}<div slot="composer">${composerOf("")}</div></prism-note>`,
     "long-text": `<prism-note type="question" state="open" changed>${noteAuthor(LONG, { agent: true, item: LONG })}<p slot="on">Written on “${LONG}”</p><blockquote slot="earlier">${LONG}</blockquote><p>${LONG} ${LONG}</p>${noteThread(1)}${noteActions(true)}</prism-note>`,
     "unbroken-name": `<prism-note type="comment" state="addressed" collapsed>${noteAuthor(UNBROKEN, { agent: true, item: UNBROKEN })}<p>${UNBROKEN}</p>${noteThread(1)}</prism-note>`
+  },
+  "prism-note-status": {
+    held: noteStatusOf("held", "Goes with your answer to “Which item goes first?”", { action: "Send now" }),
+    pending: noteStatusOf("pending", "Only recorded: the person whose session it is continues the work.", { action: "Continue" }),
+    delivered: noteStatusOf("delivered", "Resumed Claude Code on vm", { at: true }),
+    reached: noteStatusOf("reached", "Read by Claude Code", { at: true }),
+    "not-reached": noteStatusOf("not-reached", "Nothing continued it: No harness is on this computer's PATH."),
+    action: noteStatusOf("held", "Goes with your answer to “Should links expire after one hour?”", { action: "Send now" }),
+    "long-text": `<div class="catalog-narrow">${noteStatusOf("held", `Goes with your answer to “${LONG}”`, { action: "Send now" })}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${noteStatusOf("delivered", `Resumed ${UNBROKEN}`, { at: true })}</div>`
   },
   "prism-mention": {
     item: `<p class="catalog-note">Ask <prism-mention kind="item">Export activity reports</prism-mention> first.</p>`,

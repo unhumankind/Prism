@@ -1,0 +1,42 @@
+/* prism-doc-toolbar: one row at the top of a scrolling document, on the document's surface with a rule below it, the start at its start and the end aligned to its end. */
+
+:host {
+  position: sticky;
+  top: calc(var(--prism-doc-toolbar-inset-block, 0px) * -1);
+  z-index: var(--prism-layer-sticky);
+  display: block;
+  min-width: 0;
+  margin-block: calc(var(--prism-doc-toolbar-inset-block, 0px) * -1) var(--prism-space-4);
+  margin-inline: calc(var(--prism-doc-toolbar-inset-inline, 0px) * -1);
+  padding: var(--prism-space-2) var(--prism-doc-toolbar-inset-inline, var(--prism-space-3));
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-surface);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2) var(--prism-space-3);
+  min-width: 0;
+}
+
+.start,
+.end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--prism-space-2) var(--prism-space-3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The end keeps to the row's end, on the start's line or, when they do not fit together, on its own line below. */
+.end {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+.end[hidden] {
+  display: none;
+}

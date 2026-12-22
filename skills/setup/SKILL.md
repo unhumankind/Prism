@@ -1,19 +1,20 @@
 ---
 name: setup
-description: "Set up, amend, or migrate Prism for a project by interviewing the person about project kind, stack and test command, shared store and workspace, components, tracker, and interaction, then recording the settings with Prism's settings tools. Use when a project has no Prism configuration, when a Prism tool or skill reports a missing, placeholder, or earlier-version setting or record, or when the person adds a test, lint, or BDD tool or another repository."
+description: "Set up, amend, or migrate Prism for a project by interviewing the person about project kind, stack, shared store and workspace, components, tracker, and interaction, then recording the settings with Prism's settings tools. Use when a project has no Prism configuration, when a Prism tool or skill reports a missing, placeholder, or earlier-version setting or record, or when the person adds a lint or BDD tool or another repository."
 sdm: "0.3"
 ---
 
 # Set up Prism
 
-Setup owns the [project settings](../workflow/SKILL.md#common-terms): other skills report a change they need, and setup asks the person and writes it with `update_project_settings`, except that the slice whose design adds the test runner replaces `none yet` with the real test command.
+Setup owns the [project settings](../workflow/SKILL.md#common-terms): other skills report a change they need, and setup asks the person and writes it with `update_project_settings`.
+Setup never asks for a test command, because `discover-tests` finds each component's command in a session other than its implementer's and the person confirms it or autonomy decides it, as its [test command record](../workflow/SKILL.md#common-terms) shows.
 Configured paths resolve from the project root.
 
 ## 1. Choose the entry
 
 - **Onboard** when `get_project_settings` answers `format` `none`.
 - **Migrate** when `get_project_settings` answers a `conversion` preview, or when `.claude/workflow-config.md`, a hand-written roadmap without a roadmap record, or a Prism refusal names configuration or records from an earlier Prism.
-- **Amend** when the person or another skill names a change, such as a new tool, a real test command for `none yet`, a missing `repository` name, or another repository.
+- **Amend** when the person or another skill names a change, such as a new tool, a missing `repository` name, or another repository.
 
 Onboarding covers every topic in the interview, while migration and amendment cover only the topics their change touches.
 
@@ -27,14 +28,14 @@ Onboarding covers every topic in the interview, while migration and amendment co
 | Topic | What to settle |
 | --- | --- |
 | Project kind | Greenfield, with no source or tests yet, or brownfield; and whether the work spans several packages or repositories. |
-| Stack | Languages, test command, BDD harness, typecheck, and lint or format command and whether it writes changes; a project with no tests yet uses `none yet` as its test command, never a no-op command. |
+| Stack | Languages, BDD harness, typecheck, and lint or format command and whether it writes changes. |
 | Verification | How to exercise the product and prove a change, and the commands that write changes. |
 | Workspace | Whether records live in a store shared with other checkouts or repositories; with a store, its `store` address, this repository's `repository` name, `storeSync`, and a workspace name, and that the first Prism call moves the checkout's tracked requirements, ADRs, plans, glossary, and roadmap view into the store as [store artifacts](../workflow/SKILL.md#common-terms). |
-| Components | The packages the person declares as [components](../workflow/SKILL.md#common-terms), and for several repositories, the other repositories' components they depend on. |
+| Components | The packages the person declares as [components](../workflow/SKILL.md#common-terms), each with its folder. |
 | Tracker and commits | The tracker, its labels, commit scopes, and conventions; for GitHub, whether the repository has a GitHub remote and `gh` is available. |
 | Interaction | The person's [personal settings](../workflow/SKILL.md#common-terms) `interactionStyle`, `reviewBrowser`, `reviewBrowserOnStart`, and `sessionOffer`. |
 | Constraints | Project prohibitions and sign-off requirements. |
-| Repository intelligence | `repositoryIntelligence.codenibCommand`: an absolute executable path when CodeNib is outside the Prism MCP process `PATH`, otherwise null. |
+| Repository intelligence | `repositoryIntelligence.codenibCommand`: an absolute executable path when CodeNib is outside the Prism process `PATH`, otherwise null. |
 
 - When the topic is Components, call `get_roadmap` and read its `components`:
   - When `components.proposal` is present, show the person this [component proposal](../workflow/SKILL.md#common-terms): its `markdown` block, its `skipped` manifests, and, when present, its `problem`, the refusal the block meets until it changes.
@@ -62,16 +63,16 @@ A missing BDD harness uses `none`, making feature files specification-only.
 3. Call `update_project_settings` with the `revision` that the last settings answer gave and one `set` operation for each settled code-bound setting, `store` among them, by its key, with null for an unavailable value except the BDD harness value `none`, and with configured paths that are [portable names](../workflow/SKILL.md#common-terms).
 4. Read the settings again, then call `update_project_settings` with one `set` operation for each settled project-wide setting, so each goes where the settings now keep it.
 5. When a call refuses with `settings_changed`, read the settings again and repeat it, and when it refuses with `setting_invalid`, show the person its rule and ask the topic again.
+6. When migrating or amending, keep each existing `Test command` line unchanged, whether `stack.testCommand` or a component's `testCommand`, since it stays its component's configured command until a discovered command replaces it, and set no new one.
 
 ```json
 {
   "expectedRevision": { "repository": null, "store": null },
   "operations": [
-    { "op": "set", "key": "stack.testCommand", "value": "npm test" },
     { "op": "set", "key": "stack.bddHarness", "value": "none" },
     { "op": "set", "key": "components", "value": [
-      { "name": "billing", "folder": "packages/billing", "testCommand": "npm test", "dependsOn": ["shared", "portal/site"] },
-      { "name": "shared", "folder": "packages/shared", "testCommand": null, "dependsOn": [] }
+      { "name": "billing", "folder": "packages/billing" },
+      { "name": "shared", "folder": "packages/shared" }
     ] },
     { "op": "set", "key": "sharedPaths", "value": ["bun.lock"] }
   ]
@@ -79,9 +80,10 @@ A missing BDD harness uses `none`, making feature files specification-only.
 ```
 
 `get_project_settings` lists every setting by its key, label, and where a change of it is kept.
-Each component is a lowercase name and its project-relative folder, optionally with its own test command, which runs in its folder, and its dependencies.
-A dependency names a component of this repository, or another repository's component as `<repository>/<component>`.
-Files outside every declared folder belong to the root component, which tests with the repository's `stack.testCommand`.
+Each component is a lowercase name and its project-relative folder.
+A component's folder may lie inside another component's folder, and each file belongs to the innermost component whose folder holds it.
+A component declares no dependencies, because Prism works them out itself, and a save of the components removes any that the file lists.
+Files outside every declared folder belong to the root component.
 Any slice may change a file under a shared path.
 
 ## 4. Create missing documentation
@@ -101,7 +103,7 @@ Plans hold each slice's design document and recovery notes, with no seed file.
 
 ## 5. Report readiness
 
-1. Report the changed settings and paths, that a change in the repository waits uncommitted for the person, and whether Prism can work in the project now: the test command is set, or `none yet` until the first slice adds a runner; a store answers `get_roadmap`; and, in Codex, the person must trust Prism's hooks through `/hooks` before gate answers and run totals work.
+1. Report the changed settings and paths, that a change in the repository waits uncommitted for the person, and whether Prism can work in the project now: whether a store answers `get_roadmap`, and, in Codex, that the person must trust Prism's hooks through `/hooks` before gate answers and run totals work.
 2. For a migration, name each initiative recorded as shipped before Prism without the ship gate, and explain that Prism no longer reads the legacy file and the person may remove it after review.
 3. Point to `workflow`.
 

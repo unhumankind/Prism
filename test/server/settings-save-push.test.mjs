@@ -37,7 +37,7 @@ test("clause 23: a configuration that changed on the default branch since the re
 test("clauses 24, 25: a change commits only the configuration, keeps the file's comments, and names the changed keys", async (context) => {
   const { remotes, save, repository, remoteFile } = await settingsWorkspace(context);
   const seen = await repository("api");
-  const components = [...seen.settings.find((setting) => setting.key === "components").value, { name: "db", folder: "db", testCommand: null, dependsOn: [] }];
+  const components = [...seen.settings.find((setting) => setting.key === "components").value, { name: "db", folder: "db", testCommand: null }];
   const entry = outcomeOf(await save({ repositories: [{ name: "api", revision: seen.revision, settings: { components, verification: "Run the exporter against the fixtures.\nOpen one export.\n" } }] }), "api");
   assert.equal(entry.outcome, "saved", JSON.stringify(entry));
   assert.equal(entry.commit, git(remotes.api, "rev-parse", "main"), "the default branch took the commit");
@@ -85,7 +85,7 @@ test("clause 26: a default branch that moves during the push is retried, and a t
   const thrice = outcomeOf(await save({ repositories: [{ name: "api", revision: (await repository("api")).revision, settings: { verification: "Second.\n" } }] }), "api");
   assert.equal(thrice.outcome, "push_refused", JSON.stringify(thrice));
   assert.equal(thrice.branch, "main");
-  assert.match(thrice.reason, /cannot lock ref|failed to update ref/);
+  assert.match(thrice.reason, /cannot lock ref|failed to update ref|incorrect old value/);
   assert.deepEqual(git(remotes.api, "log", "-3", "--format=%an", "main").split("\n"), ["Teammate", "Teammate", "Teammate"], "three attempts, none landed");
 });
 

@@ -28,6 +28,35 @@ test("on Linux a pull request runs the whole-app checks only when it changes a p
   assert.deepEqual(skips(null), [], "an unknown list of changes runs them");
 });
 
+test("on Linux a pull request skips browser files only when every changed path is non-runtime documentation or skill content", () => {
+  const skips = (changed) => skippedCategories({ os: "linux", pullRequest: true, changed });
+  assert.deepEqual(skips([
+    "skills/design/SKILL.md",
+    "docs/skill-language.md",
+    "README.md",
+    "CONTRIBUTING.md",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/bug_report.md"
+  ]), ["browser", "ui-sweep"]);
+  assert.deepEqual(skips([]), ["ui-sweep"], "an empty list keeps browser checks running");
+  assert.deepEqual(skippedCategories({ os: "linux", pullRequest: false, changed: ["skills/design/SKILL.md", "README.md"] }), []);
+  for (const file of [
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json",
+    ".agents/plugins/marketplace.json",
+    "assets/icon.png",
+    "src/server/session/runs.mts",
+    "src/server/review/public/app.js"
+  ]) {
+    const result = skips(["skills/design/SKILL.md", file]);
+    assert.ok(!result.includes("browser"), `${file} keeps browser tests enabled`);
+  }
+});
+
 test("a pull request keeps each server test file it adds or edits, and nothing else or outside a pull request", () => {
   const changed = ["test/server/new-page-browser.test.mjs", "test/server/fixtures/kit-browser.mjs", "scripts/test-shard.test.mjs", "src/server/review/app.mts", "test/server/a-browser.test.mjs", "test/server/new-page-browser.test.mjs"];
   assert.deepEqual(keptFiles({ pullRequest: true, changed }), ["a-browser.test.mjs", "new-page-browser.test.mjs"]);
@@ -42,6 +71,8 @@ test("the command prints the categories as one --skip value, and with --kept the
     await writeFile(changed, "skills/design/SKILL.md\r\nsrc/server/session/runs.mts\n");
     const script = path.join(ROOT, "scripts/test-selection.mjs");
     assert.equal((await run(process.execPath, [script, "--os", "linux", "--pull-request", "--changed", changed])).stdout, "ui-sweep\n");
+    await writeFile(changed, "skills/design/SKILL.md\r\ndocs/contributing/index.md\r\nREADME.md\n");
+    assert.equal((await run(process.execPath, [script, "--os", "linux", "--pull-request", "--changed", changed])).stdout, "browser,ui-sweep\n");
     assert.equal((await run(process.execPath, [script, "--os", "windows", "--pull-request"])).stdout, "browser,ui-sweep\n");
     assert.equal((await run(process.execPath, [script, "--os", "linux"])).stdout, "\n");
     await writeFile(changed, "test/server/one-browser.test.mjs\nskills/design/SKILL.md\ntest/server/two.test.mjs\n");

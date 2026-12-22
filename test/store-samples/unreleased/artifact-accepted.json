@@ -1,0 +1,9 @@
+{
+  "kind": "artifact-accepted",
+  "samples": [
+    {
+      "path": "artifact-accepted/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "content": "# Sample requirements\n"
+    }
+  ]
+}

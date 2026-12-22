@@ -46,7 +46,7 @@ test("clause 8: Settings has a section for Prism's own runs after the record sto
   assert.match(await s.region.innerText(), /Prism's own runs on this computer, such as moving records to a new format, start with this host and model; a run already started keeps its own\./);
   const host = s.region.getByRole("combobox", { name: "Host" });
   const options = await host.locator("option").evaluateAll((items) => items.map((item) => [item.value, item.textContent.trim(), item.disabled]));
-  assert.deepEqual(options, [["automatic", "Any available host", false], ["claude-code", "Claude Code", false], ["codex", "Codex: unavailable", true]]);
+  assert.deepEqual(options, [["automatic", "Any available host", false], ["claude-code", "Claude Code", false], ["codex", "Codex: unavailable", true], ["antigravity", "Antigravity: unavailable", true]]);
   assert.equal(await host.inputValue(), "automatic");
   assert.match(await s.region.innerText(), /Codex was not found: no codex executable on PATH\./);
   assert.equal(await picker(s.region).evaluate((element) => element.hasAttribute("disabled")), true, "any available host takes only its default model");

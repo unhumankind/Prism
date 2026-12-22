@@ -20,7 +20,11 @@ async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "prism-release-package-"));
   await write(root, ".claude-plugin/plugin.json", '{"name":"prism","version":"1.2.3"}\n');
   await write(root, ".claude-plugin/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":"./","category":"workflow"}]}\n');
+  await write(root, ".antigravity-plugin/plugin.json", '{"name":"prism","version":"1.2.3"}\n');
+  await write(root, "mcp_config.json", '{"mcpServers":{"prism-review":{"command":"node","args":["${PLUGIN_ROOT}/dist/server/mcp.mjs"]}}}\n');
+  await write(root, "hooks.json", '{"prism":{"Stop":[{"type":"command","command":"node ./dist/hooks/run.mjs"}]}}\n');
   await write(root, ".agents/plugins/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":{"source":"local","path":"./"},"category":"Engineering"}]}\n');
+  await write(root, ".agents/skills/ci-workflows/SKILL.md", "---\nname: ci-workflows\n---\n");
   await write(root, "skills/demo/SKILL.md", "---\nname: demo\n---\n");
   await write(root, "dist/server/mcp.mjs", "export {};\n");
   await write(root, "dist/native/prism-native-linux-x64.tar.gz", "ignored archive");
@@ -54,7 +58,7 @@ test("the package holds the tracked runtime files and a manifest naming the rele
     const out = path.join(root, "..", `${path.basename(root)}-package`);
     await buildPackage({ checkout: root, out, repository, tag: "v1.2.3", metadata });
     const listed = execFileSync("find", [".", "-type", "f"], { cwd: out, encoding: "utf8" }).split("\n").filter(Boolean).map(file => file.slice(2)).sort();
-    assert.deepEqual(listed, [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
+    assert.deepEqual(listed, [".agents/plugins/marketplace.json", ".antigravity-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks.json", "hooks/run", "mcp_config.json", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
     assert.ok(files(root).includes("src/server.mts"));
     assert.ok(!files(root).includes("dist/server/mcp.mjs"));
     assert.equal((await stat(path.join(out, "hooks/run"))).mode & 0o111, 0o111);
@@ -110,7 +114,7 @@ test("a package commit continues the package line and leaves the checkout untouc
     const second = commitPackage(root, out, { parent: first, message: "chore: package 1.2.4" });
     assert.equal(git(root, "rev-parse", `${second}^`), first);
     assert.equal(git(root, "status", "--porcelain"), status);
-    assert.deepEqual(git(root, "ls-tree", "-r", "--name-only", first).split("\n").sort(), [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks/run", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
+    assert.deepEqual(git(root, "ls-tree", "-r", "--name-only", first).split("\n").sort(), [".agents/plugins/marketplace.json", ".antigravity-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", "README.md", "dist/server/mcp.mjs", "hooks.json", "hooks/run", "mcp_config.json", "skills/demo/SKILL.md", "vendor/native-runtime/manifest.json"]);
     assert.match(git(root, "ls-tree", first, "hooks/run"), /^100755 /);
     await rm(out, { recursive: true, force: true });
   } finally { await cleanup(); }
@@ -131,4 +135,56 @@ test("a served package is reachable at the GitHub URL through the returned git c
     }
     await Promise.all([rm(out, { recursive: true, force: true }), rm(work, { recursive: true, force: true })]);
   } finally { await cleanup(); }
+});
+
+test("a preview version builds on a release with the pull request and build numbers, and refuses anything else", async () => {
+  const { previewVersion } = await import("./release-package.mjs");
+  assert.equal(previewVersion("0.49.0", 735, 4), "0.49.0-pr.735.4");
+  assert.throws(() => previewVersion("0.49.0-pr.1.1", 735, 4), /release version/);
+  assert.throws(() => previewVersion("0.49.0", 0, 4), /pull request number/);
+  assert.throws(() => previewVersion("0.49.0", 735, "4; rm"), /build number/);
+});
+
+test("a preview package keeps the release's runtime manifest, carries the preview version in every plugin manifest, a prism-preview catalog, and a channel file", async () => {
+  const { markPreview, pinnedRelease } = await import("./release-package.mjs");
+  const { root: checkout, cleanup } = await fixture();
+  await pinCatalog(checkout, repository, "prism--v1.2.3", "a".repeat(40));
+  const out = path.join(checkout, "..", `${path.basename(checkout)}-preview`);
+  try {
+    const { manifest } = await buildPackage({ checkout, out, repository, tag: null, metadata: null });
+    assert.equal(manifest.assetVersion, "development");
+    assert.equal(await readFile(path.join(out, "vendor/native-runtime/manifest.json"), "utf8"), await readFile(path.join(checkout, "vendor/native-runtime/manifest.json"), "utf8"));
+    const channel = await markPreview(out, { release: await pinnedRelease(checkout), pullRequest: "735", build: "4" });
+    assert.deepEqual(channel, { schemaVersion: 1, channel: "preview", release: "1.2.3", pullRequest: 735, build: 4, version: "1.2.3-pr.735.4" });
+    assert.deepEqual(JSON.parse(await readFile(path.join(out, "channel.json"), "utf8")), channel);
+    for (const manifestFile of [".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json"]) {
+      assert.equal(JSON.parse(await readFile(path.join(out, manifestFile), "utf8")).version, "1.2.3-pr.735.4");
+    }
+    for (const catalog of [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"]) {
+      const marketplace = JSON.parse(await readFile(path.join(out, catalog), "utf8"));
+      assert.equal(marketplace.name, "prism-preview");
+      assert.equal(marketplace.plugins[0].name, "prism");
+    }
+  } finally {
+    await rm(out, { recursive: true, force: true });
+    await cleanup();
+  }
+});
+
+test("a preview catalog is named prism-preview and pins the pull request's preview branch at one commit", async () => {
+  const { writePreviewCatalog } = await import("./release-package.mjs");
+  const { root: checkout, cleanup } = await fixture();
+  const out = path.join(checkout, "..", `${path.basename(checkout)}-catalog`);
+  try {
+    await writePreviewCatalog(out, checkout, repository, 735, "b".repeat(40));
+    const claude = JSON.parse(await readFile(path.join(out, ".claude-plugin/marketplace.json"), "utf8"));
+    const codex = JSON.parse(await readFile(path.join(out, ".agents/plugins/marketplace.json"), "utf8"));
+    assert.equal(claude.name, "prism-preview");
+    assert.deepEqual(claude.plugins[0].source, { source: "github", repo: repository, ref: "preview/pr-735", sha: "b".repeat(40) });
+    assert.deepEqual(codex.plugins[0].source, { source: "url", url: `https://github.com/${repository}.git`, ref: "preview/pr-735", sha: "b".repeat(40) });
+    await assert.rejects(writePreviewCatalog(out, checkout, repository, 735, "main"), /full SHA/);
+  } finally {
+    await rm(out, { recursive: true, force: true });
+    await cleanup();
+  }
 });

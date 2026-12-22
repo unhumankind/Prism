@@ -1,0 +1,17 @@
+{
+  "src/server/mcp-server.mts": 7,
+  "src/server/review/review-app-server.mts": 9,
+  "src/server/review/review-server.mts": 21,
+  "src/server/review/workspace-model.mts": 5,
+  "src/server/session/run-records.mts": 1,
+  "src/server/workflow/actions.mts": 6,
+  "src/server/workflow/artifact-comments.mts": 7,
+  "src/server/workflow/artifact-migration.mts": 28,
+  "src/server/workflow/artifact-notes.mts": 9,
+  "src/server/workflow/format-migrations.mts": 7,
+  "src/server/workflow/initiative.mts": 5,
+  "src/server/workflow/note-deliveries.mts": 2,
+  "src/server/workflow/record-store.mts": 58,
+  "src/server/workflow/store-artifacts.mts": 28,
+  "src/server/workflow/verification.mts": 7
+}

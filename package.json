@@ -5,12 +5,16 @@
   "scripts": {
     "build:native": "node scripts/native-build/compile.mjs",
     "check:native": "node scripts/native-build/compile.mjs --check",
-    "test": "node --test --import ./test/server/fixtures/no-host-path.mjs test/server/*.test.mjs",
+    "test": "node scripts/check-dist-fresh.mjs && node --test --import ./test/server/fixtures/no-host-path.mjs test/server/*.test.mjs",
+    "test:unit": "node scripts/check-dist-fresh.mjs && node scripts/test-unit.mjs",
     "test:store-sync": "node scripts/test-store-sync.mjs",
     "validate:sdm": "node scripts/validate-sdm.mjs",
     "render": "bun scripts/render-diagrams.ts",
     "stage:native": "node scripts/native-build/stage.mjs",
     "check:licenses": "node scripts/check-dependency-licenses.mjs",
-    "check:test-waits": "node scripts/check-test-waits.mjs"
+    "check:test-waits": "node scripts/check-test-waits.mjs",
+    "check:path-lengths": "node scripts/check-path-lengths.mjs",
+    "check:store-access": "node scripts/check-store-access.mjs",
+    "check:store-read-performance": "node scripts/check-store-read-performance.mjs"
   }
 }

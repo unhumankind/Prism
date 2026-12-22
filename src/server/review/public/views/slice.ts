@@ -262,6 +262,15 @@ export function codeLine(code: any) {
 
 // Verification shows the accepted design's frozen tests and the latest run of the project's test command;
 // a frozen test, a failing test, and the run's log open in the side panel.
+const CHOSEN_BY: Record<string, string> = { person: "confirmed by a person", autonomy: "decided under autonomy", configuration: "set in the project configuration" };
+
+// Who chose the run's command, and the slice that first recorded it when this one reused it; a run without a test command record shows no row.
+function chosenBy(testCommand: any) {
+  const label = CHOSEN_BY[testCommand?.chosenBy];
+  if (!label) return null;
+  return escapeHtml(testCommand.from?.slice ? `${label}, reused from ${testCommand.from.slice}` : label);
+}
+
 function verificationCard(design: any, run: any, code = null) {
   if (!design && !run) return "";
   const result = run ? `<p>${badge(run.passed ? "passed" : "failed", run.passed ? "success" : "danger")} ${escapeHtml(formatTime(run.finishedAt))}${run.reason ? `: ${escapeHtml(REASONS[run.reason] ?? run.reason)}` : ""}</p>` : emptyNote("No verification run yet.");
@@ -273,6 +282,7 @@ function verificationCard(design: any, run: any, code = null) {
       ["Review", design ? (design.review === "required" ? "required" : "not required") : null],
       ["Frozen tests", design?.frozenTests.length ? `<span class="code-list">${design.frozenTests.map((item: any) => `<prism-chip interactive tone="accent" data-code-subject data-frozen-test="${escapeHtml(item.path)}" tip="${escapeHtml(item.path)}">${escapeHtml(item.path)}</prism-chip>`).join(" ")}</span>` : null],
       ["Command", run ? `<code>${escapeHtml(run.command)}</code>` : null],
+      ["Chosen by", chosenBy(run?.testCommand)],
       ["Duration", run?.durationMs ? seconds(run.durationMs) : null],
       ["Exit code", run && run.exitCode !== null ? String(run.exitCode) : null],
       ["Output", run?.outputTail || run?.log ? `<prism-button size="sm" data-verification-log="${escapeHtml(run.id)}"><prism-icon slot="start" name="file" size="sm"></prism-icon>Open the log</prism-button>` : null],

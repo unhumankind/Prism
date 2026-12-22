@@ -19,16 +19,23 @@ export type NewerRelease = { release: string; folder: string; finding: null } | 
 
 const samePath = (left: string, right: string) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 
-/** The harness that installed the plugin at the real path `root`, by its place in a harness's plugin cache, or null. */
+/** The harness that installed the plugin at the real path `root`, by its place in a harness's plugin cache or flat Antigravity plugins folder, or null. */
 export function harnessOf(root: string) {
-  const pluginFolder = path.dirname(path.resolve(root));
+  const resolved = path.resolve(root);
+  const pluginFolder = path.dirname(resolved);
   const marketplaceFolder = path.dirname(pluginFolder);
   const cache = path.dirname(marketplaceFolder);
   const plugins = path.dirname(cache);
-  if (path.basename(cache) !== "cache" || path.basename(plugins) !== "plugins") return null;
-  const home = path.dirname(plugins);
-  if (samePath(home, plugins)) return null;
-  return { home, pluginFolder, marketplace: path.basename(marketplaceFolder), plugin: path.basename(pluginFolder) };
+  if (path.basename(cache) === "cache" && path.basename(plugins) === "plugins") {
+    const home = path.dirname(plugins);
+    if (!samePath(home, plugins)) {
+      return { home, pluginFolder, marketplace: path.basename(marketplaceFolder), plugin: path.basename(pluginFolder), layout: "cache" as const };
+    }
+  }
+  if (path.basename(pluginFolder) === "plugins" && !samePath(path.dirname(pluginFolder), pluginFolder) && exists(path.join(resolved, ".antigravity-plugin", "plugin.json"))) {
+    return { home: path.dirname(pluginFolder), pluginFolder, marketplace: null, plugin: path.basename(resolved), layout: "antigravity" as const };
+  }
+  return null;
 }
 
 function readJson(file: string): any {
@@ -73,16 +80,25 @@ function codexCandidates(pluginFolder: string, answering: string): Candidate[] {
 export function newerInstalledRelease({ root, answering, projectDir, skip = new Set() }: { root: string; answering: Candidate; projectDir: string | null; skip?: Set<string> }): NewerRelease | null {
   const harness = harnessOf(root);
   if (!harness) return null;
-  const record = path.join(harness.home, "plugins", "installed_plugins.json");
   let candidates: Candidate[];
-  if (exists(record)) candidates = claudeCandidates(readJson(record), `${harness.plugin}@${harness.marketplace}`, projectDir);
-  else if (exists(path.join(harness.home, "config.toml"))) candidates = codexCandidates(harness.pluginFolder, answering.folder);
-  else return null;
+  if (harness.layout === "antigravity") {
+    const resolved = path.resolve(root);
+    const release = readJson(path.join(resolved, ".antigravity-plugin", "plugin.json"))?.version;
+    candidates = typeof release === "string" ? [{ folder: resolved, release }] : [];
+  } else {
+    const record = path.join(harness.home, "plugins", "installed_plugins.json");
+    if (exists(record)) candidates = claudeCandidates(readJson(record), `${harness.plugin}@${harness.marketplace}`, projectDir);
+    else if (exists(path.join(harness.home, "config.toml"))) candidates = codexCandidates(harness.pluginFolder, answering.folder);
+    else return null;
+  }
   let newest: Candidate | null = null;
   for (const candidate of candidates) {
     if (!RELEASE.test(candidate.release) || compareReleases(candidate.release, answering.release) !== 1) continue;
     if (skip.has(releaseKey(candidate))) continue;
-    if (readJson(path.join(candidate.folder, ".claude-plugin", "plugin.json"))?.version !== candidate.release) continue;
+    const manifestVersion = harness.layout === "antigravity"
+      ? readJson(path.join(candidate.folder, ".antigravity-plugin", "plugin.json"))?.version
+      : (readJson(path.join(candidate.folder, ".claude-plugin", "plugin.json"))?.version ?? readJson(path.join(candidate.folder, ".antigravity-plugin", "plugin.json"))?.version);
+    if (manifestVersion !== candidate.release) continue;
     if (!newest || compareReleases(candidate.release, newest.release) === 1) newest = candidate;
   }
   if (!newest) return null;

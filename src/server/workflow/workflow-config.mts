@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import { isRemoteStore } from "./remote-url.mjs";
 import { ConfigError, parseYamlConfig, YAML_CONFIG_FILE, type YamlConfig } from "./yaml-config.mjs";
@@ -258,18 +258,39 @@ export function parseConfigFile(file: string, text: string): WorkflowConfig {
   return file === YAML_CONFIG_FILE ? parseYamlWorkflowConfig(text) : parseWorkflowConfig(text);
 }
 
-async function readConfigBytes(projectRoot: string, relative: string) {
+// A configuration file's metadata, which decides whether its kept parse still holds: its size, modification time, and file identity.
+type ConfigStamp = { size: bigint; mtime: bigint; dev: bigint; ino: bigint } | null;
+type ConfigRead = { stamp: ConfigStamp; bytes: Buffer | null };
+
+const tooLarge = (relative: string) => Object.assign(new Error(`The workflow config ${relative.split(path.sep).join("/")} exceeds 256 KiB.`), { code: "config_too_large" });
+const stampOf = (stats: { size: bigint; mtimeNs: bigint; dev: bigint; ino: bigint }) => ({ size: stats.size, mtime: stats.mtimeNs, dev: stats.dev, ino: stats.ino });
+const sameStamp = (left: ConfigStamp, right: ConfigStamp) => left === right || (left !== null && right !== null && left.size === right.size && left.mtime === right.mtime && left.dev === right.dev && left.ino === right.ino);
+
+// Only the metadata of a missing file reads as null; any other failure, such as a folder in the file's place, throws as a read would.
+async function configStamp(file: string): Promise<ConfigStamp> {
+  try { return stampOf(await stat(file, { bigint: true })); }
+  catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
+// The bytes are read through the handle whose metadata stamps them, so a file replaced while it is read is stamped as the file that was read.
+async function readConfigFile(projectRoot: string, relative: string): Promise<ConfigRead> {
+  let handle;
+  try { handle = await open(path.join(projectRoot, relative), "r"); }
+  catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return { stamp: null, bytes: null };
+    throw error;
+  }
   try {
-    const bytes = await readFile(path.join(projectRoot, relative));
-    if (bytes.length > CONFIG_MAX_BYTES) {
-      throw Object.assign(new Error(`The workflow config ${relative.split(path.sep).join("/")} exceeds 256 KiB.`), { code: "config_too_large" });
-    }
-    return bytes;
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
-    }
-    return null;
+    const stamp = stampOf(await handle.stat({ bigint: true }));
+    if (stamp.size > BigInt(CONFIG_MAX_BYTES)) throw tooLarge(relative);
+    const bytes = await handle.readFile();
+    if (bytes.length > CONFIG_MAX_BYTES) throw tooLarge(relative);
+    return { stamp, bytes };
+  } finally {
+    await handle.close();
   }
 }
 
@@ -300,9 +321,35 @@ export function workflowConfigOf(yaml: Buffer | null, markdown: Buffer | null, {
  * file is the project-relative file read, or null, and bytes its content.
  */
 export async function loadWorkflowConfig(projectRoot: string): Promise<{ config: WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }; bytes: Buffer | null }> {
-  const yaml = await readConfigBytes(projectRoot, YAML_PATH);
-  if (yaml !== null) return workflowConfigOf(yaml, null, { markdownPresent: await readConfigBytes(projectRoot, CONFIG_PATH).then((bytes) => bytes !== null, () => true) });
-  return workflowConfigOf(null, await readConfigBytes(projectRoot, CONFIG_PATH));
+  const key = path.resolve(projectRoot);
+  const [yamlStamp, markdownStamp] = await Promise.all([configStamp(path.join(key, YAML_PATH)), configStamp(path.join(key, CONFIG_PATH)).catch(() => undefined)]);
+  const known = keptConfigs.get(key);
+  if (known && sameStamp(known.yaml, yamlStamp) && markdownStamp !== undefined && sameStamp(known.markdown, markdownStamp)) return copyOf(known.loaded);
+  const kept = await readCheckoutConfig(key);
+  keptConfigs.set(key, kept);
+  return copyOf(kept.loaded);
+}
+
+type LoadedConfig = Awaited<ReturnType<typeof workflowConfigOf>>;
+type KeptConfig = { yaml: ConfigStamp; markdown: ConfigStamp; loaded: LoadedConfig };
+// The parsed configuration of each checkout, kept while its files' metadata stays the same, so a read over an unchanged file only looks at that metadata.
+const keptConfigs = new Map<string, KeptConfig>();
+
+// A YAML configuration keeps the Markdown file's metadata too, because whether that file sits beside it shows in the diagnostics.
+async function readCheckoutConfig(root: string): Promise<KeptConfig> {
+  const yaml = await readConfigFile(root, YAML_PATH);
+  if (yaml.bytes !== null) {
+    const markdown = await configStamp(path.join(root, CONFIG_PATH)).then((stamp) => ({ stamp, present: stamp !== null }), () => ({ stamp: undefined, present: true }));
+    // A Markdown file whose metadata cannot be read is kept as unknown, so the next load reads the configuration again.
+    return { yaml: yaml.stamp, markdown: markdown.stamp === undefined ? ({ size: -1n, mtime: -1n, dev: -1n, ino: -1n }) : markdown.stamp, loaded: workflowConfigOf(yaml.bytes, null, { markdownPresent: markdown.present }) };
+  }
+  const markdown = await readConfigFile(root, CONFIG_PATH);
+  return { yaml: null, markdown: markdown.stamp, loaded: workflowConfigOf(null, markdown.bytes) };
+}
+
+// Every caller gets its own copy, so no caller can change the kept parse or another caller's result.
+function copyOf({ config, bytes }: LoadedConfig): LoadedConfig {
+  return { config: structuredClone(config), bytes: bytes === null ? null : Buffer.from(bytes) };
 }
 
 export async function readWorkflowConfig(projectRoot: string): Promise<WorkflowConfig & { exists: boolean; format: ConfigFormat; file: string | null }> {

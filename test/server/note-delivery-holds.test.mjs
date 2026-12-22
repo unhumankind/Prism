@@ -82,7 +82,7 @@ test("a call that the host cancels leaves the person's reply undelivered, and th
   session.send({ method: "notifications/cancelled", params: { requestId: cancelled, reason: "user pressed Esc" } });
   await pause(1500, "a cancelled request must get no response, and a response that does not come leaves nothing to wait for");
   assert.equal(session.messages.some((message) => message.id === cancelled), false, "a cancelled request gets no response");
-  assert.deepEqual((await replyDeliveries(reader, id)).map((item) => item.state), ["pending"], "the cancelled call recorded nothing delivered");
+  assert.deepEqual((await replyDeliveries(reader, id)).map((item) => item.state), ["not-reached"], "the cancelled call recorded nothing delivered");
   const next = await session.call("get_roadmap");
   assert.match(JSON.stringify(next.result.structuredContent.deliveredNotes ?? null), /Two days\./, "the next result carries the reply");
   await eventually(async () => (await replyDeliveries(reader, id))[0].state === "delivered", 5000, "the written result recording the reply delivered");
@@ -94,7 +94,7 @@ test("a held delivery that is released stays waiting, and one that is committed 
   const first = await holdDeliveries({ projectRoot: api, session, how: "in its next Prism result", directory: app });
   assert.equal(first.delivered.length, 1);
   first.release();
-  assert.deepEqual((await replyDeliveries(reader, id)).map((item) => item.state), ["pending"]);
+  assert.deepEqual((await replyDeliveries(reader, id)).map((item) => item.state), ["not-reached"]);
   const second = await holdDeliveries({ projectRoot: api, session, how: "in its next Prism result", directory: app });
   assert.equal(second.delivered.length, 1, "a released delivery is held again");
   await second.commit();
@@ -107,7 +107,7 @@ for (const [name, character] of [["quotes", "\""], ["next-line characters", "\u0
     const { api, agent, reader, id, app } = await replied(context, `ok ${character.repeat(1300)}`, "x".repeat(1300));
     const output = await deliverGateAnswers({ input: prompt(api), environment: { PRISM_REVIEW_APP_DIR: app } });
     assert.ok((output?.hookSpecificOutput?.additionalContext ?? "").length <= MAX_CONTEXT_CHARACTERS, `${output?.hookSpecificOutput?.additionalContext?.length} characters`);
-    assert.deepEqual((await replyDeliveries(reader, id)).map((item) => item.state), ["pending"], "a reply the hook could not show stays pending");
+    assert.deepEqual((await replyDeliveries(reader, id)).map((item) => item.state), ["not-reached"], "a reply the hook could not show stays undelivered");
     const next = ok(await agent.call("get_roadmap", {}));
     assert.equal(next.deliveredNotes?.length, 1, "the session's next result carries the reply");
   });

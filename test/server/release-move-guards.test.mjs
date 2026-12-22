@@ -108,7 +108,7 @@ test("a call that the host cancelled still counts as running, so the next call d
   const { root, home, host } = await session(context);
   await home.install("0.0.2", { stub: true });
   await host.call("list_reviewable_artifacts", { projectRoot: root });
-  const slow = host.call("slow");
+  const slow = host.call("slow", { ms: 15000 });
   await settled(async () => (await home.stubLog("0.0.2")).some((entry) => entry.message?.params?.name === "slow"), true);
   const id = (await home.stubLog("0.0.2")).find((entry) => entry.message?.params?.name === "slow").message.id;
   host.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } })}\n`);

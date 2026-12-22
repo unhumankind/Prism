@@ -545,3 +545,49 @@ export function waitableGates(record: any) {
   const withdrawn = (gate: any) => ({ ...shape(gate), withdrawn: { at: gate.closedAt ?? null, by: { name: typeof gate.by?.name === "string" ? gate.by.name : null } } });
   return [...record.pending.map(shape), ...record.closed.filter((gate: any) => gate.answer).map(shape), ...record.closed.filter((gate: any) => gate.closed === "withdrawn" && !gate.answer).map(withdrawn)];
 }
+
+/** The reason an approval gate that a newer ask_approval replaced ends with, naming the newer gate. */
+export const supersededReason = (newer: string) => `A newer approval ${newer} replaced this question.`;
+/** The reason an approval gate that a ship closed ends with. */
+export const SHIPPED_REASON = "The initiative shipped while this approval was open.";
+
+// The machine in a history entry author's checkout label, <repository>/<branch> on <machine>, or null.
+const authorMachine = (checkout: any) => {
+  if (typeof checkout !== "string") return null;
+  const at = checkout.lastIndexOf(" on ");
+  return at === -1 ? null : checkout.slice(at + 4) || null;
+};
+// A host name without its domain, as a resolution names a machine, or null.
+const shortHost = (host: any) => (typeof host === "string" && host ? host.split(".")[0] || null : null);
+
+// The newest status record history entry of the event for a gate that keeps the review app's history entry which applied it.
+const appliedEntry = (record: any, gate: string, events: string[]) => [...(Array.isArray(record?.history) ? record.history : [])].reverse()
+  .find((item: any) => isRecord(item) && item.gate === gate && events.includes(item.event) && isRecord(item.entry))?.entry ?? null;
+
+/**
+ * The resolution of an approval gate that has no resolution record, as an earlier release left it, with strength recorder-word and recorded false, or null for an open gate:
+ * an answer as the review app's with the history entry that applied it, a withdrawal as the review app's closing, a superseded gate as an agent's closing naming the newer gate,
+ * a gate a ship closed as an agent's closing, and any other closing as an agent's without a reason.
+ */
+export function derivedApprovalResolution(gate: any, record: any) {
+  if (!isRecord(gate) || typeof gate.id !== "string") return null;
+  const base = { gate: gate.id, askedAt: typeof gate.askedAt === "string" ? gate.askedAt : null, target: `approval:${gate.id}`, kind: "approval", strength: "recorder-word", identity: null, recorded: false };
+  const person = (entry: any, by: any) => (isRecord(entry?.by) ? entry.by : isRecord(by) ? { name: typeof by.name === "string" ? by.name : null, email: null, checkout: null } : null);
+  const machine = (entry: any, by: any) => authorMachine(entry?.by?.checkout) ?? shortHost(by?.host);
+  if (isRecord(gate.answer)) {
+    const entry = appliedEntry(record, gate.id, ["approved", "changes_requested"]);
+    const id = typeof gate.answer.entry === "string" ? gate.answer.entry : typeof entry?.id === "string" ? entry.id : null;
+    return { ...base, outcome: "answered", choice: gate.answer.choice ?? null, note: gate.answer.note ?? null, resolver: "review-app",
+      evidence: { entry: id, by: person(entry, gate.answer.by) }, recordedBy: { machine: machine(entry, gate.answer.by), harness: null, checkout: null },
+      at: gate.answer.answeredAt ?? gate.closedAt ?? null };
+  }
+  if (typeof gate.closedAt !== "string" && typeof gate.closed !== "string") return null;
+  const at = typeof gate.closedAt === "string" ? gate.closedAt : null;
+  const closing = { ...base, outcome: "closed", choice: null, note: null, at };
+  if (gate.closed === "withdrawn") {
+    const entry = appliedEntry(record, gate.id, ["withdrawn"]);
+    return { ...closing, resolver: "review-app", evidence: { entry: typeof entry?.id === "string" ? entry.id : null, by: person(entry, gate.by) }, recordedBy: { machine: machine(entry, gate.by), harness: null, checkout: null } };
+  }
+  const reason = gate.closed === "superseded" && typeof gate.supersededBy === "string" ? supersededReason(gate.supersededBy) : gate.closed === "shipped" ? SHIPPED_REASON : null;
+  return { ...closing, resolver: "agent", evidence: { reason }, recordedBy: { machine: null, harness: null, checkout: null } };
+}

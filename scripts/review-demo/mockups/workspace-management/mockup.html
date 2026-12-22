@@ -268,9 +268,9 @@ body { margin: 0; background: var(--prism-color-bg); color: var(--prism-color-in
                 <div class="mock-list-head"><span class="mock-label">Components</span><prism-button size="sm"><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add component</prism-button></div>
                 <span class="mock-desc">The parts of this repository that agents plan and test on their own, such as a service or a package. A repository with none is one component.</span>
                 <div class="mock-list">
-                  <div class="mock-row"><div><strong>server</strong><span class="mock-sub">packages/server · uses signing</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
+                  <div class="mock-row"><div><strong>server</strong><span class="mock-sub">packages/server</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
                   <div class="mock-row"><div><strong>signing</strong><span class="mock-sub">packages/signing</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
-                  <div class="mock-row"><div><strong>cli</strong><span class="mock-sub">packages/cli · uses server, signing</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
+                  <div class="mock-row"><div><strong>cli</strong><span class="mock-sub">packages/cli</span></div><div class="mock-actions"><prism-button variant="ghost" size="sm">Edit</prism-button></div></div>
                 </div>
               </div>
               <div class="mock-setting">
@@ -292,22 +292,23 @@ body { margin: 0; background: var(--prism-color-bg); color: var(--prism-color-in
 
   <section data-scene="component" aria-labelledby="scene-component">
     <p class="mock-caption" id="scene-component">6 · Edit a component</p>
-    <p class="mock-note">A component's name, its folders, and the components it uses. A folder that overlaps another component's is refused beside the field. The change joins the form and is saved with Save.</p>
+    <p class="mock-note">A component's name and its folder, and what it depends on, which Prism works out by itself and shows read-only with where it found each dependency. A folder that another component already names is refused beside the field. The change joins the form and is saved with Save.</p>
     <div class="mock-window is-small" role="dialog" aria-label="Edit component server">
       <div class="mock-title"><h2>Edit component</h2><span>api</span></div>
       <div class="mock-small-body">
-        <prism-field label="Name" value="server" hint="Short and unique in this repository. Agents name it in plans, as api/server."></prism-field>
-        <prism-field label="Folder" value="packages/signing" invalid error="packages/signing already belongs to the component signing. Pick a folder no other component uses."></prism-field>
-        <div class="mock-setting">
-          <span class="mock-label">Uses</span>
-          <div class="mock-chips is-input">
-            <prism-chip>signing<prism-button slot="meta" variant="ghost" size="sm" shape="square" label="Remove signing"><prism-icon name="close" size="xs"></prism-icon></prism-button></prism-chip>
-            <prism-field variant="bare" label="Add a component" placeholder="Add a component…"></prism-field>
+        <div class="component-editor-form">
+          <prism-field label="Name" value="server" hint="Short and unique in this repository. Agents name it in plans, as api/server."></prism-field>
+          <prism-field label="Folder" value="packages/server"></prism-field>
+          <div class="component-editor-dependencies">
+            <p class="component-editor-hint">Prism works these out from manifests, code references, and recorded runtime calls each time it picks the tests to run.</p>
+            <prism-facts layout="list" label="Depends on">
+              <div><dt>api/signing</dt><dd>Manifest: packages/server/package.json — @api/signing</dd><dd>Runtime: packages/server/main.ts — /sign</dd></div>
+            </prism-facts>
+            <p class="component-editor-note">Code references not read: No index of its code at this commit is ready on this machine.</p>
           </div>
-          <span class="mock-desc">Components whose code this one calls, in this repository or another of the workspace, such as web/ui. Agents check them when this one changes.</span>
         </div>
       </div>
-      <div class="mock-footer"><prism-button variant="danger">Remove component</prism-button><span class="mock-footer-note"></span><prism-button>Cancel</prism-button><prism-button variant="primary" disabled>Done</prism-button></div>
+      <div class="mock-footer"><prism-button variant="danger">Remove component</prism-button><span class="mock-footer-note"></span><prism-button>Cancel</prism-button><prism-button variant="primary">Done</prism-button></div>
     </div>
   </section>
 

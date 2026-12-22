@@ -1,0 +1,32 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "prism",
+  "displayName": "Prism",
+  "version": "0.50.0",
+  "description": "Prism designs each slice as a frozen contract with failing acceptance tests, implements it in fresh sessions, and completes it on a passing run of your tests, with EARS requirements, ADRs, and Gherkin features.",
+  "logo": "./assets/icon.png",
+  "author": {
+    "name": "Michael Rumyantsev",
+    "url": "https://github.com/RumyantsevMichael"
+  },
+  "homepage": "https://github.com/unhumankind/Prism#readme",
+  "repository": "https://github.com/unhumankind/Prism",
+  "license": "Apache-2.0",
+  "keywords": [
+    "workflow",
+    "spec-driven",
+    "requirements",
+    "ears",
+    "adr",
+    "bdd",
+    "gherkin",
+    "planning",
+    "architecture",
+    "tdd"
+  ],
+  "suggestedPrompts": [
+    "Use Prism to design this change.",
+    "Use Prism to design this slice as a contract with failing acceptance tests.",
+    "Use Prism to implement this approved specification."
+  ]
+}

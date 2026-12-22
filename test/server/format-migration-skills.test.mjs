@@ -66,7 +66,8 @@ test("clause 13: no skill offers a person a format migration or tells a person t
 
 test("clause 14: workflow's Common terms drop Legacy mark and define format finding, format migration, and leftover list without the word concept", async () => {
   const workflow = await skill("workflow");
-  const terms = workflow.split(/^## Common terms\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  const extended = await readFile(new URL("workflow/references/common-terms.md", skillsFolder), "utf8");
+  const terms = `${workflow.split(/^## Common terms\s*$/m)[1]?.split(/^## /m)[0] ?? ""}\n${extended}`;
   assert.ok(terms, "workflow has Common terms");
   const definition = (term) => terms.split("\n").find((line) => line.toLowerCase().startsWith(`| ${term.toLowerCase()} |`)) ?? "";
   assert.equal(definition("Legacy mark"), "", "Legacy mark is no term");

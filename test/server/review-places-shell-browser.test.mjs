@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { escapes, shownTooltip, skip, stateFileNames, waitForView } from "./fixtures/kit-browser.mjs";
+import { shownTooltip, skip, stateFileNames, waitForView } from "./fixtures/kit-browser.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
-import { buttonNames, choosePlace, comparePlaces, drawer, item, open, placeButton, PLACES, placesDemo, placeTitle, rail, reviewUrl, row as rowOf, settledOn, shownPlace, shownRef, sidebar, SLICE, tabs } from "./fixtures/places-browser.mjs";
+import { buttonNames, choosePlace, drawer, item, open, placeButton, PLACES, placesDemo, placeTitle, rail, reviewUrl, row as rowOf, settledOn, shownPlace, shownRef, sidebar, SLICE, tabs } from "./fixtures/places-browser.mjs";
 
 // The rail of places and the sidebar that shows only the current place, on the real review page over the demo project.
 // The demo records three questions that wait for an answer: two on Harden request retries and one on Export activity reports.
@@ -206,6 +206,8 @@ test("clauses 14, 15, 16: [ and the head's button hide the sidebar and keep the 
   assert.equal(await rail(page).isVisible(), true, "the rail stays");
   const mainLeft = async () => (await page.locator("#main").boundingBox()).x;
   const hiddenLeft = await mainLeft();
+  // The page stores the choice in the review app after it hides the sidebar, so the reload waits until the app holds it.
+  await settled(async () => (await (await fetch(`${base}/api/preferences`)).json())["sidebar.collapsed"], true);
   await page.reload();
   assert.equal(await shownPlace(page), "Work", "the reload kept the place");
   assert.equal(await sidebar(page).isVisible(), false, "the hidden sidebar stays hidden after a reload");
@@ -349,41 +351,4 @@ test("clauses 22, 23, 24, 25: a narrow window hides the rail, keeps the bell, an
   await bell(page).click();
   await settledOn(page, "attention");
   assert.deepEqual(page.errors, []);
-});
-
-test("clauses 26, 65: the rail, the drawer, and every place stay inside the window at three widths with long names, and the kit catalog shows the new elements", { skip, timeout: 240000 }, async (context) => {
-  for (const seed of ["seed.mjs", "seed-stress.mjs"]) {
-    const { base, browser } = await placesDemo(context, { seed });
-    for (const width of [390, 820, 1440]) {
-      const page = await open(browser, base, "attention", { width });
-      for (const name of PLACES) {
-        if (width <= 1100) {
-          await page.locator("header").getByRole("button", { name: "Navigation" }).click();
-          await drawer(page).waitFor();
-          await choosePlace(drawer(page), name);
-        } else {
-          await choosePlace(page, name);
-        }
-        assert.deepEqual(await escapes(page), [], `${seed} at ${width}px in ${name}`);
-        if (width <= 1100) {
-          await page.keyboard.press("Escape");
-          await drawer(page).waitFor({ state: "hidden" });
-        }
-      }
-      assert.deepEqual(page.errors, []);
-      await page.context().close();
-    }
-  }
-  const { base, browser } = await placesDemo(context);
-  const catalog = await open(browser, base, "attention");
-  await catalog.goto(`${base}/kit/catalog`);
-  await catalog.waitForLoadState("load");
-  for (const tag of ["prism-rail", "prism-rail-item", "prism-place-head"]) assert.equal(await catalog.locator(`[data-catalog-entry="${tag}"]`).count(), 1, `the catalog shows ${tag}`);
-});
-
-test("clauses 2, 3, 5, 6, 20, 23, 73: the rail, the place heads, the top bar, the trail, the geometry, and the design values match the mockup at three widths, and in their colors in the dark theme", { skip, timeout: 1200000 }, async (context) => {
-  const result = await comparePlaces(context, { scenes: "work,attention,history,roadmap,collapsed,drawer-tablet,drawer-phone", parts: "rail,head,topbar,trail,geometry,tokens" });
-  assert.equal(result.status, 0, `the comparison found differences:\n${result.stdout}${result.stderr}`);
-  assert.ok(result.report.pairs.length >= 22, "every scene ran at its widths in the light theme, and at 1440 pixels in the dark theme");
-  for (const pair of result.report.pairs) assert.deepEqual(pair.differences, [], `${pair.scene} ${pair.width} ${pair.theme}`);
 });

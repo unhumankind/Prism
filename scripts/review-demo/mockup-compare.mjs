@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT } from "./project.mjs";
-import { CHROMIUM_OPTIONS, loadPlaywright, THEMES } from "./layout-audit.mjs";
+import { CHROMIUM_OPTIONS, loadPlaywright, THEMES, waitSettled } from "./layout-audit.mjs";
 
 const HEIGHT = 900;
 const SLICE = "slice:retry-hardening/timeout-retries";
@@ -242,7 +242,7 @@ export async function frameWindow(page, { file, scene, theme, density, height })
     .caret { visibility: hidden !important; }
   ` });
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(150);
+  await waitSettled(page);
   return page.locator(`#${scene} > .app`);
 }
 

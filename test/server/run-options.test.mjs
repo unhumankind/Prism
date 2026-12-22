@@ -25,7 +25,7 @@ test("clause 2: a query names a supported host and coordinator or agents, and a 
   const unknown = await read(s, { host: "gemini", for: "coordinator" });
   assert.equal(unknown.status, 400);
   assert.equal(unknown.json.code, "unknown_host");
-  assert.equal(unknown.json.message, "Prism supports no host gemini; it supports claude-code and codex.");
+  assert.equal(unknown.json.message, "Prism supports no host gemini; it supports claude-code, codex, and antigravity.");
   for (const query of [{ host: "claude-code" }, { host: "claude-code", for: "child" }]) {
     const bad = await read(s, query);
     assert.equal(bad.status, 400);

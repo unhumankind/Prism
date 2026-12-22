@@ -162,3 +162,26 @@ test("a run left with no file starts no test process, since node --test given no
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test("non-browser tests that reuse review demo helpers are not classified as browser files", () => {
+  const browser = new Set(browserFiles());
+  for (const file of ["review-places-touched.test.mjs", "review-places-attention.test.mjs", "review-places-knowledge.test.mjs", "agent-archive-routes.test.mjs", "agents-list.test.mjs"]) {
+    assert.equal(browser.has(file), false, `${file} is not a browser file`);
+  }
+});
+
+test("--has-browser reports whether a shard or timing selection contains any browser test file", async () => {
+  const [keptBrowser] = browserFiles();
+  const skipAll = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "1/8", "--skip", "browser,ui-sweep", "--has-browser"], { cwd: ROOT });
+  assert.equal(skipAll.stdout, "false\n");
+  const timingSkipAll = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--skip", "browser,ui-sweep", "--has-browser"], { cwd: ROOT });
+  assert.equal(timingSkipAll.stdout, "false\n");
+  const timingAll = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--timing", "--has-browser"], { cwd: ROOT });
+  assert.equal(timingAll.stdout, "true\n");
+  const keptResults = [];
+  for (let part = 1; part <= 8; part += 1) {
+    const { stdout } = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", `${part}/8`, "--skip", "browser,ui-sweep", "--keep", keptBrowser, "--has-browser"], { cwd: ROOT });
+    keptResults.push(stdout.trim());
+  }
+  assert.equal(keptResults.filter((value) => value === "true").length, 1, "exactly one shard carries the kept browser file");
+});

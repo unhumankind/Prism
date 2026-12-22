@@ -1,50 +1,182 @@
 import assert from "node:assert/strict";
-import { access, readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { access, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { removeLast } from "./fixtures/teardown.mjs";
+import { pluginCopy } from "./fixtures/plugin-release.mjs";
+import { PLATFORMS } from "../../scripts/native-build/published-manifest.mjs";
+import { buildPackage, PACKAGE_ENTRIES } from "../../scripts/release-package.mjs";
+import { writeDevMarketplace } from "../../scripts/dev-marketplace.mjs";
 
 async function json(relativePath) {
   return JSON.parse(await readFile(new URL(`../../${relativePath}`, import.meta.url), "utf8"));
 }
 
-test("uses host-specific portable MCP launch paths", async () => {
+test("exposes hybrid CLI and MCP entry points with wait/verify scoped on Claude and Antigravity and full MCP on Codex", async () => {
   const claudeManifest = await json(".claude-plugin/plugin.json");
-  const claudeMcp = await json(".claude-mcp.json");
   const codexManifest = await json(".codex-plugin/plugin.json");
+  const claudeMcp = await json(".claude-mcp.json");
   const codexMcp = await json(".codex-mcp.json");
+  const antigravityMcp = await json("mcp_config.json");
 
   assert.equal(claudeManifest.mcpServers, "./.claude-mcp.json");
-  assert.deepEqual(claudeMcp.mcpServers["prism-review"], {
-    command: "node",
-    args: ["${CLAUDE_PLUGIN_ROOT}/dist/server/mcp.mjs"],
-    // Its own tool timeout overrides a short MCP_TOOL_TIMEOUT, such as a cloud session's, so a gate wait reaches the background handoff.
-    timeout: 100000000,
-    env: { NODE_USE_ENV_PROXY: "1", PRISM_TOOL_TIMEOUT_MS: "100000000" }
-  });
   assert.equal(codexManifest.mcpServers, "./.codex-mcp.json");
-  assert.deepEqual(codexMcp.mcpServers["prism-review"], {
-    // Windows cannot run a script by its #! line, so Codex starts the launcher through Node on every platform.
-    command: "node",
-    args: ["./dist/server/mcp.mjs"],
-    cwd: ".",
-    env: { NODE_USE_ENV_PROXY: "1" },
-    // Codex passes a plugin's MCP server only basic variables, so the app folder settings, the launch, and a migration run's scope must be forwarded by name.
-    env_vars: ["PRISM_REVIEW_APP_DIR", "XDG_STATE_HOME", "LOCALAPPDATA", "PRISM_LAUNCH", "PRISM_MIGRATION_RUN", "PRISM_MIGRATION_PROJECT"]
-  });
+  assert.equal(claudeMcp.mcpServers["prism-review"].env.PRISM_MCP_TOOLS, "wait_for_user_gate,verify_slice");
+  assert.equal(Object.hasOwn(codexMcp.mcpServers["prism-review"].env ?? {}, "PRISM_MCP_TOOLS"), false);
+  assert.ok(Array.isArray(codexMcp.mcpServers["prism-review"].env_vars));
+  assert.ok(codexMcp.mcpServers["prism-review"].env_vars.includes("PRISM_LAUNCH"));
+  assert.equal(antigravityMcp.mcpServers["prism-review"].env.PRISM_MCP_TOOLS, "wait_for_user_gate,verify_slice");
+  assert.equal(antigravityMcp.mcpServers["prism-review"].tools.wait_for_user_gate.background, "always");
+  assert.ok(PACKAGE_ENTRIES.includes(".claude-mcp.json"));
+  assert.ok(PACKAGE_ENTRIES.includes(".codex-mcp.json"));
+  assert.ok(PACKAGE_ENTRIES.includes("mcp_config.json"));
+
+  await access(new URL("../../dist/server/cli.mjs", import.meta.url));
+  await access(new URL("../../dist/server/bin/prism.cmd", import.meta.url));
+  const prismStat = await stat(new URL("../../dist/server/bin/prism", import.meta.url));
+  if (process.platform !== "win32") {
+    assert.ok((prismStat.mode & 0o111) !== 0, "dist/server/bin/prism must be executable");
+  }
 });
 
 test("keeps the plugin MCP definition out of project MCP config", async () => {
   await assert.rejects(access(new URL("../../.mcp.json", import.meta.url)), { code: "ENOENT" });
+  await assert.rejects(access(new URL("../../bin", import.meta.url)), { code: "ENOENT" });
+  assert.deepEqual((await readdir(new URL("../../.claude-plugin", import.meta.url))).sort(), ["marketplace.json", "plugin.json"]);
+  assert.deepEqual((await readdir(new URL("../../.antigravity-plugin", import.meta.url))).sort(), ["plugin.json"]);
 });
 
-test("describes frozen-contract design in both host manifests", async () => {
+test("describes frozen-contract design in all host manifests", async () => {
   const claudeManifest = await json(".claude-plugin/plugin.json");
   const codexManifest = await json(".codex-plugin/plugin.json");
+  const antigravityManifest = await json(".antigravity-plugin/plugin.json");
 
   assert.match(claudeManifest.description, /frozen contract/);
   assert.match(codexManifest.description, /frozen contracts/);
-  assert.doesNotMatch(`${claudeManifest.description} ${codexManifest.description}`, /design audit/i);
+  assert.match(antigravityManifest.description, /frozen contract/);
+  assert.doesNotMatch(`${claudeManifest.description} ${codexManifest.description} ${antigravityManifest.description}`, /design audit/i);
   assert.ok(codexManifest.interface.capabilities.includes("Frozen acceptance tests"));
   assert.ok(codexManifest.interface.defaultPrompt.some((prompt) => /failing acceptance tests/i.test(prompt)));
+  assert.ok(antigravityManifest.suggestedPrompts.some((prompt) => /failing acceptance tests/i.test(prompt)));
+});
+
+test("declares a valid Antigravity plugin manifest in version lockstep with Claude and Codex", async () => {
+  const claudeManifest = await json(".claude-plugin/plugin.json");
+  const codexManifest = await json(".codex-plugin/plugin.json");
+  const antigravityManifest = await json(".antigravity-plugin/plugin.json");
+  const claudeMarketplace = await json(".claude-plugin/marketplace.json");
+  const codexMarketplace = await json(".agents/plugins/marketplace.json");
+  const releasePlease = await json("release-please-config.json");
+
+  assert.match(antigravityManifest.version, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
+  assert.equal(antigravityManifest.version, claudeManifest.version);
+  assert.equal(codexManifest.version, claudeManifest.version);
+
+  for (const marketplace of [claudeMarketplace, codexMarketplace]) {
+    assert.equal(Object.hasOwn(marketplace, "version"), false);
+    assert.equal(marketplace.plugins.some((entry) => Object.hasOwn(entry, "version")), false);
+  }
+
+  const allowedKeys = new Set([
+    "$schema", "name", "displayName", "version", "description", "logo",
+    "author", "homepage", "repository", "license", "keywords", "suggestedPrompts"
+  ]);
+  for (const key of Object.keys(antigravityManifest)) {
+    assert.ok(allowedKeys.has(key), `unrecognized key in .antigravity-plugin/plugin.json: ${key}`);
+  }
+  assert.equal(antigravityManifest.$schema, "https://antigravity.google/schemas/v1/plugin.json");
+  assert.equal(antigravityManifest.name, "prism");
+  assert.equal(antigravityManifest.displayName, "Prism");
+  assert.equal(antigravityManifest.license, "Apache-2.0");
+  assert.equal(antigravityManifest.logo, "./assets/icon.png");
+  assert.equal((await stat(new URL(`../../${antigravityManifest.logo}`, import.meta.url))).isFile(), true);
+  assert.equal(typeof antigravityManifest.author?.name, "string");
+  assert.ok(antigravityManifest.author.name.trim().length > 0);
+  assert.ok(antigravityManifest.author.url.startsWith("https://"));
+  assert.ok(antigravityManifest.homepage.startsWith("https://"));
+  assert.ok(antigravityManifest.repository.startsWith("https://"));
+  assert.ok(Array.isArray(antigravityManifest.keywords) && antigravityManifest.keywords.length > 0);
+  assert.ok(antigravityManifest.keywords.every((entry) => typeof entry === "string" && entry.trim().length > 0));
+  assert.ok(Array.isArray(antigravityManifest.suggestedPrompts) && antigravityManifest.suggestedPrompts.length > 0);
+  assert.ok(antigravityManifest.suggestedPrompts.every((entry) => typeof entry === "string" && entry.trim().length > 0));
+
+  const extraFiles = releasePlease.packages["."]["extra-files"];
+  for (const manifestPath of [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json"]) {
+    assert.ok(
+      extraFiles.some((entry) => entry.type === "json" && entry.path === manifestPath && entry.jsonpath === "$.version"),
+      `release-please-config.json must track $.version in ${manifestPath}`
+    );
+  }
+});
+
+test("includes Antigravity manifest, MCP config, and hooks.json in release packages, dev marketplaces, and plugin copies", async (context) => {
+  assert.ok(PACKAGE_ENTRIES.includes(".antigravity-plugin"));
+  assert.ok(PACKAGE_ENTRIES.includes("mcp_config.json"));
+  assert.ok(PACKAGE_ENTRIES.includes("hooks.json"));
+
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "prism-antigravity-pkg-"));
+  removeLast(context, scratch);
+
+  const checkout = path.join(scratch, "checkout");
+  const write = async (file, content) => {
+    await mkdir(path.dirname(path.join(checkout, file)), { recursive: true });
+    await writeFile(path.join(checkout, file), content);
+  };
+  for (const file of [
+    ".antigravity-plugin/plugin.json",
+    "mcp_config.json",
+    "hooks.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    ".codex-plugin/plugin.json",
+    ".agents/plugins/marketplace.json",
+    "vendor/native-runtime/manifest.json"
+  ]) {
+    await write(file, await readFile(new URL(`../../${file}`, import.meta.url), "utf8"));
+  }
+  await write(".gitignore", "/dist/\n");
+  await write("dist/server/mcp.mjs", "export {};\n");
+
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: checkout, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+
+  const metadata = path.join(scratch, "metadata");
+  await mkdir(metadata, { recursive: true });
+  for (const platform of PLATFORMS) {
+    await writeFile(path.join(metadata, `${platform}.json`), JSON.stringify({
+      [platform]: {
+        url: `https://github.com/example/prism/releases/download/v1.2.3/prism-native-${platform}.tar.gz`,
+        bytes: 10,
+        sha256: "a".repeat(64),
+        unpackedBytes: 20
+      }
+    }));
+  }
+
+  const pkgOut = path.join(scratch, "package");
+  await buildPackage({ checkout, out: pkgOut, repository: "example/prism", tag: "v1.2.3", metadata });
+  const repoManifest = await json(".antigravity-plugin/plugin.json");
+  const repoMcp = await json("mcp_config.json");
+  const repoHooks = await json("hooks.json");
+  assert.deepEqual(JSON.parse(await readFile(path.join(pkgOut, ".antigravity-plugin/plugin.json"), "utf8")), repoManifest);
+  assert.deepEqual(JSON.parse(await readFile(path.join(pkgOut, "mcp_config.json"), "utf8")), repoMcp);
+  assert.deepEqual(JSON.parse(await readFile(path.join(pkgOut, "hooks.json"), "utf8")), repoHooks);
+  await assert.rejects(access(path.join(pkgOut, ".mcp.json")), { code: "ENOENT" });
+  await assert.rejects(access(path.join(pkgOut, "bin")), { code: "ENOENT" });
+
+  const devMarketplace = await writeDevMarketplace(path.join(scratch, "dev-marketplace"), checkout);
+  assert.deepEqual(JSON.parse(await readFile(path.join(devMarketplace, "prism/.antigravity-plugin/plugin.json"), "utf8")), repoManifest);
+  assert.deepEqual(JSON.parse(await readFile(path.join(devMarketplace, "prism/mcp_config.json"), "utf8")), repoMcp);
+  assert.deepEqual(JSON.parse(await readFile(path.join(devMarketplace, "prism/hooks.json"), "utf8")), repoHooks);
+
+  const copied = await pluginCopy(context, "9.9.9");
+  assert.equal(JSON.parse(await readFile(path.join(copied, ".antigravity-plugin/plugin.json"), "utf8")).version, "9.9.9");
+  assert.deepEqual(JSON.parse(await readFile(path.join(copied, "mcp_config.json"), "utf8")), repoMcp);
+  assert.deepEqual(JSON.parse(await readFile(path.join(copied, "hooks.json"), "utf8")), repoHooks);
 });
 
 test("packages compatible capacity and trace hooks at the default plugin path", async () => {
@@ -92,6 +224,10 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
     assert.ok(names(event).includes("keep-orchestrator-role"), event);
   }
   assert.deepEqual(hooksOf("PreToolUse").filter((hook) => hook.name === "keep-orchestrator-role").map((hook) => hook.entry.matcher), ["Skill"]);
+  const agentMatchers = hooksOf("PreToolUse").filter((hook) => hook.name === "record-call-agent").map((hook) => hook.entry.matcher);
+  assert.equal(agentMatchers.length, 1);
+  assert.match(agentMatchers[0], /\bBash\b/);
+  assert.match(agentMatchers[0], /\bexec_command\b/);
   // The host question tools of Claude Code and Codex are refused while the asking session has an unanswered Prism gate.
   assert.deepEqual(hooksOf("PreToolUse").filter((hook) => hook.name === "keep-questions-in-gates").map((hook) => hook.entry.matcher), ["^(AskUserQuestion|request_user_input)$"]);
   // Codex clamps a SessionEnd hook to 3 seconds and warns about any longer timeout.
@@ -111,4 +247,48 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
     "0.163.0",
     "0.155.0-alpha.9.2"
   ]);
+});
+
+test("packages valid native Antigravity hooks.json at plugin root", async () => {
+  const manifest = await json("hooks.json");
+  assert.deepEqual(Object.keys(manifest), ["prism"]);
+  const prism = manifest.prism;
+  assert.deepEqual(Object.keys(prism).sort(), ["PostToolUse", "PreInvocation", "PreToolUse", "SessionStart", "Stop"]);
+  const flatEvents = ["SessionStart", "PreInvocation", "Stop"];
+  const groupedEvents = ["PreToolUse", "PostToolUse"];
+  const knownRunHooks = new Set(
+    (await readFile(new URL("../../src/hooks/run-hooks.mts", import.meta.url), "utf8"))
+      .match(/new Set\(\[([^\]]*)\]\)/)[1]
+      .match(/"[a-z-]+"/g)
+      .map((name) => JSON.parse(name))
+  );
+  const checkHandler = async (handler, event) => {
+    for (const key of Object.keys(handler)) assert.ok(["type", "command", "timeout"].includes(key), `${event}: unexpected ${key}`);
+    assert.equal(handler.type, "command");
+    assert.equal(Object.hasOwn(handler, "statusMessage"), false);
+    assert.equal(Object.hasOwn(handler, "additionalContextLimit"), false);
+    const group = /^node \.\/dist\/hooks\/run-hooks\.mjs((?: [a-z-]+)+)$/.exec(handler.command);
+    if (group) {
+      for (const hook of group[1].trim().split(" ")) assert.ok(knownRunHooks.has(hook), `${event}: unknown ${hook}`);
+      await access(new URL("../../src/hooks/run-hooks.mts", import.meta.url));
+      return;
+    }
+    const single = /^node \.\/dist\/hooks\/([a-z-]+)\.mjs$/.exec(handler.command);
+    assert.ok(single, `${event}: command must use relative ./dist/hooks/... path: ${handler.command}`);
+    await access(new URL(`../../src/hooks/${single[1]}.mts`, import.meta.url));
+  };
+  for (const event of flatEvents) {
+    assert.ok(Array.isArray(prism[event]) && prism[event].length > 0, event);
+    for (const handler of prism[event]) await checkHandler(handler, event);
+  }
+  for (const event of groupedEvents) {
+    assert.ok(Array.isArray(prism[event]) && prism[event].length > 0, event);
+    for (const group of prism[event]) {
+      assert.deepEqual(Object.keys(group).sort(), ["hooks", "matcher"]);
+      assert.equal(typeof group.matcher, "string");
+      assert.doesNotThrow(() => new RegExp(group.matcher), `${event}: invalid regex matcher ${group.matcher}`);
+      assert.ok(Array.isArray(group.hooks) && group.hooks.length > 0);
+      for (const handler of group.hooks) await checkHandler(handler, event);
+    }
+  }
 });

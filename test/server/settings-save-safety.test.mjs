@@ -25,7 +25,7 @@ test("a Markdown section edit keeps the blank lines of every other section", asy
 test("a Markdown section edit keeps a CRLF file's line endings", async () => {
   const before = "# Workflow config\r\n\r\n## Verification\r\n- Run the tests.\r\n\r\n## Paths\r\n- ADRs: docs/adr/\r\n";
   assert.equal(await edited(before, { verification: "Run it\ntwice." }), before.replace("- Run the tests.", "Run it\r\ntwice."));
-  const components = await edited(before, { components: [{ name: "server", folder: "packages/server", testCommand: null, dependsOn: [] }] });
+  const components = await edited(before, { components: [{ name: "server", folder: "packages/server", testCommand: null }] });
   assert.equal(components, `${before}\r\n## Components\r\n- server: packages/server\r\n`);
 });
 

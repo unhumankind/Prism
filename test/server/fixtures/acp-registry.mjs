@@ -8,7 +8,8 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { crc32, deflateRawSync } from "node:zlib";
+import { deflateRawSync } from "node:zlib";
+import { crc32Of } from "../../../dist/server/session/archive-extract.mjs";
 import { hiddenProgram } from "./no-host-path.mjs";
 
 /** This computer's registry platform key, such as linux-x86_64, linux-x86_64-musl, or darwin-aarch64. */
@@ -76,7 +77,7 @@ export function zip(files) {
     const data = Buffer.from(text);
     const packed = deflateRawSync(data);
     const nameBytes = Buffer.from(name);
-    const sum = crc32(data);
+    const sum = crc32Of(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
     local.writeUInt32LE(sum, 14); local.writeUInt32LE(packed.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(nameBytes.length, 26);

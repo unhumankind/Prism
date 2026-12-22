@@ -8,6 +8,7 @@ import { ARTIFACT_COMMENT_FILE, COMMENTS_PER_ARTIFACT_MAX, resolveStatusFile } f
 import { scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { validUntil } from "./view-validity.mjs";
+import { storeFileOf } from "./store-reads.mjs";
 
 // A person's comments on a store artifact: each comment is one file of its own below artifact-comments/<the artifact's location>/,
 // so comments that two machines write never change the same file and a store sync brings each one as it is.
@@ -104,6 +105,12 @@ const shown = (name: string, value: any) => ({ id: name.slice(0, -".json".length
  * and its type and size come from the opened file before any byte is read; where the platform has no O_NOFOLLOW, a check of the entry before the open stands in for it.
  */
 export async function readCommentFile(target: string) {
+  // A file of a known store is read through its read layer, which answers a file it already read while the file is the one it read.
+  const kept = storeFileOf(target);
+  if (kept) {
+    const file = await kept.layer.file(kept.relative, COMMENT_FILE_MAX).catch(() => null);
+    return file?.bytes ?? null;
+  }
   if (!constants.O_NOFOLLOW && !(await lstat(target).catch(() => null))?.isFile()) return null;
   let handle;
   try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)); }

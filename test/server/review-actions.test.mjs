@@ -58,7 +58,7 @@ test("an initiative lists its six settings in order with their fields, defaults,
   const by = Object.fromEntries(list.json.actions.map((action) => [action.id.slice("initiative.".length), action]));
   // With no host stored, the host setting shows the first host this computer finds.
   const firstFound = (await hostAvailability()).find((item) => item.available)?.host ?? null;
-  assert.deepEqual(Object.fromEntries(SETTINGS.map((name) => [name, by[name].value])), { host: firstFound, autonomy: "conservative", commit: "off", push: "off", continuation: "auto", review: "marked", models: { "claude-code": emptyEntry(), codex: emptyEntry() } });
+  assert.deepEqual(Object.fromEntries(SETTINGS.map((name) => [name, by[name].value])), { host: firstFound, autonomy: "conservative", commit: "off", push: "off", continuation: "auto", review: "marked", models: { "claude-code": emptyEntry(), codex: emptyEntry(), antigravity: emptyEntry() } });
   assert.deepEqual(by.autonomy.fields.map((field) => [field.name, field.kind, field.options.map((option) => option.value)]), [["value", "choice", ["conservative", "broad", "full"]]]);
   for (const name of ["commit", "push"]) assert.deepEqual(by[name].fields.map((field) => [field.kind, field.options.map((option) => option.value)]), [["toggle", ["off", "on"]]]);
   assert.deepEqual(by.continuation.fields[0].options.map((option) => option.value), ["auto", "stepwise"]);
@@ -68,7 +68,7 @@ test("an initiative lists its six settings in order with their fields, defaults,
     ["provider", "run-option", false, null, null],
     ...KINDS.map((kind) => [kind, "run-choice", false, null, null])
   ]);
-  assert.deepEqual(by.models.fields[0].options.map((option) => option.value), ["claude-code", "codex"]);
+  assert.deepEqual(by.models.fields[0].options.map((option) => option.value), ["claude-code", "codex", "antigravity"]);
   assert.deepEqual(Object.fromEntries(SETTINGS.map((name) => [name, by[name].effect])), {
     host: "Launches started after the change run on this host; a running or resumed session keeps the host it started on.",
     autonomy: "Decides which later gates wait for you; a gate already open keeps waiting for you.",

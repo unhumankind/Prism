@@ -239,7 +239,7 @@ export async function settledEnd(pids, timeout = 5000) {
 }
 
 // The executables that a launch resolves on PATH; a test PATH keeps no folder that holds one, so no real host can start.
-const HOST_EXECUTABLES = ["claude", "codex"].flatMap((name) => process.platform === "win32" ? [`${name}.exe`, `${name}.cmd`] : [name]);
+const HOST_EXECUTABLES = ["claude", "codex", "agy", "agy_acp_server"].flatMap((name) => process.platform === "win32" ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, `${name}.ps1`] : [name]);
 
 /** `bin` followed by the inherited PATH folders that hold no host executable, so a launch finds only the stubs in `bin`. */
 export function controlledPath(bin, inherited = "") {

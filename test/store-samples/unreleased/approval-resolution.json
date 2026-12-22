@@ -1,0 +1,9 @@
+{
+  "kind": "approval-resolution",
+  "samples": [
+    {
+      "path": "approval-resolutions/approval-0123456789ab/asking-0123456789abcdef.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"gate\": \"approval-0123456789ab\",\n  \"askedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"target\": \"approval:approval-0123456789ab\",\n  \"kind\": \"approval\",\n  \"outcome\": \"answered\",\n  \"choice\": \"approve\",\n  \"note\": null,\n  \"resolver\": \"review-app\",\n  \"evidence\": {\n    \"entry\": \"ffffffffffffffffffffffffffffffff\",\n    \"by\": {\n      \"name\": \"Sample Person\",\n      \"email\": \"sample@example.com\",\n      \"checkout\": \"sample/main on sample-host\"\n    }\n  },\n  \"strength\": \"recorder-word\",\n  \"identity\": null,\n  \"recordedBy\": {\n    \"machine\": \"sample-host\",\n    \"harness\": null,\n    \"checkout\": \"sample/main\"\n  },\n  \"at\": \"2026-01-02T03:04:05.678Z\"\n}\n"
+    }
+  ]
+}

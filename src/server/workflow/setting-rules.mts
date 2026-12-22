@@ -1,5 +1,5 @@
 import path from "node:path";
-import { COMPONENT_NAME, ComponentError, readComponents } from "./components.mjs";
+import { COMPONENT_NAME, ComponentError, componentOf, findComponent, readComponents } from "./components.mjs";
 import { credentialsIn } from "./remote-url.mjs";
 import { portableRepositoryName } from "./repository-names.mjs";
 import type { EditValue } from "./yaml-edit.mjs";
@@ -10,8 +10,12 @@ import { schemaViolation } from "./yaml-config.mjs";
 // a project-relative path, the repository name form, no credential in a store address, a list's distinct one-line items, a tracker address that fits its kind, and a valid component declaration.
 
 /** The parts of a setting's definition that its rules read. */
-export interface RuleDefinition { readonly key: string; readonly label: string; readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths"; readonly options?: readonly string[] }
-export interface ComponentValue { name: string; folder: string; testCommand: string | null; dependsOn: string[] }
+export interface RuleDefinition { readonly key: string; readonly label: string; readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths" | "runtimeDependencies"; readonly options?: readonly string[] }
+export interface ComponentValue { name: string; folder: string; testCommand: string | null; dependsOn?: unknown }
+/** A runtime dependency an agent records: the component that calls, the component it calls, and a file of the caller that holds the evidence as text. */
+export interface RuntimeDependencyValue { component: string; dependsOn: string; file: string; evidence: string }
+const RUNTIME_FIELDS = ["component", "dependsOn", "file", "evidence"] as const;
+const EVIDENCE_MAX = 200;
 
 export class SettingError extends Error {
   declare code: string;
@@ -97,6 +101,7 @@ export function checkTracker(addressDefinition: RuleDefinition, kind: unknown, a
  */
 export function checkSetting(definition: RuleDefinition, value: unknown): EditValue {
   if (definition.kind === "components") return checkComponents(definition, value);
+  if (definition.kind === "runtimeDependencies") return checkRuntimeShape(definition, value);
   if (definition.kind === "sharedPaths") {
     if (value === null) return null;
     if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) throw refuse(definition, "type", "must be a list of paths or null");
@@ -125,25 +130,69 @@ export function checkSetting(definition: RuleDefinition, value: unknown): EditVa
   return value;
 }
 
-// The components setting is a list of { name, folder, testCommand, dependsOn }, written as the mapping of each name to its fields.
+// The components setting is a list of { name, folder, testCommand }, written as the mapping of each name to its folder and test command;
+// an item's dependsOn, which earlier versions wrote, is ignored whatever its value, so every component is written without dependencies.
 function checkComponents(definition: RuleDefinition, value: unknown): EditValue {
   if (value === null) return null;
   const shape = (item: any) => item !== null && typeof item === "object" && !Array.isArray(item) && typeof item.name === "string" && typeof item.folder === "string"
-    && (item.testCommand === undefined || isText(item.testCommand)) && (item.dependsOn === undefined || item.dependsOn === null || (Array.isArray(item.dependsOn) && item.dependsOn.every((entry: unknown) => typeof entry === "string")))
+    && (item.testCommand === undefined || isText(item.testCommand))
     && Object.keys(item).every((key) => ["name", "folder", "testCommand", "dependsOn"].includes(key));
-  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { name, folder, testCommand, dependsOn } or null");
+  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { name, folder, testCommand } or null");
   const mapping: Record<string, EditValue> = {};
   for (const item of value as ComponentValue[]) {
-    for (const text of [item.name, item.folder, item.testCommand ?? "", ...(item.dependsOn ?? [])]) oneLine(definition, text, "must hold names, folders, and commands of one line without control characters");
+    for (const text of [item.name, item.folder, item.testCommand ?? ""]) oneLine(definition, text, "must hold names, folders, and commands of one line without control characters");
     if (!COMPONENT_NAME.test(item.name) || !portableRepositoryName(item.name)) throw refuse(definition, "repository_name", `name each component with ${NAME_RULE}, not ${JSON.stringify(item.name)}`);
     if (Object.hasOwn(mapping, item.name)) throw refuse(definition, "component_invalid", `declare the component ${item.name} only once`);
     relativePath(definition, item.folder);
     const fields: Record<string, EditValue> = { folder: item.folder };
     if (typeof item.testCommand === "string" && item.testCommand.trim() !== "") fields.testCommand = item.testCommand;
-    if (item.dependsOn?.length) fields.dependsOn = [...item.dependsOn];
     mapping[item.name] = fields;
   }
   return mapping;
+}
+
+// The runtime dependencies setting is a list of { component, dependsOn, file, evidence }, each a string, whose file is a project-relative path
+// and whose evidence is one line of 1 to 200 characters; checkConfiguration checks the components it names against the declaration. The empty list reads as null.
+function checkRuntimeShape(definition: RuleDefinition, value: unknown): EditValue {
+  if (value === null) return null;
+  const shape = (item: any) => item !== null && typeof item === "object" && !Array.isArray(item)
+    && RUNTIME_FIELDS.every((key) => typeof item[key] === "string") && Object.keys(item).every((key) => (RUNTIME_FIELDS as readonly string[]).includes(key));
+  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { component, dependsOn, file, evidence } or null");
+  const items: Record<string, string>[] = [];
+  for (const item of value as RuntimeDependencyValue[]) {
+    const entry = JSON.stringify(item);
+    const invalid = (reason: string) => refuse(definition, "runtime_dependency", `holds ${entry}, ${reason}`);
+    for (const key of ["component", "dependsOn", "file"] as const) if (item[key].trim() === "" || CONTROL.test(item[key])) throw invalid(`whose ${key} must be one line that is not empty`);
+    const file = item.file.trim().replaceAll("\\", "/");
+    const normalized = path.posix.normalize(file);
+    if (path.posix.isAbsolute(normalized) || /^[A-Za-z]:/.test(file) || normalized === ".." || normalized.startsWith("../") || normalized === ".") throw invalid("whose file must be a path relative to the project root that stays inside it");
+    if (item.evidence.trim() === "" || item.evidence.length > EVIDENCE_MAX || CONTROL.test(item.evidence)) throw invalid(`whose evidence must be one line of 1 to ${EVIDENCE_MAX} characters`);
+    items.push({ component: item.component, dependsOn: item.dependsOn, file: item.file, evidence: item.evidence });
+  }
+  return items.length ? items : null;
+}
+
+// Each runtime dependency of a configuration names two different components of this repository, bare or as <repository>/<component>, and a file that its component owns.
+function checkRuntimeDependencies(data: Record<string, unknown>, definition: RuleDefinition) {
+  const entries = data.runtimeDependencies;
+  if (!Array.isArray(entries) || !entries.length) return;
+  let declaration;
+  try {
+    declaration = readComponents({ format: "yaml", yaml: { data } });
+  } catch (error) {
+    if (!(error instanceof ComponentError)) throw error;
+    throw new SettingError(definition.key, error.code, `${error.message} (${error.code})`);
+  }
+  for (const item of entries as RuntimeDependencyValue[]) {
+    const invalid = (reason: string) => refuse(definition, "runtime_dependency", `holds ${JSON.stringify(item)}, ${reason}`);
+    const component = findComponent(declaration, item.component);
+    const dependsOn = findComponent(declaration, item.dependsOn);
+    if (component === null) throw invalid(`whose component ${JSON.stringify(item.component)} names no component of the repository ${declaration.repository}`);
+    if (dependsOn === null) throw invalid(`whose dependsOn ${JSON.stringify(item.dependsOn)} names no component of the repository ${declaration.repository}`);
+    if (component.identity === dependsOn.identity) throw invalid("whose component and dependsOn name the same component");
+    const file = path.posix.normalize(item.file.trim().replaceAll("\\", "/"));
+    if (componentOf(declaration, file).identity !== component.identity) throw invalid(`whose file ${JSON.stringify(item.file)} does not belong to the component ${component.identity}`);
+  }
 }
 
 /**
@@ -157,6 +206,8 @@ export function checkConfiguration(data: Record<string, unknown>, changed: reado
     const definition = changed.find((item) => dotted === item.key || dotted.startsWith(`${item.key}.`) || item.key.startsWith(`${dotted}.`)) ?? changed.at(-1)!;
     throw new SettingError(definition.key, found.rule, `${definition.label} (${definition.key}) would break the configuration schema: ${found.message.replace(/\s*\(\w+\)\.$/, "")} (${found.rule}).`);
   }
+  const runtime = changed.find((item) => item.kind === "runtimeDependencies");
+  if (runtime) checkRuntimeDependencies(data, runtime);
   const declaring = changed.find((item) => ["components", "sharedPaths", "repository"].includes(item.key));
   if (!declaring) return;
   try {

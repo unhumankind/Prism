@@ -1,6 +1,7 @@
 import { lstat, mkdir, open, readFile, readlink, symlink, writeFile, chmod, copyFile } from "node:fs/promises";
 import path from "node:path";
-import { crc32, gunzipSync, inflateRawSync } from "node:zlib";
+import * as zlib from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
 import { Bzip2Error, bunzip2InWorker } from "./bzip2.mjs";
 
 // Unpacking a registry agent's archive into its version folder with Node's own zlib, running nothing from it.
@@ -15,6 +16,26 @@ export class ArchiveError extends Error {
     super(message);
     this.name = "ArchiveError";
   }
+}
+
+// zlib.crc32 exists only from Node 20.15 and 22.2, and a named import of it stops this module, and every hook and server that imports it,
+// from loading on an older Node, so it is read when a checksum is needed, with a table-based CRC-32 where Node has none.
+let crc32Table: Uint32Array | null = null;
+
+/** The CRC-32 of a zip entry's data, as zlib.crc32 gives it, computed here when Node has no zlib.crc32. */
+export function crc32Of(data: Uint8Array, native: ((data: Uint8Array) => number) | undefined = (zlib as any).crc32) {
+  if (typeof native === "function") return native(data);
+  if (!crc32Table) {
+    crc32Table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crc32Table[n] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i++) crc = crc32Table[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 interface Entry { name: string; kind: "file" | "directory" | "symlink" | "hardlink"; mode: number; data?: Buffer; target?: string }
@@ -312,7 +333,7 @@ export function zipEntries(zip: Buffer): Entry[] {
       if (error instanceof ArchiveError) throw error;
       throw refuse(`The archive entry ${JSON.stringify(name)} cannot be unpacked.`);
     }
-    if (data.length !== size || crc32(data) !== sum) throw refuse(`The archive entry ${JSON.stringify(name)} does not match its checksum.`);
+    if (data.length !== size || crc32Of(data) !== sum) throw refuse(`The archive entry ${JSON.stringify(name)} does not match its checksum.`);
     if (type === S_IFLNK) entries.push({ name, kind: "symlink", mode: 0o777, target: data.toString("utf8") });
     else entries.push({ name, kind: "file", mode: unixMode & 0o777 || 0o644, data });
   }

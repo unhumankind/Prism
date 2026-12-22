@@ -164,6 +164,15 @@ export async function renameWhenFree(from: string, to: string, { renameFile = re
   }
 }
 
+// Observers of every atomic write, such as the store read layer, which moves a store to a new revision when one of its files is replaced.
+const atomicWriteObservers = new Set<(target: string) => void>();
+
+/** Calls observer with the path of each file that writeAtomically replaced or tried to replace, and returns a function that stops it. */
+export function observeAtomicWrites(observer: (target: string) => void) {
+  atomicWriteObservers.add(observer);
+  return () => { atomicWriteObservers.delete(observer); };
+}
+
 export interface AtomicWriteOptions { renameFile?: (from: string, to: string) => Promise<void>; mode?: number; beforeTemporary?: (path: string) => Promise<void>; afterTemporary?: (path: string) => Promise<void> }
 
 export async function writeAtomically(artifactPath: string, contents: string | Uint8Array, { renameFile = renameWhenFree, mode: requestedMode, beforeTemporary, afterTemporary }: AtomicWriteOptions = {}) {
@@ -188,7 +197,13 @@ export async function writeAtomically(artifactPath: string, contents: string | U
     } finally {
       await handle.close();
     }
-    await renameFile(temporaryPath, artifactPath);
+    try { await renameFile(temporaryPath, artifactPath); }
+    finally {
+      // A rename that failed may still have replaced the file, as a retried rename can, so observers hear of every attempt.
+      for (const observer of atomicWriteObservers) {
+        try { observer(artifactPath); } catch {}
+      }
+    }
     committed = true;
   } finally {
     try {

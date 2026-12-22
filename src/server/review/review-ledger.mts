@@ -184,7 +184,10 @@ async function assertReviewMayContinue(input: SliceInput, review: ReviewRecord, 
   const stops = gate?.kind === "decision" ? ["return-to-design", "accept-deferred"].find(option => gateChose(gate, option)) : undefined;
   if (stops) throw conservationError("gate_blocked", `The decision gate ${gate!.id} chose ${stops}, so it does not allow another review wave.`);
   const asked = gate?.askedAt ?? "", lastStart = waves.at(-1)?.startedAt ?? acceptedAt;
-  if (!gate || gate.kind !== "decision" || gate.slice !== input.slice || !(gate.answer || gate.closedAt) || asked < lastStart) throw conservationError("gate_blocked", `afterGate must name a decision gate for slice ${input.slice} that was asked after the last review wave started and that the user answered.`);
+  // Only an answer allows another wave: the person's answer in a review app, or a closed gate's recorded choice, which only their quoted answer or a decision that
+  // autonomy made carries, never an agent's closing without an answer or the person's withdrawal.
+  const answered = Boolean(gate?.answer) || typeof gate?.choice === "string";
+  if (!gate || gate.kind !== "decision" || gate.slice !== input.slice || !answered || asked < lastStart) throw conservationError("gate_blocked", `afterGate must name a decision gate for slice ${input.slice} that was asked after the last review wave started and that the user answered; a gate that an agent closed without an answer, or that the person withdrew, allows no wave.`);
 }
 
 // Returning to design blocks the slice exactly as a contract defect report does, with each unresolved finding as a defect the revised contract answers.
@@ -348,6 +351,17 @@ function assertDeferrals(review: ReviewRecord) {
   });
   if (errors.length) throw conservationError("validation_failed", `The review record holds deferrals that accept_wave did not write: ${describeErrors(errors)}`, { errors });
 }
+/** The review record that bytes hold, checked as loadReview checks it; throws when it is no valid review record. */
+export function readReviewBytes(bytes: Buffer | string) {
+  const document = parseStoreJson(Buffer.isBuffer(bytes) ? bytes.toString() : bytes) as ReviewRecord;
+  assertInput(recordSchema, document);
+  assertDeferrals(document);
+  return document;
+}
+
+/** The bytes that a review record is written as. */
+export const reviewContents = (review: ReviewRecord) => canonical(review) + "\n";
+
 export async function loadReview(projectRoot: string, initiative: string, slice: string) {
   const resolved = await locateRecord(projectRoot, { kind: "review", initiative, slice });
   try {

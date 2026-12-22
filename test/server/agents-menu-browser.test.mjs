@@ -184,7 +184,8 @@ test("§18 Answer opens the waited question in Attention, and Open shows the fai
 });
 
 test("headless-run-questions §15 the button marks a session that ended without a result with an info badge between failed and waiting, and its menu Answer opens the no-result gate", { skip, timeout: 120000 }, async (t) => {
-  const { archiveProject, pageOpener } = await import("./fixtures/archived-launches.mjs");
+  const { archiveProject } = await import("./fixtures/archived-launches.mjs");
+  const { pageOpener } = await import("./fixtures/archived-launches-browser.mjs");
   const s = await archiveProject(t);
   const waiting = await s.launch("waiting");
   const unresolved = await s.launch("ended-without-result", { host: "codex", label: "Codex", message: null });

@@ -3,8 +3,8 @@
 // the notes whose text is gone after the document, and on a phone every note inline under its block.
 // Every change goes through the review app's note actions, and the page reads the notes again after each one.
 import { escapeHtml, plural } from "./util.js";
-import { createActionList } from "./actions.js";
 import { agoText } from "../kit/claim-time.js";
+import { applyListedAction } from "./actions.js";
 
 const NARROW = "(max-width: 720px)";
 
@@ -134,7 +134,8 @@ let hoverTimer = 0;
 let hideTimer = 0;
 // The layer that holds the notes' popovers, outside the page area, so a popover never holds the page's redraws and is kept across them.
 let layer: HTMLElement | null = null;
-let active: Controller | null = null;
+// One controller per place that shows notes: the page's tab, and the side panel beside it.
+const actives: Map<Place, Controller> = new Map();
 // The person applying, once a note shows who that is, and the files whose notes were already asked.
 let me: { name: string; host: string } | null = null;
 const triedMe = new Set<string>();
@@ -147,11 +148,13 @@ function popoverLayer() {
   return layer;
 }
 
-/** Closes the notes of the page showing, keeping what is open and every unsent text in the view state, so the next drawing of the same file opens them again. */
-export function closeDocumentNotes() {
-  active?.teardown();
-  active = null;
+/** Closes the notes of one place, the page or the side panel, keeping what is open and every unsent text in its view state, so the next drawing of the same file opens them again. */
+export function closeDocumentNotes(place: Place = "page") {
+  actives.get(place)?.teardown();
+  actives.delete(place);
 }
+
+type Place = "page" | "panel";
 
 type Options = {
   path: string;
@@ -164,6 +167,12 @@ type Options = {
   openRef: (ref: string) => void;
   // The agent sessions a mention may name, each with its holder id, as the review server serves them to the mention picker alone.
   mentionSessions?: () => Promise<any[]>;
+  // Where the notes show: the page's tab, by default, or the side panel, whose controller lives beside the page's.
+  place?: Place;
+  // "narrow" draws the notes in the flow under their blocks at every window width, as a phone does; without it the window's width decides.
+  layout?: "narrow";
+  // The element that scrolls the notes' document, when it is not the page, so stepping to a note scrolls only it.
+  scroller?: HTMLElement | null;
   // Notes that the page supplies beside the stored ones, such as Prism's questions about a format migration's proposed file.
   supplied?: SuppliedNote[];
 };
@@ -176,19 +185,50 @@ type Options = {
  */
 export type SuppliedNote = { id: string; block: number | null; type: "question" | "comment"; state: "open" | "addressed"; author: any; at: string | null; text: string; body?: () => Node[] };
 
+// The Goes to field of each waiting question's answer, by its note-gate target, or null where the answer lists none, kept across redraws so a
+// question draws its Goes to line at once, and read again once it is this old; a question's popover waits this long at most for its first reading.
+type GateListing = { goesTo: any | null; at: number };
+const LISTING_FRESH_MS = 3000;
+const LISTING_WAIT_MS = 4000;
+const gateListings = new Map<string, GateListing>();
+const loadingListings = new Map<string, Promise<GateListing | null>>();
+
+// The Goes to targets of the agent sessions that a reply or note reaches, as /api/note-targets lists them by target and sessions, read again once they are this old;
+// a composer draws the last read at once and the fresh one when it comes.
+type TargetsRead = { sessions: any[]; at: number };
+const TARGETS_FRESH_MS = 3000;
+const targetReads = new Map<string, TargetsRead>();
+const loadingTargets = new Map<string, Promise<TargetsRead | null>>();
+const targetsKey = (target: string, sessions: string[]) => `${target}|${sessions.join(",")}`;
+// The harness that a targets read last named for each session, kept when a sent reply forgets the reads, so its status line names the harness at once.
+const namedHarnesses = new Map<string, string>();
+// The note.continue action of each pending session delivery, or null, by its target, state, and time, so a redraw draws its status line at once.
+const continueListings = new Map<string, any>();
+
 // The sessions the picker lists, kept across redraws so a reopened composer lists them at once, and read again once they are this old.
 const SESSIONS_FRESH_MS = 15000;
 let mentionSessions: Promise<any[]> | null = null;
 let sessionsReadAt = 0;
 let knownSessions: any[] = [];
 
-/** Draws the notes of a store artifact on its page: the document's prism-doc, the header's navigator, and the notes after the document or the view. */
+/** Draws the notes of a store artifact in its place: the document's prism-doc, the navigator, and the notes after the document or the view; another place's notes stay as they are. */
 export function mountDocumentNotes(options: Options) {
-  closeDocumentNotes();
+  const place = options.place ?? "page";
+  closeDocumentNotes(place);
   const controller = new Controller(options);
-  active = controller;
+  actives.set(place, controller);
   controller.mount();
   return controller;
+}
+
+// Marks a send hint `shortened` while its two-line clamp cuts its text, so the kit tooltip shows the whole hint and a keyboard user reaches it by Tab.
+function clampedHint(hint: any) {
+  requestAnimationFrame(() => {
+    const cut = hint.isConnected && hint.scrollHeight > hint.clientHeight + 1;
+    hint.toggleAttribute("shortened", cut);
+    if (cut) hint.setAttribute("tabindex", "0");
+    else hint.removeAttribute("tabindex");
+  });
 }
 
 class Controller {
@@ -205,6 +245,7 @@ class Controller {
   composers: Map<string, HTMLElement> = new Map();
   selectionTimer = 0;
   pointerInPopover = false;
+  crossLive: HTMLElement | null = null;
 
   constructor(options: Options) {
     this.options = options;
@@ -217,7 +258,15 @@ class Controller {
     this.notes = [...(options.data.artifact?.notes ?? []), ...supplied];
     this.doc = options.root.querySelector("prism-doc[notes]");
     this.view = (options.state.notes ??= { open: null, current: null, expanded: [], earlier: [], folded: {}, drafts: {}, tapped: null, phoneComposer: null });
-    this.narrow = narrow();
+    this.narrow = options.layout === "narrow" || narrow();
+  }
+
+  get place(): Place {
+    return this.options.place ?? "page";
+  }
+
+  get active() {
+    return actives.get(this.place) === this;
   }
 
   get artifact() {
@@ -294,6 +343,9 @@ class Controller {
 
   mount() {
     this.loadRoadmap();
+    for (const note of this.notes) if (note.gate?.status === "pending") void this.loadListing(note.gate.id);
+    // A status line names the harness that continued a reply, which the targets read of the note's agent names.
+    for (const note of this.notes) if (this.authorSession(note) && (note.replies ?? []).some((reply: any) => (reply.deliveries ?? []).some((delivery: any) => delivery.session && delivery.state !== "pending")) && !targetReads.has(targetsKey(this.target(note.id), []))) void this.loadTargets(this.target(note.id), []);
     void this.learnMe();
     this.drawHeader();
     if (this.doc) {
@@ -302,6 +354,7 @@ class Controller {
       if (this.narrow) this.drawInline();
     }
     this.drawAfter();
+    if (this.narrow) this.mountCrossLive();
     this.drawSupplied();
     this.bindDocument();
     if (!this.narrow) this.reopen();
@@ -314,6 +367,8 @@ class Controller {
     for (const [target, type, listener, capture] of this.listeners) target.removeEventListener(type, listener, capture);
     this.listeners = [];
     hideHoverCard(true);
+    this.crossLive?.remove();
+    this.crossLive = null;
   }
 
   on(target: EventTarget, type: string, listener: any, capture?: any) {
@@ -331,9 +386,9 @@ class Controller {
       const entity = await this.options.fetchJson("./api/entity?ref=roadmap");
       for (const item of entity?.data?.items ?? []) this.roadmap.set(item.id, item.title ?? item.id);
     } catch { /* Without the roadmap, work items show by id. */ }
-    if (!ids.size || active !== this) return;
+    if (!ids.size || !this.active) return;
     // Names that arrive after the notes were drawn replace the ids they showed.
-    for (const element of document.querySelectorAll("[data-item-title]")) {
+    for (const element of this.options.root.querySelectorAll("[data-item-title]")) {
       const id = (element as HTMLElement).dataset.itemTitle!;
       if (this.roadmap.has(id)) element.textContent = this.roadmap.get(id)!;
     }
@@ -397,14 +452,40 @@ class Controller {
     const nav = this.options.root.querySelector("prism-note-nav");
     nav?.setAttribute("index", String(next + 1));
     if (!this.placed(note) || this.narrow || this.isFile()) {
-      const element = document.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`) as HTMLElement | null;
-      element?.scrollIntoView({ block: "center" });
+      const element = this.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`) as HTMLElement | null;
+      if (element) this.reveal(element);
       if (element) { element.tabIndex = -1; element.focus({ preventScroll: true }); }
       return;
     }
     const anchor = this.anchorOf(note);
     (anchor instanceof Range ? anchor.startContainer.parentElement : anchor)?.scrollIntoView?.({ block: "center" });
     this.openNotes([note.id]);
+  }
+
+  /** Lands on a note: expands it, makes it the navigator's current note, and focuses it without scrolling, returning its element, or null when the notes hold no such note. */
+  land(id: string) {
+    const note = this.notes.find((each) => each.id === id);
+    const element = note ? this.options.root.querySelector(`prism-note[data-note="${CSS.escape(id)}"]`) as HTMLElement | null : null;
+    if (!element) return null;
+    if (!this.view.expanded.includes(id)) this.view.expanded.push(id);
+    element.removeAttribute("collapsed");
+    this.view.current = id;
+    this.drawHeaderIndex();
+    element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+    return element;
+  }
+
+  // Centers an element in the notes' own scroller, which leaves the page where it is, or in the page when the notes have none.
+  reveal(element: HTMLElement) {
+    const scroller = this.options.scroller;
+    if (!scroller) {
+      element.scrollIntoView({ block: "center" });
+      return;
+    }
+    const outer = scroller.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    scroller.scrollTop += box.top - outer.top - Math.max(0, (outer.height - box.height) / 2);
   }
 
   // ---------- Highlights, markers, and block buttons ----------
@@ -520,13 +601,16 @@ class Controller {
     this.on(document, "selectionchange", () => this.onSelectionChange());
     this.on(document, "keydown", (event: any) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Escape in another place's composer belongs to that place.
+      if (event.target?.closest?.("[data-composer]") && !this.options.root.contains(event.target) && ![...this.popovers.values()].some((popover) => popover.contains(event.target))) return;
       if (this.popovers.size && ![...this.popovers.values()].some((popover) => popover.contains(document.activeElement))) {
         this.closePopovers();
         globalThis.getSelection?.()?.removeAllRanges();
       }
     });
+    // Only notes whose layout follows the window draw again when it crosses the phone width.
     this.on(globalThis, "resize", () => {
-      if (narrow() !== this.narrow) this.options.refresh();
+      if (this.options.layout !== "narrow" && narrow() !== this.narrow) this.options.refresh();
     });
   }
 
@@ -535,6 +619,8 @@ class Controller {
     if (selection && !selection.isCollapsed) return;
     if (event.target.closest("a, prism-button, button, prism-note, .note-inline, prism-note-marker")) return;
     const block = event.target.closest("[data-block]");
+    // A press elsewhere in the document removes the message about a selection across blocks.
+    this.clearCross();
     if (this.narrow) {
       // A tap on a block shows its Note on this block button.
       for (const tapped of this.doc!.querySelectorAll("[data-noting]")) if (tapped !== block) tapped.removeAttribute("data-noting");
@@ -563,6 +649,7 @@ class Controller {
     requestAnimationFrame(() => {
       const range = this.selectionInDoc();
       if (!range) return;
+      this.clearCross();
       const element = (node: Node) => (node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement)?.closest("[data-block]") ?? null;
       const from = element(range.startContainer);
       const to = element(range.endContainer);
@@ -665,8 +752,19 @@ class Controller {
     }
   }
 
+  // A waiting question's popover opens once its answer listing is read, so it shows its Goes to line from the start.
   openNotes(ids: string[]) {
     if (this.narrow) return;
+    const unread = this.notes.filter((note) => ids.includes(note.id) && note.gate?.status === "pending" && !gateListings.has(this.gateTarget(note.gate.id)));
+    if (!unread.length || !this.options.actionApi) return this.showNotes(ids);
+    this.view.open = { kind: "notes", ids };
+    const read = Promise.all(unread.map((note) => this.loadListing(note.gate.id)));
+    void Promise.race([read, new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]).then(() => {
+      if (this.active && this.view.open?.kind === "notes" && this.view.open.ids.join() === ids.join()) this.showNotes(ids);
+    });
+  }
+
+  showNotes(ids: string[]) {
     this.closePopovers();
     const notes = ids.map((id) => this.notes.find((note) => note.id === id)).filter((note) => note && this.placed(note));
     if (!notes.length) return;
@@ -677,8 +775,8 @@ class Controller {
     for (const note of notes) {
       const popover = this.popover(`note:${note.id}`, `${note.type === "question" ? "Question" : "Note"} on ${this.noteSection(note)}`);
       popover.append(this.noteElement(note, { popover: true }));
-      // A supplied note takes no reply, since no session waits on it.
-      if (!note.supplied) popover.append(this.replyComposer(note, { slot: "foot" }));
+      // A supplied note takes no reply, since no session waits on it, and a waiting question takes its answer inside its note.
+      if (!note.supplied && note.gate?.status !== "pending") this.footComposer(note, popover);
       const anchor = this.anchorOf(note);
       if (!anchor) { this.popovers.delete(`note:${note.id}`); popover.remove(); continue; }
       popover.anchorTo(anchor, this.column());
@@ -686,6 +784,16 @@ class Controller {
       if (note.replies?.length) requestAnimationFrame(() => { const body = popover.querySelector(".prism-popover-body"); if (body) body.scrollTop = body.scrollHeight; });
     }
     this.markCurrent();
+  }
+
+  // The reply box at a popover's foot; an agent's note's shows once its reply targets are read, so its Goes to line shows from the start.
+  footComposer(note: any, popover: HTMLElement) {
+    const target = this.target(note.id);
+    const append = () => {
+      if (popover.isConnected && !popover.querySelector(`[data-composer="reply:${CSS.escape(note.id)}"]`)) popover.append(this.replyComposer(note, { slot: "foot" }));
+    };
+    if (!this.authorSession(note) || targetReads.has(targetsKey(target, [])) || !this.options.actionApi) return append();
+    void Promise.race([this.loadTargets(target, []), new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]).then(append);
   }
 
   drawHeaderIndex() {
@@ -709,7 +817,7 @@ class Controller {
   }
 
   openCross(range: Range) {
-    if (this.narrow) return;
+    if (this.narrow) return this.showCrossInline(range);
     this.closePopovers();
     this.view.open = { kind: "cross" };
     const popover = this.popover("cross", "New note");
@@ -717,8 +825,47 @@ class Controller {
     popover.anchorTo(range.cloneRange(), this.column());
   }
 
+  // The live region that announces the message about a selection across blocks: it is in the page, empty, before any message, so assistive technology announces the text it gets.
+  // It sits right after the notes' root rather than in it, so a drawing of the document again does not replace it and it never joins a selection there.
+  // It stays in the same container as the document, so it is exposed wherever the document is, also in the phone's modal bottom sheet, which makes the rest of the page inert.
+  mountCrossLive() {
+    this.crossLive?.remove();
+    this.crossLive = make("div", { class: "sr-only", role: "status", "data-note-cross-live": this.place });
+    if (this.options.root.parentElement) this.options.root.after(this.crossLive);
+    else document.body.append(this.crossLive);
+  }
+
+  // In the narrow layout a selection across blocks says so in the flow, right after the block where it starts, and opens no composer.
+  // The message stays out of the selection, which it sits inside: it is drawn unselectable, so it is neither painted as selected nor copied with it.
+  showCrossInline(range: Range) {
+    const start = range.startContainer;
+    const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("[data-block]");
+    if (!block || !this.doc?.contains(block)) return;
+    this.clearCross();
+    const text = "A note covers words within one block.";
+    const hint = "Select words inside one block, or use Note on this block to note it whole.";
+    const message = make("div", { class: "note-cross", "data-note-cross": "" },
+      make("p", { class: "note-cross-message" }, text),
+      make("p", { class: "note-overlay-hint" }, hint));
+    block.after(message);
+    // The region was emptied above, so its new text is a change it announces, also when the same message shows again.
+    const live = this.crossLive;
+    if (live) requestAnimationFrame(() => { if (message.isConnected && live.isConnected) live.textContent = `${text} ${hint}`; });
+  }
+
+  clearCross() {
+    for (const message of this.options.root.querySelectorAll("[data-note-cross]")) message.remove();
+    if (this.crossLive) this.crossLive.textContent = "";
+  }
+
   // A new note on a block, or on words within it: a popover on a wide window, inline under the block on a phone.
   startNote(index: number, words: { text: string; start: number } | null, range: Range | null = null) {
+    this.clearCross();
+    if ((this.narrow || this.isFile()) && this.sameComposer(index, words)) {
+      // The selection that opened this composer settles again; the composer and its text stay as they are.
+      this.view.open = { kind: "new", block: index, words };
+      return;
+    }
     this.view.open = { kind: "new", block: index, words };
     if (this.narrow || this.isFile()) {
       this.view.phoneComposer = { block: index, words };
@@ -878,6 +1025,7 @@ class Controller {
     const element: any = make("prism-note", { type: note.type === "question" ? "question" : "comment", state: note.state, "data-note": note.id });
     if (status === "changed") element.setAttribute("changed", "");
     if (status === "gone") element.setAttribute("gone", "");
+    if (note.gate?.status === "answered") element.setAttribute("answered", this.answerLabel(note.gate) ?? "Answered");
     if (collapsible && note.state === "addressed" && !this.view.expanded.includes(note.id)) element.setAttribute("collapsed", "");
     element.addEventListener("toggle", (event: any) => {
       if (event.detail?.open && !this.view.expanded.includes(note.id)) this.view.expanded.push(note.id);
@@ -895,15 +1043,16 @@ class Controller {
       else if (note.carriedOver) earlier.append(make("p", {}, `Line ${note.carriedOver.line} of a version that the record store no longer holds`));
       if (earlier.childNodes.length) element.append(earlier);
     }
-    element.append(this.textElement(note.text, note.mentions ?? [], note.deliveries ?? []));
-    if (note.gate) element.append(this.gateElement(note));
+    element.append(this.textElement(note.text, note.mentions ?? [], note.deliveries ?? []), ...this.statusLines(note));
+    if (note.gate && note.gate.status !== "answered") element.append(this.gateElement(note));
     element.append(...this.earlierTexts(note, note.id));
     const sent = this.sentTo(note);
     if (sent) element.append(sent);
     element.append(this.thread(note));
     const actions = make("div", { slot: "actions" });
     const mine = this.isMine(note.author);
-    if (!popover || note.state === "addressed") {
+    const waiting = note.gate?.status === "pending";
+    if (!waiting && (!popover || note.state === "addressed")) {
       if (note.state === "open") {
         if (!popover) {
           const reply = button("Reply");
@@ -919,7 +1068,8 @@ class Controller {
       actions.append(edit);
     }
     if (actions.childNodes.length) element.append(actions);
-    if (!popover && this.view.phoneReply === note.id) element.append(this.replyComposer(note, { slot: "composer", inline: true }));
+    if (waiting) element.append(this.answerComposer(note));
+    else if (!popover && this.view.phoneReply === note.id) element.append(this.replyComposer(note, { slot: "composer", inline: true }));
     return element;
   }
 
@@ -928,55 +1078,251 @@ class Controller {
     return `${this.target().replace(/^artifact:/, "note-gate:")}#${gate}`;
   }
 
-  // A question's gate inside its note: the agent's recommendation, and the gate's answer controls while it waits, or the answer it got.
+  // A question's gate inside its note: the agent's recommendation and, while it waits, its options as one single choice of chips with what the
+  // chosen one changes; a withdrawn question says so. The gate's context stays with its card on Attention.
   gateElement(note: any) {
     const gate = note.gate;
-    const box = make("div", { class: "note-gate", "data-note-gate": gate.id });
-    const label = (choice: string | null) => gate.options?.find((option: any) => option.id === choice)?.label ?? choice;
-    if (gate.context) box.append(make("p", { class: "note-gate-context" }, gate.context));
+    const box = make("div", { class: "note-gate is-conversation", "data-note-gate": gate.id });
+    const option = (id: string | null) => gate.options?.find((item: any) => item.id === id) ?? null;
+    if (gate.status === "withdrawn" && gate.context) box.append(make("p", { class: "note-gate-context" }, gate.context));
     if (gate.recommended?.reason) {
-      const pick = gate.recommended.option ? label(gate.recommended.option) : null;
-      box.append(make("p", { class: "note-gate-recommended" }, make("prism-icon", { name: "info", size: "xs" }), make("span", {}, make("strong", {}, "Recommended: "), pick ? `${pick}, because ${gate.recommended.reason}` : gate.recommended.reason)));
-    }
-    if (gate.status === "answered") {
-      const answer = gate.answer;
-      box.append(make("p", { class: "note-gate-answer" }, make("strong", {}, "Answered: "), [answer.choice ? label(answer.choice) : null, answer.note].filter(Boolean).join(". "), ` by ${answer.by?.name ?? "a person"}`));
-      return box;
+      const pick = option(gate.recommended.option ?? null)?.label ?? null;
+      box.append(make("p", { class: "note-gate-recommended" }, make("prism-icon", { name: "info", size: "xs", "aria-hidden": "true" }), make("span", {}, make("strong", {}, "Recommended: "), pick ? `${pick}, because ${gate.recommended.reason}` : gate.recommended.reason)));
     }
     if (gate.status === "withdrawn") {
       box.append(make("p", { class: "note-gate-answer" }, `Withdrawn without an answer by ${gate.withdrawn?.by?.name ?? "a person"}`));
       return box;
     }
-    const form = make("div", { class: "note-gate-form" });
-    box.append(form);
-    if (this.options.actionApi) {
-      const list = createActionList({
-        root: form,
-        targets: [this.gateTarget(gate.id)],
-        api: this.options.actionApi,
-        drafts: (this.view.answerDrafts ??= {}),
-        groups: ["Question"],
-        actions: ["gate.answer"],
-        notice: false,
-        emptyText: "This question takes no answer here.",
-        form: {
-          heading: "Your answer",
-          // The popover draws no Goes to picker, so its answer goes where Goes to is preset, as Attention's card shows.
-          hidden: ["goesTo"],
-          wording: (_action: any, state: any) => ({
-            field: { note: { label: state.input.choice ? "Note, optional" : "Note", placeholder: state.input.choice ? "" : "Your answer in words" } },
-            submit: { label: "Send answer", variant: "primary" },
-            hint: state.ready ? "Your answer marks this question addressed." : state.hint,
-            ready: state.ready
-          })
-        },
-        onApplied: () => this.options.refresh(),
-        onRefused: (_action: any, result: any) => result.reason ?? result.message ?? "The answer was not recorded."
-      });
-      // The answer controls arrive after the popover opened, so it is placed again once they are drawn and stays inside the window.
-      Promise.resolve((list as any)?.loaded).then(() => requestAnimationFrame(() => (box.closest("prism-popover") as any)?.place?.()), () => {});
+    if (!gate.options?.length) return box;
+    const picks = (this.view.answerChoice ??= {});
+    const chips: any = make("prism-chip-choice", { label: "Answer options", ...(picks[gate.id] ? { value: picks[gate.id] } : {}) });
+    for (const item of gate.options) {
+      chips.append(make("prism-chip", { value: item.id, tip: item.consequence ?? "" }, item.label));
     }
+    const consequence = make("p", { class: "note-gate-consequence" });
+    const show = () => {
+      consequence.textContent = option(picks[gate.id] ?? null)?.consequence ?? "";
+      consequence.hidden = !consequence.textContent;
+    };
+    chips.addEventListener("change", (event: any) => {
+      picks[gate.id] = event.detail?.value ?? null;
+      show();
+    });
+    show();
+    box.append(chips, consequence);
     return box;
+  }
+
+  // The label of an answered question's chosen option, or null for an answer in words alone.
+  answerLabel(gate: any) {
+    const choice = gate.answer?.choice ?? null;
+    return choice ? gate.options?.find((item: any) => item.id === choice)?.label ?? choice : null;
+  }
+
+  // Reads a waiting question's answer listing once it is older than LISTING_FRESH_MS, and gives each drawn Answer composer of it the Goes to line it lists.
+  loadListing(gate: string): Promise<GateListing | null> {
+    const target = this.gateTarget(gate);
+    const known = gateListings.get(target);
+    if (!this.options.actionApi) return Promise.resolve(null);
+    if (known && Date.now() - known.at < LISTING_FRESH_MS) return Promise.resolve(known);
+    let loading = loadingListings.get(target);
+    if (!loading) {
+      loading = Promise.resolve(this.options.actionApi.list(target)).then((listing: any) => {
+        const action = (listing?.actions ?? []).find((item: any) => item.id === "gate.answer");
+        if (!action) return null;
+        const entry = { goesTo: action.fields?.find((field: any) => field.name === "goesTo" && Array.isArray(field.options)) ?? null, at: Date.now() };
+        gateListings.set(target, entry);
+        for (const composer of document.querySelectorAll(`[data-answer-target="${CSS.escape(target)}"]`)) (composer as any).fillGoesTo?.();
+        return entry;
+      }, () => null).finally(() => loadingListings.delete(target));
+      loadingListings.set(target, loading);
+    }
+    return loading;
+  }
+
+  // The holder id of the agent session that wrote a note, which a reply on it reaches, or null for a person's note.
+  authorSession(note: any): string | null {
+    return note?.author?.type === "agent" && typeof note.author.session === "string" ? note.author.session : null;
+  }
+
+  // Reads where a reply on a note, or a note on the artifact, would go for each agent session it reaches, once the last read is older than TARGETS_FRESH_MS.
+  loadTargets(target: string, sessions: string[]): Promise<TargetsRead | null> {
+    const key = targetsKey(target, sessions);
+    const known = targetReads.get(key);
+    if (known && Date.now() - known.at < TARGETS_FRESH_MS) return Promise.resolve(known);
+    let loading = loadingTargets.get(key);
+    if (!loading) {
+      const url = `./api/note-targets?target=${encodeURIComponent(target)}${sessions.length ? `&sessions=${encodeURIComponent(sessions.join(","))}` : ""}`;
+      loading = Promise.resolve(this.options.fetchJson(url)).then((json: any) => {
+        const entry = { sessions: Array.isArray(json?.sessions) ? json.sessions : [], at: Date.now() };
+        targetReads.set(key, entry);
+        for (const read of entry.sessions) if (typeof read?.session === "string") this.harnessOf(read.session);
+        this.renameStatuses();
+        return entry;
+      }, () => null).finally(() => loadingTargets.delete(key));
+      loadingTargets.set(key, loading);
+    }
+    return loading;
+  }
+
+  // Words each drawn status line again once a targets read names the harness of its session, which the line drew as the session before.
+  renameStatuses() {
+    for (const host of [this.options.root, ...this.popovers.values()]) {
+      for (const status of host.querySelectorAll("prism-note-status")) {
+        const delivery = (status as any).delivery;
+        const words = delivery ? this.statusWords(delivery) : null;
+        const text = status.firstChild;
+        if (words && text?.nodeType === Node.TEXT_NODE && text.textContent !== words) text.textContent = words;
+      }
+    }
+  }
+
+  // Forgets the reply targets read for a target, after a reply or note sent on it changed where the next one goes.
+  forgetTargets(target: string) {
+    for (const key of [...targetReads.keys()]) if (key.startsWith(`${target}|`)) targetReads.delete(key);
+  }
+
+  // The Goes to lines of a reply or note composer: one prism-goes-to for each agent session it reaches, as /api/note-targets lists them for target, the note's author
+  // when author names one and each session its text mentions; the chosen target's consequence of each is the send hint, which says how to mention while no session is reached.
+  // read(mentioned) follows the sessions the text mentions, and goesTo() gives each session's chosen target, as Reply and Add note send it.
+  goesToPlace(target: string, key: string, author: string | null) {
+    const places = (this.view.goesTo ??= {});
+    const slot = make("div", { class: "note-goes-to-slot" });
+    const hint = make("span", { class: "note-composer-hint" });
+    const lines = new Map<string, any>();
+    let entries: any[] = [];
+    let current: string | null = null;
+    const placeKey = (session: string) => `${key}:${session}`;
+    const showHint = () => {
+      if (!entries.length) {
+        hint.removeAttribute("data-send-hint");
+        clampedHint(hint);
+        hint.replaceChildren("Type ", make("prism-kbd", {}, "@"), " to mention");
+        return;
+      }
+      hint.setAttribute("data-send-hint", "");
+      hint.textContent = entries.map((entry) => lines.get(entry.session)?.consequence || entry.reason || "").filter(Boolean).join(" ");
+      clampedHint(hint);
+    };
+    const draw = (read: TargetsRead | null) => {
+      entries = read?.sessions ?? [];
+      for (const [session, line] of lines) {
+        if (entries.some((entry) => entry.session === session)) continue;
+        line.remove();
+        lines.delete(session);
+      }
+      for (const entry of entries) {
+        let line = lines.get(entry.session);
+        if (!line) {
+          line = make("prism-goes-to", { "data-session": entry.session });
+          line.addEventListener("change", () => { places[placeKey(entry.session)] = line.value; showHint(); });
+          lines.set(entry.session, line);
+        }
+        slot.append(line);
+        const options = Array.isArray(entry.options) ? entry.options : [];
+        line.targets = options;
+        const kept = options.find((option: any) => option.value === places[placeKey(entry.session)] && !option.reason);
+        line.value = kept ? kept.value : entry.preset ?? "";
+      }
+      slot.hidden = ![...lines.values()].some((line) => line.targets.length);
+      showHint();
+    };
+    const read = (mentioned: string[]) => {
+      const sessions = [...new Set(mentioned.filter((session) => session !== author))];
+      const wanted = targetsKey(target, sessions);
+      if (wanted === current) return;
+      current = wanted;
+      if (!author && !sessions.length) return draw(null);
+      draw(targetReads.get(wanted) ?? null);
+      void this.loadTargets(target, sessions).then((fresh) => { if (fresh && current === wanted) draw(fresh); });
+    };
+    const goesTo = () => {
+      const chosen: Record<string, string> = {};
+      for (const entry of entries) {
+        const value = lines.get(entry.session)?.value;
+        if (value && (entry.options ?? []).some((option: any) => option.value === value && !option.reason)) chosen[entry.session] = value;
+      }
+      return Object.keys(chosen).length ? chosen : null;
+    };
+    slot.hidden = true;
+    showHint();
+    return { slot, hint, read, goesTo };
+  }
+
+  // The harness of an agent session by its holder id, as the targets read for it name it on this computer, which take it from the session's asker record, or as the listed sessions do.
+  harnessOf(session: string) {
+    for (const read of targetReads.values()) {
+      const entry = read.sessions.find((item: any) => item.session === session);
+      const option = entry?.options?.find((item: any) => item.group === "asker" || item.group === "author" || item.group === "running");
+      const named = option?.kind === "now" ? String(option.label ?? "").replace(/ (waits on a gate|is open)$/, "") : String(option?.display ?? "").split(" · ")[0];
+      if (named) {
+        namedHarnesses.set(session, named);
+        return named;
+      }
+    }
+    return namedHarnesses.get(session) ?? knownSessions.find((listed) => listed.id === session)?.harness ?? "the session";
+  }
+
+  // What became of a reply or note sent to a session, as its status line says it: held for an answer, what continued it, who read it, why nothing continued it, or what it waits for.
+  statusWords(delivery: any) {
+    const harness = this.harnessOf(delivery.session);
+    const goesTo = delivery.goesTo ?? null;
+    const question = goesTo?.question ? `“${goesTo.question}”` : "its question";
+    const on = goesTo?.machine ? ` on ${goesTo.machine}` : "";
+    if (delivery.state === "pending" && goesTo?.kind === "with-answer") return `Goes with your answer to ${question}`;
+    if (delivery.state === "not-reached") return `Nothing continued it: ${delivery.reason ?? "Prism could not reach the session."}`;
+    if (delivery.state === "reached") return `Read by ${harness}`;
+    if (delivery.state === "delivered") {
+      if (goesTo?.kind === "with-answer") return `Went with your answer to ${question}`;
+      if (goesTo?.kind === "resume") return `Resumed ${harness}${on}`;
+      if (goesTo?.kind === "wake") return `Woke ${harness} in its cloud session`;
+      if (goesTo?.kind === "new-session") return `Started a new orchestration session${on}`;
+      return `Reached ${harness} ${delivery.reason ?? "with its next Prism call"}`;
+    }
+    return delivery.reason ?? `Sending it to ${harness}`;
+  }
+
+  // The status line of each session delivery of a note, or of one of its replies, together in one place, or nothing for one sent to no session.
+  statusLines(note: any, reply: any = null) {
+    const lines = ((reply ?? note).deliveries ?? []).filter((delivery: any) => typeof delivery.session === "string").map((delivery: any) => this.statusLine(note, reply, delivery));
+    return lines.length ? [make("div", { class: "note-statuses" }, ...lines)] : [];
+  }
+
+  // One delivery's status line: its state, or held for one that goes with an answer, its words, when it was continued, and for one that still waits, the delivery's
+  // note.continue as one button, Send now or Continue as the server labels it, which shows once its listing is read so the line never gains its button later.
+  statusLine(note: any, reply: any, delivery: any) {
+    const held = delivery.state === "pending" && delivery.goesTo?.kind === "with-answer";
+    const timed = (delivery.state === "delivered" || delivery.state === "reached") && delivery.at;
+    const status: any = make("prism-note-status", { state: held ? "held" : delivery.state, datetime: timed ? delivery.at : null, "data-session": delivery.session }, this.statusWords(delivery));
+    status.delivery = delivery;
+    // A pending delivery with no reason yet is still being sent, and the press that sends it draws the notes again once it is.
+    if (delivery.state !== "pending" || delivery.reason === null || !this.options.actionApi) return status;
+    const target = `${this.target(note.id).replace(/^note:/, "note-delivery:")}${reply ? `/${reply.id}` : ""}@${delivery.session}`;
+    const key = `${target}|${delivery.state}|${delivery.at ?? ""}`;
+    const show = (action: any) => {
+      status.hidden = false;
+      if (!action || action.available === false) return;
+      const control: any = make("prism-button", { size: "sm", variant: "ghost", slot: "action", text: typeof action.label === "string" ? action.label : "Continue" });
+      control.addEventListener("click", async () => {
+        if (control.hasAttribute("disabled")) return;
+        control.setAttribute("disabled", "");
+        const result = await applyListedAction(this.options.actionApi, { target, action: "note.continue", refusal: refusalText, missing: "This reply can no longer be continued from here." });
+        control.removeAttribute("disabled");
+        continueListings.delete(key);
+        if (!result.ok) this.options.actionApi.toast?.(result.message);
+        else this.options.refresh();
+      });
+      status.append(control);
+    };
+    if (continueListings.has(key)) show(continueListings.get(key));
+    else {
+      status.hidden = true;
+      void Promise.resolve(this.options.actionApi.list(target)).then((listing: any) => (listing?.actions ?? []).find((item: any) => item.id === "note.continue") ?? null, () => null).then((action: any) => {
+        continueListings.set(key, action);
+        show(action);
+      });
+    }
+    return status;
   }
 
   isMine(author: any) {
@@ -993,7 +1339,7 @@ class Controller {
     for (const note of candidates) {
       let listing: any;
       try { listing = await this.options.actionApi.list(this.target(note.id)); } catch { return; }
-      if (active !== this) return;
+      if (!this.active) return;
       if (!listing.actions?.some((action: any) => action.id === "note.edit" && action.available)) continue;
       const distinct = new Map(people(note).map((author: any) => [`${author.name}\u0000${author.host}`, author]));
       if (distinct.size !== 1) continue;
@@ -1007,7 +1353,11 @@ class Controller {
   thread(note: any) {
     const replies = note.replies ?? [];
     const list = make("ol", { slot: "thread" });
-    if (!replies.length) return list;
+    const answer = this.answerItem(note);
+    if (!replies.length) {
+      if (answer) list.append(answer);
+      return list;
+    }
     const folded = this.narrow && replies.length > PHONE_REPLIES && !this.view.folded[note.id];
     const hidden = folded ? replies.length - PHONE_REPLIES : 0;
     replies.forEach((reply: any, index: number) => {
@@ -1015,7 +1365,7 @@ class Controller {
       item.hidden = index < hidden;
       const head = make("div", { class: "note-reply-head" }, this.authorHtml(reply.author, reply.at));
       head.firstElementChild?.removeAttribute("slot");
-      item.append(head, this.textElement(reply.text, reply.mentions ?? [], reply.deliveries ?? []), ...this.earlierTexts(reply, `${note.id}/${reply.id}`));
+      item.append(head, this.textElement(reply.text, reply.mentions ?? [], reply.deliveries ?? []), ...this.earlierTexts(reply, `${note.id}/${reply.id}`), ...this.statusLines(note, reply));
       if (this.isMine(reply.author)) {
         const edit = button("Edit");
         edit.addEventListener("click", () => this.showEdit(note, reply, item));
@@ -1033,7 +1383,22 @@ class Controller {
       const holder = make("li", { class: "note-earlier-replies-row" }, more);
       list.prepend(holder);
     }
+    if (answer) list.prepend(answer);
     return list;
+  }
+
+  // An answered question's answer as the first item of its thread: who answered and when, the chosen option, and the words, drawn from the gate's answer.
+  answerItem(note: any) {
+    const answer = note.gate?.status === "answered" ? note.gate.answer : null;
+    if (!answer) return null;
+    const item = make("li", { class: "note-reply note-answer", "data-answer": "" });
+    const head = make("div", { class: "note-reply-head" }, this.authorHtml({ type: "person", name: answer.by?.name ?? "A person", host: answer.by?.host ?? null }, answer.answeredAt ?? ""));
+    head.firstElementChild?.removeAttribute("slot");
+    item.append(head);
+    const label = this.answerLabel(note.gate);
+    if (label) item.append(make("p", { class: "note-answer-choice" }, make("prism-chip", { tone: "accent" }, make("prism-icon", { slot: "start", name: "check", size: "xs", "aria-hidden": "true" }), label)));
+    if (answer.note) item.append(make("p", { class: "note-answer-words" }, answer.note));
+    return item;
   }
 
   stateButton(note: any, action: string, label: string) {
@@ -1055,7 +1420,9 @@ class Controller {
   }
 
   // A text box with its mention picker and its buttons; submit gets the text and the mentions still placed in it.
-  composer({ key, label, placeholder, submitLabel, slot, cancel = null, extra = [], submit, emptyDisabled = false }: { key: string; label: string; placeholder: string; submitLabel: string; slot: string | null; cancel?: (() => void) | null; extra?: HTMLElement[]; submit: (text: string, mentions: any[]) => Promise<string | null>; emptyDisabled?: boolean }) {
+  // A composer may take what it sends without text, as an answer takes a chosen option, with ready and the words empty asks for; and a line above its
+  // buttons, such as Goes to, with the hint that replaces the mention hint; onText follows the text and the mentions placed in it as they change.
+  composer({ key, label, placeholder, submitLabel, slot, cancel = null, extra = [], submit, emptyDisabled = false, ready = null, empty = "Write some text first.", line = null, hint = null, onText = null }: { key: string; label: string; placeholder: string; submitLabel: string; slot: string | null; cancel?: (() => void) | null; extra?: HTMLElement[]; submit: (text: string, mentions: any[]) => Promise<string | null>; emptyDisabled?: boolean; ready?: (() => boolean) | null; empty?: string; line?: HTMLElement | null; hint?: HTMLElement | null; onText?: ((text: string, mentions: any[]) => void) | null }) {
     const draft: Draft = this.view.drafts[key] ?? { text: "", mentions: [], focused: false, selection: null };
     const id = `note-field-${Math.random().toString(36).slice(2, 10)}`;
     const wrap = make("div", { class: "note-composer", "data-composer": key, ...(slot ? { slot } : {}) });
@@ -1064,21 +1431,22 @@ class Controller {
     const error = make("p", { class: "note-composer-error", role: "alert" });
     error.hidden = true;
     const send: any = make("prism-button", { size: "sm", variant: "primary", class: "note-submit" }, submitLabel);
-    const hint = make("span", { class: "note-composer-hint" }, "Type ", make("prism-kbd", {}, "@"), " to mention");
-    const row = make("div", { class: "note-composer-row" }, hint, ...extra);
+    const row = make("div", { class: "note-composer-row" }, hint ?? make("span", { class: "note-composer-hint" }, "Type ", make("prism-kbd", {}, "@"), " to mention"), ...extra);
     if (cancel) {
       const stop = button("Cancel");
       stop.addEventListener("click", () => { delete this.view.drafts[key]; cancel(); });
       row.append(stop);
     }
     row.append(send);
-    wrap.append(field, picker, error, row);
+    wrap.append(field, picker, error, ...(line ? [line] : []), row);
     (wrap as any).draftKey = key;
     (wrap as any).mentions = [...draft.mentions];
     const textOf = () => String(field.value ?? "");
+    const placedOf = (text: string) => ((wrap as any).mentions as any[]).filter((mention) => text.includes(`@${mention.kind}:${mention.id}`));
     const sync = () => {
       if (emptyDisabled) send.toggleAttribute("disabled", !textOf().trim());
       this.view.drafts[key] = { text: textOf(), mentions: (wrap as any).mentions, focused: false, selection: null };
+      onText?.(textOf(), placedOf(textOf()));
     };
     field.addEventListener("input", sync);
     picker.addEventListener("change", (event: any) => {
@@ -1103,13 +1471,13 @@ class Controller {
     send.addEventListener("click", async () => {
       if (send.hasAttribute("disabled")) return;
       const text = textOf();
-      if (!text.trim()) {
-        error.textContent = "Write some text first.";
+      if (!text.trim() && !ready?.()) {
+        error.textContent = empty;
         error.hidden = false;
         field.querySelector("textarea")?.focus();
         return;
       }
-      const placed = ((wrap as any).mentions as any[]).filter((mention) => text.includes(`@${mention.kind}:${mention.id}`));
+      const placed = placedOf(text);
       send.setAttribute("disabled", "");
       error.hidden = true;
       const refusal = await submit(text, placed);
@@ -1119,6 +1487,9 @@ class Controller {
         error.hidden = false;
         return;
       }
+      // The sent text leaves the box at once, so the redraw that follows the send does not keep it as a draft.
+      field.value = "";
+      (wrap as any).mentions = [];
       delete this.view.drafts[key];
     });
     sync();
@@ -1166,6 +1537,7 @@ class Controller {
 
   newComposer(index: number, words: { text: string; start: number } | null, { slot }: { slot: string | null }) {
     const key = this.newKey(index, words);
+    const goes = this.goesToPlace(this.target(), key, null);
     return this.composer({
       key,
       label: "Note",
@@ -1173,15 +1545,19 @@ class Controller {
       submitLabel: "Add note",
       slot,
       emptyDisabled: true,
-      cancel: this.narrow || this.isFile() ? () => { this.view.phoneComposer = null; this.view.open = null; document.querySelector(".note-inline-new")?.remove(); } : null,
+      line: goes.slot,
+      hint: goes.hint,
+      onText: (_text, mentions) => goes.read(sessionsOf(mentions)),
+      cancel: this.narrow || this.isFile() ? () => { this.view.phoneComposer = null; this.view.open = null; this.options.root.querySelector(".note-inline-new")?.remove(); this.unmarkPending(); } : null,
       submit: async (text, mentions) => {
         const result = await this.options.actionApi.apply({
           action: "note.write",
           target: this.target(),
-          input: { block: String(index), words: words ? JSON.stringify(words) : "", text, mentions: JSON.stringify(mentions) },
+          input: { block: String(index), words: words ? JSON.stringify(words) : "", text, mentions: JSON.stringify(mentions), ...goesToInput(goes.goesTo()) },
           revision: this.artifact.version
         });
         if (result.status !== 200) return refusalText(result);
+        this.forgetTargets(this.target());
         this.view.phoneComposer = null;
         this.closePopovers();
         const id = result.json?.note;
@@ -1196,6 +1572,8 @@ class Controller {
     const extra: HTMLElement[] = [];
     if (!inline && note.state === "open") extra.push(this.stateButton(note, "note.address", "Mark addressed"));
     if (!inline && note.state === "addressed") extra.push(this.stateButton(note, "note.reopen", "Reopen"));
+    const target = this.target(note.id);
+    const goes = this.goesToPlace(target, `reply:${note.id}`, this.authorSession(note));
     return this.composer({
       key: `reply:${note.id}`,
       label: "Reply",
@@ -1203,10 +1581,14 @@ class Controller {
       submitLabel: "Reply",
       slot,
       extra,
+      line: goes.slot,
+      hint: goes.hint,
+      onText: (_text, mentions) => goes.read(sessionsOf(mentions)),
       cancel: inline ? () => { this.view.phoneReply = null; this.options.refresh(); } : null,
       submit: async (text, mentions) => {
-        const result = await this.applyNote(note.id, "note.reply", { text, mentions: JSON.stringify(mentions) });
+        const result = await this.applyNote(note.id, "note.reply", { text, mentions: JSON.stringify(mentions), ...goesToInput(goes.goesTo()) });
         if (!result.ok) return result.message;
+        this.forgetTargets(target);
         this.view.phoneReply = null;
         this.options.refresh();
         return null;
@@ -1214,11 +1596,94 @@ class Controller {
     });
   }
 
-  showInlineReply(note: any, element: HTMLElement) {
+  // A waiting question's one composer: its answer in words, the Goes to line its answer lists, whose chosen target's consequence is the send hint,
+  // and Answer, which records the chosen option and the words as the gate's answer.
+  answerComposer(note: any) {
+    const gate = note.gate;
+    const target = this.gateTarget(gate.id);
+    const chosen = () => (this.view.answerChoice ??= {})[gate.id] ?? null;
+    const places = (this.view.goesTo ??= {});
+    const slot = make("div", { class: "note-goes-to-slot" });
+    const hint = make("span", { class: "note-composer-hint", "data-send-hint": "" });
+    let line: any = null;
+    const showHint = () => { hint.textContent = line ? line.consequence : "Your answer marks this question addressed."; clampedHint(hint); };
+    const fill = () => {
+      const field = gateListings.get(target)?.goesTo ?? null;
+      if (!field) {
+        line?.remove();
+        line = null;
+      } else {
+        if (!line) {
+          line = make("prism-goes-to", {});
+          line.addEventListener("change", () => { places[gate.id] = line.value; showHint(); });
+          slot.append(line);
+        }
+        line.targets = field.options;
+        const kept = field.options.find((option: any) => option.value === places[gate.id] && !option.reason);
+        line.value = kept ? kept.value : field.preset ?? "";
+      }
+      slot.hidden = !line;
+      showHint();
+    };
+    const wrap: any = this.composer({
+      key: `answer:${note.id}`,
+      label: "Answer",
+      placeholder: "Answer in words, or pick an option above",
+      submitLabel: "Answer",
+      slot: "composer",
+      ready: () => Boolean(chosen()),
+      empty: "Pick an option or write an answer first.",
+      line: slot,
+      hint,
+      submit: async (text) => {
+        let listing: any;
+        try { listing = await this.options.actionApi.list(target); } catch (error: any) { return error?.message ?? "The review app did not answer. Try again in a moment."; }
+        const action = (listing?.actions ?? []).find((item: any) => item.id === "gate.answer");
+        if (!action) return "This question takes no answer here.";
+        const input: Record<string, string> = {};
+        if (chosen()) input.choice = chosen();
+        if (text.trim()) input.note = text.trim();
+        if (line && action.fields?.some((field: any) => field.name === "goesTo") && line.value) input.goesTo = line.value;
+        const result = await this.options.actionApi.apply({ action: "gate.answer", target, input, revision: action.revision ?? null });
+        if (result.status !== 200) return refusalText(result);
+        delete this.view.answerChoice[gate.id];
+        delete places[gate.id];
+        gateListings.delete(target);
+        this.options.refresh();
+        return null;
+      }
+    });
+    wrap.setAttribute("data-answer-target", target);
+    wrap.fillGoesTo = fill;
+    fill();
+    return wrap;
+  }
+
+  // The inline reply shows once its note's reply targets are read, so it shows its Goes to line from the start.
+  // A redraw while they are read draws the note anew, so the reply then goes into the note as drawn now, or into the next draw of it.
+  async showInlineReply(note: any, element: HTMLElement) {
+    const target = this.target(note.id);
+    if (this.authorSession(note) && !targetReads.has(targetsKey(target, []))) {
+      await Promise.race([this.loadTargets(target, []), new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]);
+      if (!this.active) {
+        // A refresh during the wait mounted a new view of the same place, so the press opens its composer there rather than being lost.
+        const current = actives.get(this.place);
+        const host = current?.options.path === this.options.path ? current.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`) : null;
+        if (current && host) await current.showInlineReply(note, host as HTMLElement);
+        return;
+      }
+    }
     this.view.phoneReply = note.id;
-    element.querySelector(":scope > .prism-note-composer")?.replaceChildren();
+    const host = element.isConnected ? element : this.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`);
+    if (!host) return;
+    const drawn = host.querySelector(`[data-composer="reply:${CSS.escape(note.id)}"]`);
+    if (drawn) {
+      requestAnimationFrame(() => drawn.querySelector("textarea")?.focus());
+      return;
+    }
+    host.querySelector(":scope > .prism-note-composer")?.replaceChildren();
     const composer = this.replyComposer(note, { slot: "composer", inline: true });
-    element.append(composer);
+    host.append(composer);
     requestAnimationFrame(() => composer.querySelector("textarea")?.focus());
   }
 
@@ -1244,14 +1709,51 @@ class Controller {
     host.append(composer);
   }
 
-  // The inline new-note composer on a phone, or under a diagram view, after its block.
+  // Whether the inline composer showing is the one for this block and these words.
+  sameComposer(index: number, words: any) {
+    const kept = this.view.phoneComposer;
+    if (!kept || kept.block !== index || !this.options.root.querySelector(".note-inline-new")) return false;
+    return (kept.words?.text ?? null) === (words?.text ?? null) && (kept.words?.start ?? null) === (words?.start ?? null);
+  }
+
+  // The words a new note is on stay marked in their block while its composer is open, after the selection that chose them is gone.
+  markPending(index: number, words: { text: string; start: number }) {
+    const map = this.mapOf(index);
+    if (!map || map.text.slice(words.start, words.start + words.text.length) !== words.text) return;
+    for (const segment of segments(map, words.start, words.start + words.text.length).reverse()) {
+      let node = segment.node;
+      if (segment.to < node.data.length) node.splitText(segment.to);
+      if (segment.from > 0) node = node.splitText(segment.from);
+      const mark = make("mark", { "data-note-pending": "" });
+      node.replaceWith(mark);
+      mark.append(node);
+    }
+    this.maps.delete(index);
+  }
+
+  unmarkPending() {
+    for (const mark of this.options.root.querySelectorAll("mark[data-note-pending]")) {
+      const parent = mark.parentNode;
+      mark.replaceWith(...mark.childNodes);
+      parent?.normalize();
+    }
+    this.maps.clear();
+  }
+
+  // The inline new-note composer on a phone, in the side panel, or under a diagram view, after its block.
   drawPhoneComposer(index: number, words: any, { focus = false } = {}) {
-    document.querySelector(".note-inline-new")?.remove();
+    this.options.root.querySelector(".note-inline-new")?.remove();
+    this.unmarkPending();
     const holder = make("div", { class: "note-inline note-inline-new" });
     holder.append(make("p", { class: "note-inline-heading" }, `New note on ${this.section(index)}`));
     if (words) holder.append(make("p", { class: "note-inline-on" }, `On “${words.text}”`));
     holder.append(this.newComposer(index, words, { slot: null }));
     const block = this.blockElement(index);
+    if (words && block && !this.isFile()) {
+      this.markPending(index, words);
+      // The mark now shows the words, so the selection that chose them is let go.
+      if (this.selectionInDoc()) globalThis.getSelection?.()?.removeAllRanges();
+    }
     if (this.isFile()) this.options.root.querySelector("[data-file-notes]")?.prepend(holder);
     else if (block) this.insertAfterBlock(block, holder);
     if (focus) requestAnimationFrame(() => holder.querySelector("textarea")?.focus());
@@ -1333,24 +1835,8 @@ class Controller {
 
   // ---------- Applying ----------
 
-  async applyNote(id: string, action: string, input: any) {
-    const target = this.target(id);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      let listing: any;
-      try {
-        listing = await this.options.actionApi.list(target);
-      } catch (error: any) {
-        return { ok: false, message: error?.message ?? "The note's actions could not be read." };
-      }
-      const entry = listing.actions?.find((candidate: any) => candidate.id === action);
-      if (!entry) return { ok: false, message: listing.writable === false ? "This tab can only read. Open the review page from your agent's session to change notes." : "This note takes no such change here." };
-      if (entry.available === false) return { ok: false, message: entry.reason ?? "This change is not available." };
-      const result = await this.options.actionApi.apply({ action, target, input, revision: entry.revision ?? null });
-      if (result.status === 200) return { ok: true, json: result.json };
-      if (result.status === 409 && attempt === 0) continue;
-      return { ok: false, message: refusalText(result) };
-    }
-    return { ok: false, message: "The note changed while this was sent. Try again." };
+  applyNote(id: string, action: string, input: any) {
+    return applyListedAction(this.options.actionApi, { target: this.target(id), action, input, refusal: refusalText, missing: "This note takes no such change here." });
   }
 
   // ---------- Drafts ----------
@@ -1368,9 +1854,14 @@ class Controller {
 
   captureDrafts() {
     for (const popover of this.popovers.values()) this.captureDraftsOf(popover);
-    this.captureDraftsOf(document.body);
+    this.captureDraftsOf(this.options.root);
   }
 }
+
+// The holder ids of the agent sessions that the mentions placed in a text name.
+const sessionsOf = (mentions: any[]) => mentions.filter((mention) => mention.kind === "session").map((mention) => mention.id);
+// The goesTo input of Reply and Add note: each reached session's chosen target, or nothing for each session's preset.
+const goesToInput = (chosen: Record<string, string> | null) => chosen ? { goesTo: JSON.stringify(chosen) } : {};
 
 function refusalText(result: any) {
   const json = result?.json ?? {};

@@ -55,6 +55,7 @@ test("§12 Settings lists each harness after Coding agents in the route's order 
   const machine = await harnessMachine(context);
   await machine.setState("claude", readmeInstall(OLD));
   await machine.setState("codex", readmeInstall(RELEASE));
+  await machine.setState("agy", readmeInstall(RELEASE));
   const { page } = await opened(context, machine);
   await gear(page).click();
   await settingsDialog(page).waitFor();
@@ -66,7 +67,7 @@ test("§12 Settings lists each harness after Coding agents in the route's order 
   await section.waitFor();
   assert.ok((await section.innerText()).includes("Prism installs its plugin into these coding tools after you confirm each change outside the browser."));
   const rows = section.locator("prism-row");
-  assert.equal(await rows.count(), 2);
+  assert.equal(await rows.count(), 3);
   const claude = rowOf(section, "Claude Code");
   const text = await claude.innerText();
   assert.ok(text.includes(machine.folders["claude-code"]), text);
@@ -76,6 +77,9 @@ test("§12 Settings lists each harness after Coding agents in the route's order 
   const codex = rowOf(section, "Codex");
   assert.ok((await codex.innerText()).includes(`Release ${RELEASE}`));
   assert.equal(await codex.getByRole("button").count(), 0, "an aligned harness offers no change");
+  const antigravity = rowOf(section, "Antigravity");
+  assert.ok((await antigravity.innerText()).includes(`Release ${RELEASE}`));
+  assert.equal(await antigravity.getByRole("button").count(), 0, "an aligned Antigravity harness offers no change");
   assert.equal(await section.getByRole("button", { name: "Set up every harness" }).count(), 0, "one change offers no button for all");
   assert.deepEqual(page.errors, []);
 });
@@ -120,14 +124,17 @@ test("§12 Set up every harness waits for the confirmation outside the browser w
   await section.getByRole("button", { name: "Set up every harness" }).click();
   await rowOf(section, "Claude Code").getByText(WAITING).waitFor();
   await rowOf(section, "Codex").getByText(WAITING).waitFor();
+  await rowOf(section, "Antigravity").getByText(WAITING).waitFor();
   const buttons = section.getByRole("button");
   for (let index = 0; index < await buttons.count(); index += 1) assert.ok(await buttons.nth(index).isDisabled(), `button ${index} is disabled while the confirmation waits`);
   await writeFile(hold, "");
   const claudeDone = rowOf(section, "Claude Code").getByRole("status").filter({ hasText: `Claude Code now has the Prism plugin of release ${RELEASE}; start a new Claude Code session to use it.` });
   await claudeDone.waitFor();
   await rowOf(section, "Codex").getByRole("status").filter({ hasText: `Codex now has the Prism plugin of release ${RELEASE}` }).waitFor();
-  assert.equal(machine.dialogs().length, 1, "one confirmation covers both harnesses");
+  await rowOf(section, "Antigravity").getByRole("status").filter({ hasText: `Antigravity now has the Prism plugin of release ${RELEASE}` }).waitFor();
+  assert.equal(machine.dialogs().length, 1, "one confirmation covers every harness");
   assert.ok((await rowOf(section, "Claude Code").innerText()).includes(`Release ${RELEASE}`));
+  assert.ok((await rowOf(section, "Antigravity").innerText()).includes(`Release ${RELEASE}`));
   assert.equal(await section.getByRole("button", { name: "Set up every harness" }).count(), 0, "the rows are drawn again from the answer's listing");
   assert.equal(await rowOf(section, "Claude Code").getByText(WAITING).count(), 0);
 });

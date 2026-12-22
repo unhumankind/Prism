@@ -1,9 +1,9 @@
 name: Report main failures
 
-# A failed Validate run on main, after a push or in the nightly run, adds a comment to the open ci-main-failure issue, so the failure is recorded where people and agents look, not only in the Actions tab.
+# A failed CI run on main, after a push or in the nightly run, adds a comment to the open ci-main-failure issue, so the failure is recorded where people and agents look, not only in the Actions tab.
 on:
   workflow_run:
-    workflows: [Validate plugin]
+    workflows: [CI]
     types: [completed]
     branches: [main]
 
@@ -13,7 +13,8 @@ permissions:
   issues: write
 
 jobs:
-  report:
+  report-failure:
+    name: Report CI failure on main
     if: ${{ (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') && github.event.workflow_run.conclusion == 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -4,9 +4,9 @@
 // The project names a remote record store, so the call proves the server starts the way the host starts it and can clone that store.
 // A third check, codex-turn, runs one real Codex model turn against a scripted local Responses API, so the hooks run too.
 // Each check also proves that the session's hooks and calls reached the one personal server in the host's Prism folder rather than running apart.
-// Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn]...  (all by default; CLAUDE_BIN and CODEX_BIN override the executables)
-// --marketplace installs prism@prism from that marketplace instead of this checkout, which is how a release checks its package.
-// A CLAUDE_BIN or CODEX_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
+// Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn|antigravity]...  (defaults to claude, codex, codex-turn; CLAUDE_BIN, CODEX_BIN, AGY_BIN override the executables)
+// --marketplace installs prism from that marketplace instead of this checkout, which is how a release checks its package; the plugin id follows the catalog name, prism@prism or prism@prism-preview.
+// A CLAUDE_BIN, CODEX_BIN, or AGY_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -30,6 +30,9 @@ const TIMEOUT_MS = 180000;
 const work = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-host-smoke-")));
 // The repository's own marketplace files describe the published package, so both hosts install the checkout through a generated one.
 const marketplace = given ?? await writeDevMarketplace(path.join(work, "marketplace"), checkout);
+// A preview's catalog is named prism-preview, so the plugin's id and cache folder follow the catalog's own name.
+const CATALOG = given ? JSON.parse(await readFile(path.join(given, ".claude-plugin", "marketplace.json"), "utf8")).name : "prism";
+const PLUGIN_ID = `prism@${CATALOG}`;
 const launcher = (bin, args) => /\.[cm]?js$/i.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
 const run = (command, args, options = {}) => execFileSync(...launcher(command, args), { stdio: "pipe", encoding: "utf8", ...options });
 const start = (command, args, options) => spawn(...launcher(command, args), options);
@@ -58,7 +61,7 @@ async function fixture() {
 // Each host gets a private home, config, and Prism app folder, so nothing touches the runner's own installation.
 function hostEnvironment(name) {
   const root = path.join(work, name);
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CLAUDE_|ANTHROPIC_|CODEX_|OPENAI_|PLUGIN_|PRISM_|XDG_STATE_HOME$)/.test(key)));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CLAUDE_|ANTHROPIC_|CODEX_|OPENAI_|ANTIGRAVITY_|JETSKI_|JULES_|PLUGIN_|PRISM_|XDG_STATE_HOME$)/.test(key)));
   return { root, appFolder: path.join(root, "app"), env: { ...environment, HOME: path.join(root, "home"), PRISM_REVIEW_APP_DIR: path.join(root, "app"), PRISM_REVIEW_BROWSER_ON_START: "off", GIT_CONFIG_NOSYSTEM: "1" } };
 }
 
@@ -86,7 +89,7 @@ const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review
 // Modules the smoke test calls come from the plugin the host installed, which is the package under test, because a release checks a
 // package from a checkout that has no built runtime. Both hosts keep a plugin in <home>/plugins/cache/<marketplace>/<plugin>/<folder>.
 async function installedModule({ pluginHome }, ...relative) {
-  const cache = path.join(pluginHome, "plugins", "cache", "prism", "prism");
+  const cache = path.join(pluginHome, "plugins", "cache", CATALOG, "prism");
   const folders = await readdir(cache).catch(() => []);
   const files = folders.map((folder) => path.join(cache, folder, ...relative)).filter((file) => existsSync(file));
   if (files.length !== 1) throw new Error(`expected one installed ${relative.join("/")} in ${cache}, found ${files.length ? files.join(", ") : "none"}`);
@@ -131,10 +134,10 @@ function killTree(child) {
 function processReport() {
   try {
     if (process.platform === "win32") {
-      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|prism|codex|claude|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|prism|codex|claude|agy|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
       return execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30000 });
     }
-    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|prism|codex|claude/.test(line)).join("\n");
+    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|prism|codex|claude|agy/.test(line)).join("\n");
   } catch (error) {
     return `(no process list: ${error.message})`;
   }
@@ -185,11 +188,12 @@ async function claude({ project, id }) {
   const host = { appFolder, pluginHome: env.CLAUDE_CONFIG_DIR };
   await mkdir(env.HOME, { recursive: true });
   run(bin, ["plugin", "marketplace", "add", marketplace], { env });
-  run(bin, ["plugin", "install", "prism@prism"], { env });
-  const tool = `mcp__plugin_prism_prism-review__${TOOL}`;
+  run(bin, ["plugin", "install", PLUGIN_ID], { env });
   let result = null;
-  let offered = false;
-  let announced = false;
+  let offeredBash = false;
+  let announcedKey = false;
+  let announcedCli = false;
+  const prismMcpTools = new Set();
   const bodies = [];
   const model = http.createServer(async (request, response) => {
     let body = "";
@@ -197,19 +201,27 @@ async function claude({ project, id }) {
     bodies.push(body);
     let json = {};
     try { json = JSON.parse(body); } catch {}
-    // The SessionStart hook adds the session key to the context, so seeing it here proves the plugin's hooks ran.
-    announced ||= /Prism session correlation key: [0-9a-f]{64}/.test(body);
+    // The SessionStart hook adds the session key and CLI hint to context, proving Prism hooks ran.
+    announcedKey ||= /Prism session correlation key: [0-9a-f]{64}/.test(body);
+    announcedCli ||= /Prism workflow tools run as CLI commands/.test(body);
     if (!request.url.startsWith("/v1/messages") || request.url.includes("count_tokens")) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ input_tokens: 1 }));
       return;
     }
+    for (const entry of json.tools || []) {
+      if (/prism[-_]review__/.test(entry.name)) {
+        prismMcpTools.add(entry.name.split("__").at(-1));
+      }
+    }
     const last = json.messages?.at(-1);
     const answered = Array.isArray(last?.content) ? last.content.find((block) => block.type === "tool_result") : null;
     if (answered) result = answered;
-    const hasTool = (json.tools || []).some((entry) => entry.name === tool);
-    offered ||= hasTool;
-    const block = hasTool && !answered && !result ? { type: "tool_use", id: "toolu_prism_smoke", name: tool, input: {} } : { type: "text", text: "done" };
+    const hasBash = (json.tools || []).some((entry) => entry.name === "Bash");
+    offeredBash ||= hasBash;
+    const block = hasBash && !answered && !result
+      ? { type: "tool_use", id: "toolu_prism_smoke", name: "Bash", input: { command: `prism ${TOOL}` } }
+      : { type: "text", text: "done" };
     const stop = block.type === "tool_use" ? "tool_use" : "end_turn";
     const message = { id: "msg_prism_smoke", type: "message", role: "assistant", model: json.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
     if (!json.stream) {
@@ -225,7 +237,7 @@ async function claude({ project, id }) {
       event("content_block_delta", { index: 0, delta: { type: "text_delta", text: block.text } });
     } else {
       event("content_block_start", { index: 0, content_block: { ...block, input: {} } });
-      event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: "{}" } });
+      event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } });
     }
     event("content_block_stop", { index: 0 });
     event("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -235,7 +247,7 @@ async function claude({ project, id }) {
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   try {
     const base = `http://127.0.0.1:${model.address().port}`;
-    await runHost("claude", bin, ["-p", "Call the Prism roadmap tool.", "--allowedTools", tool, "--output-format", "json"], {
+    await runHost("claude", bin, ["-p", "Call the Prism roadmap CLI command.", "--allowedTools", "Bash", "--output-format", "json"], {
       cwd: project,
       env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
     }, appFolder);
@@ -250,11 +262,16 @@ async function claude({ project, id }) {
   } finally {
     await stopServer(host);
   }
-  if (!announced) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
-  if (!offered) throw new Error(`claude: the model was never offered ${tool}, so the plugin's MCP server did not load`);
-  if (!result) throw new Error(`claude: ${tool} was offered but no tool result came back`);
+  if (!announcedKey) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
+  if (!announcedCli) throw new Error("claude: no Prism hook announced CLI usage, so SessionStart CLI hint did not run");
+  if (!offeredBash) throw new Error("claude: the model was never offered Bash");
+  const actualMcpTools = [...prismMcpTools].sort();
+  if (actualMcpTools.join(",") !== "verify_slice,wait_for_user_gate") {
+    throw new Error(`claude: expected hybrid MCP tools [verify_slice, wait_for_user_gate], got [${actualMcpTools.join(", ")}]`);
+  }
+  if (!result) throw new Error(`claude: prism ${TOOL} was invoked but no tool result came back`);
   const text = typeof result.content === "string" ? result.content : firstText(result.content);
-  if (result.is_error) throw new Error(`claude: ${TOOL} failed: ${text.slice(0, 1000)}`);
+  if (result.is_error) throw new Error(`claude: prism ${TOOL} failed: ${text.slice(0, 1000)}`);
   parseResult("claude", text);
   checkClone("claude", appFolder, id);
 }
@@ -315,7 +332,7 @@ async function addCodexPlugin({ bin, env }) {
   await mkdir(env.HOME, { recursive: true });
   await mkdir(env.CODEX_HOME, { recursive: true });
   run(bin, ["plugin", "marketplace", "add", marketplace], { env });
-  run(bin, ["plugin", "add", "prism@prism"], { env });
+  run(bin, ["plugin", "add", PLUGIN_ID], { env });
 }
 
 // Codex: start a thread in the project and call the tool through the app server.
@@ -358,7 +375,7 @@ async function codexTurn() {
     const server = await appServer(bin, project, env);
     try { return await server.request("hooks/list", { cwds: [project] }); } finally { server.close(); }
   })();
-  const hooks = (listed?.data ?? []).flatMap((entry) => entry.hooks ?? []).filter((hook) => hook.pluginId === "prism@prism");
+  const hooks = (listed?.data ?? []).flatMap((entry) => entry.hooks ?? []).filter((hook) => hook.pluginId === PLUGIN_ID);
   if (hooks.length === 0) throw new Error(`codex: hooks/list shows no Prism hooks: ${JSON.stringify(listed).slice(0, 500)}`);
   const trust = hooks.map((hook) => {
     const [hash, contentHash] = hook.currentHash.split("/");
@@ -445,15 +462,90 @@ async function configReadDiagnosis(host, project, environment) {
   return `a direct config read gave ${await attempt()} with the server's bound and ${await attempt(30000)} with 30 s`;
 }
 
-const runners = { claude, codex, "codex-turn": codexTurn };
+async function antigravity() {
+  const bin = process.env.AGY_BIN || "agy";
+  const { root, appFolder, env } = hostEnvironment("antigravity");
+  env.ANTIGRAVITY_CONFIG_DIR = path.join(root, "config");
+  const pluginDir = existsSync(path.join(marketplace, "prism", ".antigravity-plugin", "plugin.json")) ? path.join(marketplace, "prism") : marketplace;
+  await mkdir(env.HOME, { recursive: true });
+  await mkdir(env.ANTIGRAVITY_CONFIG_DIR, { recursive: true });
+
+  const validateOut = run(bin, ["plugin", "validate", "--json", pluginDir], { env });
+  let validated;
+  try { validated = JSON.parse(validateOut); } catch { throw new Error(`antigravity: plugin validate --json output is not JSON: ${validateOut.slice(0, 500)}`); }
+  if (validated?.valid === false || (Array.isArray(validated?.errors) && validated.errors.length > 0)) {
+    throw new Error(`antigravity: plugin validation failed: ${validateOut.slice(0, 500)}`);
+  }
+  if (validated?.components && (validated.components.mcpServers !== 1 || validated.components.hooks !== 1 || validated.components.skills !== 20)) {
+    throw new Error(`antigravity: unexpected component counts: ${JSON.stringify(validated.components)}`);
+  }
+  const agyMcp = JSON.parse(await readFile(path.join(pluginDir, "mcp_config.json"), "utf8"));
+  if (agyMcp?.mcpServers?.["prism-review"]?.env?.PRISM_MCP_TOOLS !== "wait_for_user_gate,verify_slice") {
+    throw new Error(`antigravity: expected hybrid PRISM_MCP_TOOLS in mcp_config.json, got ${JSON.stringify(agyMcp)}`);
+  }
+  if (agyMcp?.mcpServers?.["prism-review"]?.tools?.wait_for_user_gate?.background !== "always") {
+    throw new Error(`antigravity: expected wait_for_user_gate background=always in mcp_config.json`);
+  }
+
+  run(bin, ["plugin", "install", pluginDir], { env });
+
+  const listOut = run(bin, ["plugin", "list", "--json"], { env });
+  let plugins;
+  try { plugins = JSON.parse(listOut); } catch { throw new Error(`antigravity: plugin list --json output is not JSON: ${listOut.slice(0, 500)}`); }
+  const installed = Array.isArray(plugins) ? plugins.find((entry) => entry && entry.name === "prism") : null;
+  if (!installed) throw new Error(`antigravity: prism plugin missing after install: ${listOut.slice(0, 500)}`);
+  if (installed.enabled === false) throw new Error(`antigravity: prism plugin is disabled after install: ${listOut.slice(0, 500)}`);
+
+  const child = start(bin, ["acp"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+  const pending = new Map();
+  let buffer = "";
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (message.id !== undefined && pending.has(message.id)) {
+        pending.get(message.id)(message);
+        pending.delete(message.id);
+      }
+    }
+  });
+  const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+  try {
+    const initPromise = new Promise((resolve) => pending.set(1, resolve));
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "prism-host-smoke", version: "1" } } })}\n`);
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error(`antigravity: agy acp initialize timed out; stderr: ${stderr}`)), TIMEOUT_MS).unref());
+    const gone = exited.then((code) => { throw new Error(`antigravity: agy acp exited with ${code} during initialize: ${stderr}`); });
+    const answer = await Promise.race([initPromise, timeout, gone]);
+    if (answer.error) throw new Error(`antigravity: agy acp initialize failed: ${answer.error.message}`);
+    if (answer.result?.protocolVersion !== 1) throw new Error(`antigravity: unexpected ACP protocolVersion ${JSON.stringify(answer.result?.protocolVersion)}`);
+  } finally {
+    try { child.stdin.end(); } catch {}
+    killTree(child);
+    await stopServer({ appFolder, pluginHome: env.ANTIGRAVITY_CONFIG_DIR }).catch(() => {});
+  }
+}
+
+const runners = { claude, codex, "codex-turn": codexTurn, antigravity };
 let failed = false;
 try {
   const setup = await fixture();
   for (const host of hosts) {
-    if (!runners[host]) throw new Error(`Unknown host ${host}; use claude, codex, or codex-turn.`);
+    if (!runners[host]) throw new Error(`Unknown host ${host}; use claude, codex, codex-turn, or antigravity.`);
     try {
       await runners[host](setup);
-      console.log(host === "codex-turn" ? "ok - codex-turn ran a code-mode model turn with Prism hooks, capacity, and run attribution" : `ok - ${host} called ${TOOL} on a remote record store`);
+      console.log(
+        host === "codex-turn"
+          ? "ok - codex-turn ran a code-mode model turn with Prism hooks, capacity, and run attribution"
+          : host === "antigravity"
+            ? "ok - antigravity validated the plugin, installed it, and initialized agy acp"
+            : `ok - ${host} called ${TOOL} on a remote record store`
+      );
     } catch (error) {
       failed = true;
       console.log(`not ok - ${host}: ${error.stderr || error.message}`);

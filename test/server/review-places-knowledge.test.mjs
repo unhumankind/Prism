@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { demoProject, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
-import { writeText } from "./fixtures/places-browser.mjs";
+import { demoProject, serveProject, useAppDirectory, writeText } from "./fixtures/review-demo.mjs";
 
 // The Knowledge place's diagrams page and its records search, read from the review server over the demo with three diagrams added:
 // one named in a decision's folder beside that decision, one unnamed in an initiative's folder, and the demo's own unnamed one in a slice's folder.

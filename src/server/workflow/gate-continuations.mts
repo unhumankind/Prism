@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -19,6 +19,8 @@ const SCHEMA_VERSION = 1;
 const MACHINE_FILE = "machine.json";
 const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const NONCE = /^[0-9a-f]{32}$/;
+// A launched session id, as launch-records names it.
+const LAUNCH_ID = /^launch-[0-9a-f]{16}$/;
 const LOCK_TIMEOUT_MS = 5000;
 const REASON_MAX = 600;
 /** How long a claim stays live after its time; a lapsed claim counts as pending. */
@@ -45,6 +47,8 @@ export interface ContinuationRecord {
   target: ContinuationTarget | null;
   answeredBy: ContinuationParty;
   sentBy: ContinuationParty;
+  /** The launched session that a started continuation of a note delivery waits on, on the record's machine, or null. */
+  launch: string | null;
 }
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -109,14 +113,27 @@ export async function readContinuation(projectRoot: string, key: GateTarget): Pr
   try {
     const { bytes } = await readRecord(projectRoot, recordKey(key));
     if (bytes === null) return null;
-    const value = parseStoreJson(bytes);
-    if (!validRecord(value, targetOf(key))) return null;
-    const machine = { id: value.machine.id, host: value.machine.host };
-    const raw: any = value;
-    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine) };
+    return continuationOf(parseStoreJson(bytes), targetOf(key));
   } catch {
     return null;
   }
+}
+
+/** The continuation record of the gate target, such as gate:<initiative>/<gate> or approval:<gate>, that bytes hold, as a reader keeps it; throws an Error for one that a reader takes as damaged. */
+export function readContinuationBytes(target: string, bytes: Buffer | string) {
+  const record = continuationOf(parseStoreJson(bytes), target);
+  if (record === null) throw new Error(`The continuation record is not one of schemaVersion ${SCHEMA_VERSION} for ${target}.`);
+  return record;
+}
+
+/** The bytes that a continuation record is written as. */
+export const continuationContents = (record: ContinuationRecord) => `${JSON.stringify(record, null, 2)}\n`;
+
+function continuationOf(value: any, target: string): ContinuationRecord | null {
+  if (!validRecord(value, target)) return null;
+  const machine = { id: value.machine.id, host: value.machine.host };
+  const raw: any = value;
+  return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine), launch: typeof raw.launch === "string" && LAUNCH_ID.test(raw.launch) ? raw.launch : null };
 }
 
 // The continuations that this process runs, by the real path of the gate's continuation record, each after the one before it.
@@ -166,7 +183,7 @@ export function effectiveState(record: ContinuationRecord | null, now = Date.now
 }
 
 async function write(projectRoot: string, key: GateTarget, record: ContinuationRecord) {
-  await writeRecord(projectRoot, recordKey(key), `${JSON.stringify(record, null, 2)}\n`);
+  await writeRecord(projectRoot, recordKey(key), continuationContents(record));
   return record;
 }
 
@@ -188,15 +205,16 @@ export async function claimContinuation(projectRoot: string, key: GateTarget, an
   return withRecordLock(projectRoot, recordKey(key), async () => {
     const previous = await readContinuation(projectRoot, key);
     if (names.expected !== undefined && !sameRecord(previous, names.expected)) return null;
-    const record: ContinuationRecord = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: new Date().toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party };
+    const record: ContinuationRecord = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: new Date().toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party, launch: null };
     return { record: await write(projectRoot, key, record), previous };
   });
 }
 
 /** Writes the final state of a claimed continuation, keeping its answer, machine, nonce, and who recorded and sent it, and its target unless the outcome names one. */
-export function finishContinuation(projectRoot: string, key: GateTarget, claimed: ContinuationRecord, outcome: { state: ContinuationState; kind: ContinuationKind | null; reason: string | null; at?: string; target?: ContinuationTarget | null }) {
+export function finishContinuation(projectRoot: string, key: GateTarget, claimed: ContinuationRecord, outcome: { state: ContinuationState; kind: ContinuationKind | null; reason: string | null; at?: string; target?: ContinuationTarget | null; launch?: string | null }) {
   const reason = outcome.reason === null ? null : outcome.reason.slice(0, REASON_MAX);
-  return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? new Date().toISOString(), target: outcome.target === undefined ? claimed.target : outcome.target });
+  const launch = typeof outcome.launch === "string" && LAUNCH_ID.test(outcome.launch) ? outcome.launch : null;
+  return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? new Date().toISOString(), target: outcome.target === undefined ? claimed.target : outcome.target, launch });
 }
 
 /**
@@ -219,9 +237,28 @@ export const partyIsHere = (party: ContinuationParty, here: { machineId: string 
  * A record as Attention's card reads it: { kind, state, reason, at, machine, thisMachine, target, teammate }, or null without one, where
  * target is { kind, machine, thisMachine } with the target's host, or null, and teammate whether the answer is not this computer's.
  */
+/**
+ * Whether an answered gate waits on the person, as Attention lists it in Needs you: its continuation, as continuationView gives it, failed,
+ * or a teammate answered the person's own gate and the answer waits with no target. own is false for a teammate's gate whose answer is only recorded.
+ */
+export function waitsOnPerson(continuation: ReturnType<typeof continuationView> | null, own: boolean) {
+  if (!continuation) return false;
+  if (continuation.teammate && !own) return false;
+  if (continuation.state === "failed") return true;
+  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+}
+
 export function continuationView(record: ContinuationRecord | null, here: { machineId: string | null; account: string | null }, now = Date.now()) {
   if (!record) return null;
   const { machineId } = here;
   const target = record.target ? { kind: record.target.kind, machine: record.target.machine.host, thisMachine: machineId !== null && record.target.machine.id === machineId } : null;
   return { kind: record.kind, state: effectiveState(record, now), reason: record.reason, at: record.at, machine: record.machine.host, thisMachine: machineId !== null && record.machine.id === machineId, target, teammate: !partyIsHere(record.answeredBy, here) };
+}
+
+/**
+ * The key under which a note delivery's continuations run one after another on this computer, as a gate's answers do: its target,
+ * note-delivery:<scope>:<location>#<note>[/<reply>]@<holder>, beside a gate-form digest of it, so one press continues a reply once.
+ */
+export function deliveryContinuationKey(target: string): GateTarget {
+  return { gate: `gate-${createHash("sha256").update(`note-delivery\0${target}`).digest("hex").slice(0, 32)}`, target };
 }

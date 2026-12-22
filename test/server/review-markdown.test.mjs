@@ -60,6 +60,25 @@ test("consecutive text lines form one paragraph and a single line break is a spa
   assert.match(html, /<p>Next paragraph\.<\/p>\n<ul>/);
 });
 
+test("a paragraph made only of field lines keeps each field on its own line", () => {
+  // The header of the requirement format's example and of the ADR format's example, and an ADR option's fields.
+  const requirement = renderText("doc.md", "# Resumable uploads\n\nStatus: Approved\nCreated: 2026-09-02\nApproved: 2026-09-04\n\n## Problem\n");
+  assert.match(requirement, /<p>Status: Approved<br>\nCreated: 2026-09-02<br>\nApproved: 2026-09-04<\/p>/);
+  const adr = renderText("doc.md", "# Identify an upload by a server-issued token\n\nStatus: Accepted\nCreated: 2026-09-20\n\n## Requirements\n");
+  assert.match(adr, /<p>Status: Accepted<br>\nCreated: 2026-09-20<\/p>/);
+  const option = renderText("doc.md", "Costs: A socket per client.\nRules out: Clients behind proxies that drop sockets.\nPreferred by: The platform team, because it already runs sockets\n");
+  assert.match(option, /<p>Costs: A socket per client\.<br>\nRules out: Clients behind proxies that drop sockets\.<br>\nPreferred by: The platform team, because it already runs sockets<\/p>/);
+  // A field line's value keeps its inline Markdown, and a hard break at its end is not doubled.
+  const linked = renderText("doc.md", "Status: **Draft**  \nRelated: [x](#2)\n");
+  assert.match(linked, /<p>Status: <strong>Draft<\/strong><br>\nRelated: <a href="#2" data-doc-anchor="2">x<\/a><\/p>/);
+  // Prose whose lines are not all fields still reads as one paragraph.
+  const prose = renderText("doc.md", "Note: the server retries.\nIt waits a second between tries.\n");
+  assert.match(prose, /<p>Note: the server retries\.\nIt waits a second between tries\.<\/p>/);
+  // A single field line, a URL, and a time are no field paragraph.
+  assert.match(renderText("doc.md", "Status: Draft\n"), /<p>Status: Draft<\/p>/);
+  assert.match(renderText("doc.md", "See https://example.com\nAt 10:30 it runs.\n"), /<p>See https:\/\/example\.com\nAt 10:30 it runs\.<\/p>/);
+});
+
 test("a heading, fence, table, quote, or list item ends a paragraph, and a list that does not start at 1 does not", () => {
   const html = renderText("doc.md", "Text\n2. not a list\n# Heading\nText\n```\ncode\n```\nText\n| a |\n|---|\nText\n> quote\n");
   assert.match(html, /<p>Text\n2\. not a list<\/p>\n<h1/);

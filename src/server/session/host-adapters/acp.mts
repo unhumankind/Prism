@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pluginPath } from "../../plugin-root.mjs";
-import { EFFORT_PATTERN, HOST_REQUEST_REFUSAL, LAUNCH_NOTE, lineSplitter, MODEL_PATTERN, strippedEnvironment, validHostSessionId } from "../launch-hosts.mjs";
+import { askerLaterText, askerResumeText, EFFORT_PATTERN, HOST_REQUEST_REFUSAL, LAUNCH_NOTE, lineSplitter, MODEL_PATTERN, strippedEnvironment, validHostSessionId, type AskerResume } from "../launch-hosts.mjs";
 import { acpLaunchArgument, acpTokenArgument, newAcpToken, toolsListed } from "../options-read-marker.mjs";
 import type { PermissionAsk, PermissionDecision } from "../permission-requests.mjs";
 
@@ -242,17 +242,18 @@ function addsToName(name: string, description: string) {
   return new Set(wordsOf(description).filter((word) => !own.has(word) && !LINKING_WORDS.has(word))).size >= 2;
 }
 
-export interface AcpOptionsDefinition { label: string; command: string; prefix: readonly string[]; acp: { args: readonly string[]; env: Readonly<Record<string, string>> } }
+export interface AcpOptionsDefinition { label: string; command: string; prefix: readonly string[]; pluginBacked?: boolean; acp: { args: readonly string[]; env: Readonly<Record<string, string>> } }
 
 /**
  * Reads an agent's run options without a turn: it starts the agent in the checkout, sends initialize and then session/new with
- * Prism's server, waits until that server listed its tools, sets the selected model with session/set_config_option, sends
+ * Prism's server (or no injected server when pluginBacked), waits until that server listed its tools when injected, sets the selected model with session/set_config_option, sends
  * session/close when the agent can close a session, and closes the agent's input, ending the agent if it still runs EXIT_GRACE_MS
  * later. It never sends session/prompt or authenticate. It answers { state: "ready", model, effort } with acpConfigChoices,
  * { state: "sign-in" | "failed", reason } with a reason of acpReasons, or { state: "failed", message } for any other failure.
  */
 export async function readAcpOptions(definition: AcpOptionsDefinition, { checkout, env, model = null, timeoutMs }: { checkout: string; env: NodeJS.ProcessEnv; model?: string | null; timeoutMs: number }): Promise<any> {
   const { label } = definition;
+  const pluginBacked = definition.pluginBacked === true;
   const deadline = Date.now() + timeoutMs;
   const token = newAcpToken();
   const client = acpClient({
@@ -281,15 +282,17 @@ export async function readAcpOptions(definition: AcpOptionsDefinition, { checkou
     canClose = isObject(initialized?.agentCapabilities?.sessionCapabilities?.close);
     let opened: any;
     try {
-      opened = await within(client.request("session/new", { cwd: checkout, mcpServers: [prismMcpServer({ env, token, optionsRead: true })] }));
+      opened = await within(client.request("session/new", { cwd: checkout, mcpServers: pluginBacked ? [] : [prismMcpServer({ env, token, optionsRead: true })] }));
     } catch (error: any) {
       if (error instanceof AcpError && error.code === AUTH_REQUIRED_CODE && !timedOut) return { state: "sign-in", reason: acpReasons.signIn(label, initialized?.authMethods) };
       throw error;
     }
     sessionId = typeof opened?.sessionId === "string" && opened.sessionId ? opened.sessionId : null;
     if (!sessionId) return { state: "failed", message: "it named no session" };
-    const listed = await toolsListed({ env, token, deadline, stopped: () => client.hasExited() });
-    if (!listed) return { state: "failed", reason: acpReasons.noTools(label) };
+    if (!pluginBacked) {
+      const listed = await toolsListed({ env, token, deadline, stopped: () => client.hasExited() });
+      if (!listed) return { state: "failed", reason: acpReasons.noTools(label) };
+    }
     let options = opened.configOptions;
     const before = acpConfigChoices(options);
     if (model !== null && before.model?.values.some((entry) => entry.value === model)) {
@@ -369,13 +372,17 @@ export interface AcpRunFacts { hostSessionId: string | null; agentSessionId: str
 export interface AcpConversationOptions {
   label: string;
   autoMode: string | null;
-  initiative: string;
+  pluginBacked?: boolean;
+  initiative: string | null;
   checkout: string;
   hostSessionId: string | null;
   resume: boolean;
   coordinator: { model: string | null; effort: string | null };
   /** The answered gate that the prompt names, for a launch that continues it, or null. */
   answeredGate?: string | null;
+  asker?: AskerResume | null;
+  askerAnswered?: boolean;
+  pluginTools?: ReadonlySet<string> | null;
   env: NodeJS.ProcessEnv;
   launch: string | null;
   facts: AcpRunFacts;
@@ -430,8 +437,8 @@ export function acpPermission(label: string, params: unknown, known: KnownToolCa
 /**
  * The single-use allow of a permission request that asks to call one of Prism's own tools, or null for any other request: its tool
  * call's title names Prism's server and one of `tools`, the tools that server listed to the agent in this run, as server/tool,
- * server__tool, server.tool, server:tool, or mcp__server__tool, and its raw input, when it has one, is an object. Such a call is what
- * the run exists to make, so it needs no dialog; every other request is asked as acpPermission says.
+ * server__tool, server.tool, server:tool, mcp__server__tool, or plugin-backed prism_prism-review / prism-review forms, and its raw input,
+ * when it has one, is an object. Such a call is what the run exists to make, so it needs no dialog; every other request is asked as acpPermission says.
  */
 export function prismToolAllow(params: unknown, tools: ReadonlySet<string>, known: KnownToolCall = {}) {
   const values = isObject(params) ? params : {};
@@ -439,7 +446,7 @@ export function prismToolAllow(params: unknown, tools: ReadonlySet<string>, know
   const title = typeof sent.title === "string" ? sent.title : typeof known.title === "string" ? known.title : "";
   const rawInput = isSet(sent.rawInput) ? sent.rawInput : known.rawInput;
   if (isSet(rawInput) && !isObject(rawInput)) return null;
-  const match = /^(?:mcp__prism__|prism(?:\/|__|\.|:))([A-Za-z0-9_-]+)$/.exec(title.trim());
+  const match = /^(?:mcp__prism__|mcp__prism-review__|mcp_prism_prism-review_|mcp_prism-review_|prism_prism-review(?:\/|__|\.|:)|prism-review(?:\/|__|\.|:)|prism(?:\/|__|\.|:))([A-Za-z0-9_-]+)$/.exec(title.trim());
   if (!match || !tools.has(match[1])) return null;
   const allow = (Array.isArray(values.options) ? values.options : []).find((option: any) => isObject(option) && option.kind === "allow_once" && typeof option.optionId === "string" && option.optionId);
   return allow ? { outcome: { outcome: "selected", optionId: (allow as any).optionId } } : null;
@@ -453,7 +460,7 @@ export function prismToolAllow(params: unknown, tools: ReadonlySet<string>, know
  * runs and closes the input when it answers, or closes the input at once before the prompt. It answers { start, interrupt, event }.
  */
 export function acpConversation(options: AcpConversationOptions) {
-  const { label, initiative, checkout, hostSessionId, resume, coordinator, answeredGate = null, env, launch, facts, write, close, cut } = options;
+  const { label, pluginBacked = false, initiative, checkout, hostSessionId, resume, coordinator, answeredGate = null, asker = null, askerAnswered = true, pluginTools = null, env, launch, facts, write, close, cut } = options;
   const pending = new Map<number, string>();
   const toolCalls = new Map<string, KnownToolCall>();
   // The tools that Prism's server listed to the agent in this run, whose calls need no dialog; none until the server listed them.
@@ -528,6 +535,19 @@ export function acpConversation(options: AcpConversationOptions) {
     void awaitTools();
   };
   const awaitTools = async () => {
+    if (pluginBacked) {
+      prismTools = pluginTools ?? new Set((await import("../../mcp-tools.mjs")).tools.map((tool: any) => tool.name));
+      if (stopAsked || !options.inputOpen()) {
+        close();
+        return;
+      }
+      const promptText = asker
+        ? (askerAnswered !== false ? askerResumeText(asker) : asker.initiative !== null ? `/orchestrate ${asker.initiative}` : askerLaterText(asker, "/"))
+        : `/orchestrate ${initiative}${answeredGate === null ? "" : ` answered-gate ${answeredGate}`}`;
+      prompting = true;
+      request("session/prompt", { sessionId, prompt: [{ type: "text", text: promptText }, { type: "text", text: LAUNCH_NOTE }] });
+      return;
+    }
     const listed = await toolsListed({ env, token, deadline: Date.now() + TOOLS_WAIT_MS, stopped: () => stopAsked || !options.inputOpen() });
     if (stopAsked || !options.inputOpen()) {
       close();
@@ -547,7 +567,7 @@ export function acpConversation(options: AcpConversationOptions) {
     }
     const first = embedded ? { type: "resource", resource: { uri: SKILL_URI, mimeType: "text/markdown", text: skill } } : { type: "text", text: skill };
     prompting = true;
-    request("session/prompt", { sessionId, prompt: [first, { type: "text", text: launchInstruction(initiative, answeredGate) }, { type: "text", text: LAUNCH_NOTE }] });
+    request("session/prompt", { sessionId, prompt: [first, { type: "text", text: launchInstruction(initiative as string, answeredGate) }, { type: "text", text: LAUNCH_NOTE }] });
   };
   const opened = (method: string, result: any) => {
     const id = method === "session/new" ? result?.sessionId : hostSessionId;
@@ -578,8 +598,9 @@ export function acpConversation(options: AcpConversationOptions) {
       canResume = isObject(capabilities.sessionCapabilities?.resume);
       canLoad = capabilities.loadSession === true;
       authMethods = result?.authMethods;
+      const mcpServers = pluginBacked ? [] : [server()];
       if (!resume) {
-        request("session/new", { cwd: checkout, mcpServers: [server()] });
+        request("session/new", { cwd: checkout, mcpServers });
         return;
       }
       if (!validHostSessionId(hostSessionId)) {
@@ -590,7 +611,7 @@ export function acpConversation(options: AcpConversationOptions) {
         fail(acpRunReasons.noResume(label));
         return;
       }
-      request(canResume ? "session/resume" : "session/load", { sessionId: hostSessionId, cwd: checkout, mcpServers: [server()] });
+      request(canResume ? "session/resume" : "session/load", { sessionId: hostSessionId, cwd: checkout, mcpServers });
       return;
     }
     if (method === "session/new" || method === "session/resume" || method === "session/load") {
@@ -660,7 +681,7 @@ export function acpConversation(options: AcpConversationOptions) {
         pending.delete(message.id);
         if (message.error !== undefined && message.error !== null) {
           if (method === "session/prompt") promptDone = true;
-          if (method === "session/new" && message.error?.code === AUTH_REQUIRED_CODE) {
+          if ((method === "session/new" || method === "session/resume" || method === "session/load") && message.error?.code === AUTH_REQUIRED_CODE) {
             fail(acpReasons.signIn(label, authMethods));
             return;
           }

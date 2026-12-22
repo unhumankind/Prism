@@ -1,13 +1,13 @@
 {
   "name": "prism",
-  "version": "0.43.0",
+  "version": "0.50.0",
   "description": "Spec-driven engineering workflow with EARS requirements, ADRs, slices designed as frozen contracts with failing acceptance tests, verified implementation, and orchestration.",
   "author": {
     "name": "Michael Rumyantsev",
     "url": "https://github.com/RumyantsevMichael"
   },
-  "homepage": "https://github.com/RumyantsevMichael/Prism#readme",
-  "repository": "https://github.com/RumyantsevMichael/Prism",
+  "homepage": "https://github.com/unhumankind/Prism#readme",
+  "repository": "https://github.com/unhumankind/Prism",
   "license": "Apache-2.0",
   "keywords": [
     "workflow",

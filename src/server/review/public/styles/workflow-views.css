@@ -830,6 +830,53 @@
   min-width: 0;
 }
 
+/* Who took the answer, after Asked by and laid out as it is: the session's avatar and name with when it took the answer, then its checkout and how. */
+.gate-taken {
+  display: grid;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  padding-bottom: var(--prism-space-5);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.gate-taken > .label-caps {
+  margin: 0;
+}
+
+.gate-taken-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.gate-taken-text {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+.gate-taken-who,
+.gate-taken-where {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.gate-taken-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--prism-space-2);
+  font-size: var(--prism-font-size-sm);
+}
+
+.gate-taken-where {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
 /* Withdraw beside the answer's submit button and Continue on an answered question hold the shared action renderer's forms. */
 .gate-withdraw,
 .gate-continue {
@@ -912,6 +959,17 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--prism-space-3);
   min-width: 0;
+}
+
+/* How an answered or closed question ended sits under its answer, set off by a rule, its proof a muted note. */
+.gate-ended {
+  gap: var(--prism-space-2);
+  padding-top: var(--prism-space-4);
+  border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.gate-ended .muted {
+  font-size: var(--prism-font-size-sm);
 }
 
 .gate-block p,

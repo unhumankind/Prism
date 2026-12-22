@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { INITIATIVE, launchFixture, waitFor, CODEX_THREAD } from "./launched-sessions.mjs";
 import { get, pageSession, startActionReview } from "./review-actions.mjs";
-import { writeClaim } from "./kit-browser.mjs";
+import { writeClaim } from "./review-demo.mjs";
 
 export { CODEX_THREAD, INITIATIVE, waitFor, writeClaim };
 

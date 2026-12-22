@@ -17,8 +17,15 @@ const { answerUserGate } = await import("../../dist/server/workflow/state.mjs");
 const { getRoadmap, updateRoadmap } = await import("../../dist/server/workflow/roadmap.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const BILLING = ["## Components", "- shared: packages/shared", `  - Test command: ${command("shared")}`, "- billing: packages/billing", `  - Test command: ${command("billing")}`, "  - Depends on: shared", ""].join("\n");
-const verify = (root, slice, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+const BILLING = ["## Components", "- shared: packages/shared", `  - Test command: ${command("shared")}`, "- billing: packages/billing", `  - Test command: ${command("billing")}`, ""].join("\n");
+// billing uses shared through its package.json at the tested commit.
+const MANIFESTS = { "packages/shared/package.json": `${JSON.stringify({ name: "shared" })}\n`, "packages/billing/package.json": `${JSON.stringify({ name: "billing", dependencies: { shared: "*" } })}\n` };
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const verify = async (root, slice, extra = {}) => {
+  let answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  while (answer?.status === "running") answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  return answer;
+};
 
 async function finish(root, slug) {
   await update(root, [{ op: "set_status", slug, status: "in-progress" }]);
@@ -31,7 +38,7 @@ async function finish(root, slug) {
 }
 
 test("a fix slice that finishes after the scope's dependents' run holds ship until the dependents run again", async (context) => {
-  const root = await componentProject(context, { config: workflow({ components: BILLING }), requirements: ["r.md#2"] });
+  const root = await componentProject(context, { config: workflow({ components: BILLING }), files: MANIFESTS, requirements: ["r.md#2"] });
   await writeFile(path.join(root, `docs/plans/${INITIATIVE}/slice.md`), "# Work\n\n## Contract\n1. Shared values.\n\n## Changes\n- change `packages/shared/index.mjs`: `shared` (§1)\n");
   await update(root, [{ op: "propose_design", slug: INITIATIVE, operations: [{ op: "accept_design", slug: INITIATIVE, frozenTests: ["packages/shared/test/shared.test.mjs"], review: "none", component: "shared" }] }]);
   await update(root, [{ op: "accept_proposal", slug: INITIATIVE, reviewRequired: [] }]);

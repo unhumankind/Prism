@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { renameWhenFree } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 
 // The model of each host session's main agent, as its session-facts hook last observed it, keyed by the session's claim holder.
@@ -35,7 +36,8 @@ export async function writeAgentModel({ holder, model, directory = agentModelDir
   const file = noteFile(directory, holder);
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ model, at: new Date(now).toISOString() })}\n`, { mode: 0o600 });
-  await rename(temporary, file);
+  // A server reads the note while a session's hook replaces it, and Windows refuses to replace a file that another process holds open.
+  await renameWhenFree(temporary, file).catch(async (error) => { await rm(temporary, { force: true }); throw error; });
   return true;
 }
 

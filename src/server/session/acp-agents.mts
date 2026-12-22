@@ -19,9 +19,9 @@ const MAX_ARGS = 32;
 const MAX_ENV = 32;
 const MAX_TEXT = 2000;
 const MAX_FILE_BYTES = 1024 * 1024;
-// Prism runs these two through its own integrations, so neither is ever an ACP host.
-export const OWN_INTEGRATION_IDS: ReadonlySet<string> = new Set(["claude-acp", "codex-acp"]);
-export const OWN_INTEGRATION_REASON = "Prism runs Claude Code and Codex through its own integrations.";
+// Prism runs these three through its own integrations, so none of them is ever an ACP host.
+export const OWN_INTEGRATION_IDS: ReadonlySet<string> = new Set(["claude-acp", "codex-acp", "antigravity-acp"]);
+export const OWN_INTEGRATION_REASON = "Prism runs Claude Code, Codex, and Antigravity through its own integrations.";
 
 export const isAcpHost = (host: unknown): host is string => typeof host === "string" && ACP_HOST_PATTERN.test(host);
 

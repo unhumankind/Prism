@@ -10,7 +10,7 @@ import { pluginCopy, relayFrom, runFrom, textItems } from "./fixtures/plugin-rel
 const OLDER = "0.0.1";
 const NEWER = "999.0.0";
 const notice = (plugin, align, server = RELEASE) => `This session's Prism plugin is release ${plugin}, and your personal Prism server runs release ${server}, which answers this session's tool calls and runs its hooks, while the skills this session loaded are of release ${plugin}. ${align}`;
-const updatePlugin = (server = RELEASE) => `To align them, update the Prism plugin of this harness to release ${server} and start a new session: in Claude Code run /plugin marketplace update prism and then /plugin update prism@prism, and in Codex run codex plugin marketplace upgrade prism.`;
+const updatePlugin = (server = RELEASE) => `To align them, update the Prism plugin of this harness to release ${server} and start a new session: in Claude Code run /plugin marketplace update prism and then /plugin update prism@prism, in Codex run codex plugin marketplace upgrade prism, and in Antigravity update Prism from Settings -> Harnesses or run agy plugin install <path>.`;
 const restartAt = (plugin, root) => `To align them, run ${root === null ? `the restart-server command of dist/server/cli.mjs in the Prism plugin of release ${plugin}` : `node "${path.join(root, "dist", "server", "cli.mjs")}" restart-server`}, which restarts your personal Prism server at release ${plugin} once its calls in progress end, and update the Prism plugin of your other harnesses to release ${plugin}.`;
 const updateDesktop = (plugin) => `To align them, update the Prism desktop app, which started your personal Prism server, to release ${plugin}.`;
 

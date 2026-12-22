@@ -456,7 +456,8 @@ test("the gate hooks read a synced store without fetching it", async (context) =
     child.stdin.end(JSON.stringify(payload));
   });
   assert.match(await hook("deliver-gate-answers", { hook_event_name: "UserPromptSubmit", session_id: "asking-session", cwd: root, prompt: "go" }), new RegExp(`Gate ${gate} .*Note: Looks right\\.`));
-  assert.match(await hook("deliver-gate-answers", { hook_event_name: "SessionStart", source: "resume", session_id: "asking-session", cwd: root }), new RegExp(`Gate ${gate}`));
+  // The first prompt took the answer and closed the gate, so a resumed session is not handed it again.
+  assert.doesNotMatch(await hook("deliver-gate-answers", { hook_event_name: "SessionStart", source: "resume", session_id: "asking-session", cwd: root }), new RegExp(`Gate ${gate}`));
   assert.match(await hook("offer-prism", { hook_event_name: "SessionStart", source: "startup", cwd: root }), /additionalContext/);
   assert.equal(git(clone, "rev-parse", "origin/main"), fetched, "no hook fetched the store");
   assert.equal(await exists(path.join(clone, "NOTES.md")), false, "no hook merged the other machine's commit");

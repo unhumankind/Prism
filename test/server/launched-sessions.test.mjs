@@ -50,16 +50,20 @@ test("each host is unavailable with its reason while its executable is not on PA
   const { hostAvailability } = await module();
   const empty = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-launch-empty-")));
   t.after(() => rm(empty, { recursive: true, force: true }));
-  assert.deepEqual(await hostAvailability({ env: { PATH: empty } }), [
+  // The runner's own marker keeps ACP declarations and installs out of the person's Prism folder, so agents installed there list no host.
+  const runner = { NODE_TEST_CONTEXT: process.env.NODE_TEST_CONTEXT ?? "child-v8" };
+  assert.deepEqual(await hostAvailability({ env: { ...runner, PATH: empty } }), [
     { host: "claude-code", label: "Claude Code", available: false, executable: null, reason: "Claude Code was not found: no claude executable on PATH." },
-    { host: "codex", label: "Codex", available: false, executable: null, reason: "Codex was not found: no codex executable on PATH." }
+    { host: "codex", label: "Codex", available: false, executable: null, reason: "Codex was not found: no codex executable on PATH." },
+    { host: "antigravity", label: "Antigravity", available: false, executable: null, reason: "Antigravity was not found: no agy executable on PATH." }
   ]);
   // Windows finds an executable by its extension, so there the host is codex.exe.
   const name = process.platform === "win32" ? "codex.exe" : "codex";
   const bin = await stubBin(t, [name]);
-  const listed = await hostAvailability({ env: { PATH: `${empty}${path.delimiter}${bin}` } });
+  const listed = await hostAvailability({ env: { ...runner, PATH: `${empty}${path.delimiter}${bin}` } });
   assert.equal(listed[0].available, false);
   assert.deepEqual(listed[1], { host: "codex", label: "Codex", available: true, executable: path.join(bin, name), reason: null });
+  assert.equal(listed[2].available, false);
 });
 
 test("a Claude Code launch sends the orchestrate prompt as a stream-json message, with a session id Prism chose, the fixed flags, the checkout as folder, and no foreign session variables", { skip: posixOnly }, async (t) => {

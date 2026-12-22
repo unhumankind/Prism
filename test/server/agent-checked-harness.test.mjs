@@ -119,7 +119,7 @@ async function plantClaim(space, initiative, fields) {
 
 async function views(context, space, tools, initiative = "reports") {
   const read = (await tools.call(null, "get_initiative", { initiative })).result.structuredContent;
-  const { serveProject } = await import("./fixtures/kit-browser.mjs");
+  const { serveProject } = await import("./fixtures/review-demo.mjs");
   const { base } = await serveProject(context, space.root);
   const claims = await (await fetch(`${base}/api/claims`)).json();
   const agents = await (await fetch(`${base}/api/agents`)).json();
@@ -365,7 +365,7 @@ test("§8 an agents entry carries the client's own name and the claim's label, f
   await plantClaim(launched, "reports", { harness: "claude-code", client: "night-shift" });
   const planted = await storedClaim(launched.root);
   await writeFile(claimFile(launched.root), `${JSON.stringify({ ...planted, holder }, null, 2)}\n`);
-  const { serveProject } = await import("./fixtures/kit-browser.mjs");
+  const { serveProject } = await import("./fixtures/review-demo.mjs");
   const saved = process.env.PRISM_REVIEW_APP_DIR;
   process.env.PRISM_REVIEW_APP_DIR = launched.app;
   context.after(() => {

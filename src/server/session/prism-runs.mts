@@ -43,13 +43,15 @@ export class PrismRunsError extends Error {
   }
 }
 
+const MIGRATION_HOSTS = new Set(["claude-code", "codex"]);
+
 // A stored value as a choice, or null when any part breaks its rule: a supported host or AUTOMATIC, each name null or keeping its
 // rule, typed true only beside a model, and AUTOMATIC only with the host defaults.
 function storedChoice(value: any) {
   if (!isRecord(value)) return null;
   const { host, provider = null, model = null, effort = null, typed = false } = value;
-  // Prism's own runs do not run on ACP agents, so only Claude Code and Codex are a stored host.
-  if (host !== AUTOMATIC && !builtinHost(host)) return null;
+  // Prism's own runs do not run on ACP agents or Antigravity yet, so only Claude Code and Codex are stored hosts.
+  if (host !== AUTOMATIC && !MIGRATION_HOSTS.has(host)) return null;
   if (!nameOrNull(provider, PROVIDER_PATTERN) || !nameOrNull(model, MODEL_PATTERN) || !nameOrNull(effort, EFFORT_PATTERN) || typeof typed !== "boolean") return null;
   if (typed && model === null) return null;
   if (host === AUTOMATIC && (provider !== null || model !== null || effort !== null)) return null;
@@ -126,7 +128,8 @@ function whyMissing(availability: any) {
  */
 export async function prismRunLaunch({ checkout = null, env = process.env }: { checkout?: string | null; env?: NodeJS.ProcessEnv } = {}) {
   void checkout;
-  const [stored, hosts] = await Promise.all([readPrismRunsChoice(env), hostAvailability({ env, acp: false })]);
+  const [stored, allHosts] = await Promise.all([readPrismRunsChoice(env), hostAvailability({ env, acp: false })]);
+  const hosts = allHosts.filter((item) => MIGRATION_HOSTS.has(item.host));
   const first = hosts.find((item) => item.available) ?? null;
   if (!first) return null;
   const fallback = (reason: any) => ({ host: first.host, coordinator: { ...DEFAULT_RUN }, reason });

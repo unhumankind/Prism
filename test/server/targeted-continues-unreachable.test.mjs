@@ -61,7 +61,9 @@ async function waitingAnswerWithRemoteGone(t, debounceMs) {
   await phone.answer(apiB, `gate:${INITIATIVE}/${id}`, { choice: "drop", goesTo: goesTo("wake", here ?? machineOf(machines.a.app)) });
   await sync.syncRecordStoreNow(machines.storeB);
   // The answer reaches this computer's clone through a pull that its own look does not follow, and then the remote goes away.
-  execFileSync("git", ["-C", machines.storeA, "pull", "-q", "--no-rebase", "origin", "main"]);
+  // Fetch into a ref of its own and merge that, since the clone's own syncs rewrite FETCH_HEAD and a pull could read theirs.
+  execFileSync("git", ["-C", machines.storeA, "fetch", "-q", "--no-write-fetch-head", "origin", "+main:refs/remotes/origin/main"]);
+  execFileSync("git", ["-C", machines.storeA, "merge", "-q", "--no-edit", "refs/remotes/origin/main"]);
   const origin = execFileSync("git", ["-C", machines.storeA, "remote", "get-url", "origin"], { encoding: "utf8" }).trim();
   execFileSync("git", ["-C", machines.storeA, "remote", "set-url", "origin", path.join(machines.parent, "gone.git")]);
   sync.configureRecordSync({ debounceMs });

@@ -3,7 +3,9 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { forgetWorkspace } from "../../dist/server/review/workspace-model.mjs";
 import { JSON_DEPTH_MAX, parseStoreJson } from "../../dist/server/workflow/store-json.mjs";
+import { storeReads } from "../../dist/server/workflow/store-reads.mjs";
 import { createInitiative } from "./fixtures/repository-checkouts.mjs";
 import { browserRequest, checkout, git, isolateGit, ok, requirementFile, reviewBrowser, server, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
@@ -75,14 +77,24 @@ test("a store record of any kind that holds a value nested deep makes no tool ca
   ok(await prism.call("update_artifact", { operations: [{ op: "ask_approval", path: FILE, question: "Approve?", context: "ctx" }] }));
   const review = await reviewBrowser(context, api);
   const overflowed = (value) => /Maximum call stack|RangeError|too much recursion/.test(JSON.stringify(value) ?? "");
+  const invalidate = async (relative) => {
+    const previous = process.env.PRISM_REVIEW_APP_DIR;
+    process.env.PRISM_REVIEW_APP_DIR = place.app;
+    try {
+      await storeReads(place.store).changed([relative]);
+      await forgetWorkspace();
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_REVIEW_APP_DIR;
+      else process.env.PRISM_REVIEW_APP_DIR = previous;
+    }
+  };
   let written = 0;
   for (const [relative, plant = added] of KINDS) {
     const target = path.join(place.store, ...relative.split("/"));
     const before = await readFile(target, "utf8").catch(() => null);
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, `${plant(before)}\n`);
-    // The review app shares results for a second, so each planted file is read afresh.
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await invalidate(relative);
     const calls = [
       ["get_roadmap", {}],
       ["get_initiative", { initiative: "reports" }],
@@ -104,6 +116,7 @@ test("a store record of any kind that holds a value nested deep makes no tool ca
     }
     if (before === null) await rm(target, { force: true });
     else await writeFile(target, before);
+    await invalidate(relative);
   }
 });
 

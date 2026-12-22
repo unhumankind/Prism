@@ -1,3 +1,4 @@
+import { withAnswerReader } from "../workflow/note-deliveries.mjs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { realpathSync } from "node:fs";
@@ -1175,7 +1176,8 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     return pathname.startsWith(viewerPrefix()) ? `<viewer>${pathname.slice(viewerPrefix().length)}` : pathname.startsWith("/control/") ? pathname : "<other>";
   };
   // A request answers a browser, never a tool call, so no store access in it moves a checkout's artifacts, even on a server that a tool call started.
-  const server = createServer((request, response) => withFetchlessReads(() => outsideToolCall(async () => {
+  // Nor does a request read gates' answers as the session of the tool call that started the server, so a page read never settles a held reply.
+  const server = createServer((request, response) => withAnswerReader(null, () => withFetchlessReads(() => outsideToolCall(async () => {
     const started = performance.now();
     response.once("finish", () => {
       const ms = performance.now() - started;
@@ -1292,7 +1294,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
         send(response, error.status ?? 400, error.message);
       }
     }
-  })));
+  }))));
 
   // A successor keeps the port and viewer credential only from a recent handed-off file and only on that same port, so a tab reconnects
   // after a replacement but a credential that a tab may have sent to another listener after a crash or long ago is never served again.

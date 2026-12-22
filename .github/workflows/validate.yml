@@ -1,4 +1,4 @@
-name: Validate plugin
+name: CI
 
 on:
   workflow_call:
@@ -19,10 +19,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The shards balance their files by durations: the committed tables, with each duration that main's latest Validate run recorded in its place,
+  # The shards balance their files by durations: the committed tables, with each duration that main's latest CI run recorded in its place,
   # so a new or slower test file stops landing on one shard by chance. Every shard of a run reads the one table this job collects, so they all compute the same split.
   # Without a recorded run, or when its files cannot be read, the shards balance by the committed tables alone.
   shard-durations:
+    name: Load shard durations
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -37,7 +38,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Collect the file durations of main's latest Validate run
+      - name: Collect the file durations of main's latest CI run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -61,10 +62,12 @@ jobs:
           retention-days: 3
 
   # A pull request leaves out the test files it cannot affect or that main catches soon enough: browser files on Windows,
-  # and on Linux the files that check the whole review app at once unless the pull request changes the review app or what those checks read.
+  # browser files on Linux when every changed path is a non-runtime doc, skill, or metadata file (NON_BROWSER_SAFE_PATHS),
+  # and otherwise on Linux the files that check the whole review app at once unless the pull request changes the review app or what those checks read.
   # A test file that the pull request adds or edits runs on both systems whatever is left out, so a new browser file meets Windows before it merges.
   # A push to main, the nightly run, and a release run (with source_ref) leave out nothing.
   test-selection:
+    name: Select tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -101,6 +104,43 @@ jobs:
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
           echo "keep=$keep" >> "$GITHUB_OUTPUT"
 
+  # Build dist/ once and share it with every downstream test and smoke job instead of repeating npm ci and tsc on every runner.
+  build-dist:
+    name: Build dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json') }}
+          restore-keys: |
+            npm-native-build-${{ runner.os }}-
+
+      - name: Build the runtime
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+          npm run check:native
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
   # The server tests, browser tests included, run in four shards on Linux and eight on Windows, since one runner takes about half an hour for them on Linux and about two hours on Windows.
   # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines,
   # so the Linux shards run on the newest Node 24 and the Windows shards on Node 22, the oldest the plugin supports.
@@ -108,10 +148,10 @@ jobs:
   # Windows users install the same plugin, and its hooks, MCP server, and Git calls behave differently there.
   # scripts/test-shard.mjs balances each system's shards by that system's file durations, test/server/durations.win32.json on Windows and test/server/durations.json on Linux.
   # The collected durations only balance the shards, so the shards run without them when that job fails or is cancelled; they balance by the committed tables then.
-  server-tests:
-    needs: [shard-durations, test-selection]
-    if: ${{ !cancelled() && needs.test-selection.result == 'success' }}
-    name: server tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
+  test-shards:
+    needs: [build-dist, shard-durations, test-selection]
+    if: ${{ !cancelled() && needs.build-dist.result == 'success' && needs.test-selection.result == 'success' }}
+    name: Tests (${{ matrix.os == 'windows-2025' && 'Windows' || 'Linux' }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
     strategy:
       fail-fast: false
       matrix:
@@ -138,21 +178,64 @@ jobs:
           check-latest: ${{ matrix.os == 'ubuntu-latest' }}
 
       - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
+      # actions/upload-artifact zips dist and strips POSIX execute bits, so restore +x on the CLI wrapper.
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
+      - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           name: shard-durations
           path: shard-durations
 
+      - name: Determine whether this shard runs browser tests
+        id: plan
+        run: |
+          needs_browser=$(PRISM_TEST_DURATIONS_DIR=shard-durations node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" --has-browser)
+          echo "needs_browser=$needs_browser" >> "$GITHUB_OUTPUT"
+          echo "Shard needs browser: $needs_browser"
+
+      # Windows creates processes and small files much more slowly than Linux, and the tests create many of both in the temporary folder, mostly Git stores.
+      # A Dev Drive (ReFS, which Defender scans asynchronously) for the temporary folder makes that cheaper.
+      - name: Put the temporary folder on a Dev Drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+          $vhd = "C:\dev-drive.vhdx"
+          $volume = New-VHD -Path $vhd -SizeBytes 20GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -Passthru | New-Partition -AssignDriveLetter -UseMaximumSize | Format-Volume -DevDrive -Confirm:$false -Force
+          $drive = "$($volume.DriveLetter):"
+          fsutil devdrv query $drive
+          New-Item -ItemType Directory -Path "$drive\tmp" | Out-Null
+          "TEMP=$drive\tmp" >> $env:GITHUB_ENV
+          "TMP=$drive\tmp" >> $env:GITHUB_ENV
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        if: steps.plan.outputs.needs_browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-chromium-${{ runner.os }}-1.63.0
+
       # The review app's browser tests run in Chromium through a global Playwright, which is not a repository dependency.
       - name: Install Playwright for the browser tests
-        run: npm install -g playwright@1.63.0
+        if: steps.plan.outputs.needs_browser == 'true'
+        run: |
+          npm install -g playwright@1.63.0
+          echo "PRISM_PLAYWRIGHT_PATH=$(npm root -g)/playwright" >> "$GITHUB_ENV"
 
       - name: Install Chromium with its system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.plan.outputs.needs_browser == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Install Chromium
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && steps.plan.outputs.needs_browser == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
       # A test or test file that hangs fails after twenty minutes instead of holding the runner; the bound covers a whole file, whose tests run one after another.
@@ -165,9 +248,6 @@ jobs:
         run: |
           node --version
           mkdir -p "$RUNNER_TEMP/test-durations"
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
           node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
 
       - uses: actions/upload-artifact@v4
@@ -183,8 +263,9 @@ jobs:
   # here they run one file at a time with no other test beside them, so the runner's other work does not count toward the bound.
   # scripts/test-shard.mjs names these files in TIMING_FILES.
   timing-tests:
-    needs: test-selection
-    name: timing tests (${{ matrix.os }})
+    needs: [build-dist, test-selection]
+    if: ${{ !cancelled() && needs.build-dist.result == 'success' && needs.test-selection.result == 'success' }}
+    name: Timing tests (${{ matrix.os == 'windows-2025' && 'Windows' || 'Linux' }})
     strategy:
       fail-fast: false
       matrix:
@@ -203,27 +284,52 @@ jobs:
         with:
           node-version: '22'
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
+      - name: Determine whether timing tests run browser tests
+        id: plan
+        run: |
+          needs_browser=$(node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" --has-browser)
+          echo "needs_browser=$needs_browser" >> "$GITHUB_OUTPUT"
+          echo "Timing run needs browser: $needs_browser"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        if: steps.plan.outputs.needs_browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-chromium-${{ runner.os }}-1.63.0
+
       - name: Install Playwright for the browser tests
-        run: npm install -g playwright@1.63.0
+        if: steps.plan.outputs.needs_browser == 'true'
+        run: |
+          npm install -g playwright@1.63.0
+          echo "PRISM_PLAYWRIGHT_PATH=$(npm root -g)/playwright" >> "$GITHUB_ENV"
 
       - name: Install Chromium with its system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.plan.outputs.needs_browser == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Install Chromium
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && steps.plan.outputs.needs_browser == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
       - name: Test the wall-clock bounds alone
         env:
           PRISM_REQUIRE_BROWSER: "1"
         run: |
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
           node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000
 
-  checks:
+  static-checks:
+    name: Static checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -235,6 +341,13 @@ jobs:
         with:
           node-version: '22'
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json') }}
+          restore-keys: |
+            npm-native-build-${{ runner.os }}-
+
       # dist/ is generated from src/ and not committed, so every job that runs the plugin builds it first.
       - name: Build the runtime
         run: |
@@ -244,9 +357,6 @@ jobs:
 
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code
-
-      - name: Install Codex
-        run: npm install -g @openai/codex@0.147.0
 
       - name: Validate manifests, skills, and hooks
         run: claude plugin validate . --strict
@@ -260,13 +370,179 @@ jobs:
       - name: Check that no test sleeps a fixed time before a check
         run: npm run check:test-waits
 
+      - name: Check that no tracked path is too long for a Windows clone
+        run: npm run check:path-lengths
+
+      - name: Check that store files are read through the store read layer
+        run: npm run check:store-access
+
       - name: Test the native build and release automation
         run: |
           node --test scripts/native-build/*.test.mjs scripts/*.test.mjs
 
       - name: Check manifest versions
         run: |
-          node -e "const fs=require('fs'); const a=JSON.parse(fs.readFileSync('.claude-plugin/plugin.json')); const b=JSON.parse(fs.readFileSync('.codex-plugin/plugin.json')); if(a.version!==b.version) process.exit(1)"
+          node -e '
+            const fs = require("fs");
+            const manifests = [
+              ".claude-plugin/plugin.json",
+              ".codex-plugin/plugin.json",
+              ".antigravity-plugin/plugin.json"
+            ];
+            const versions = manifests.map(file => {
+              const value = JSON.parse(fs.readFileSync(file, "utf8")).version;
+              if (typeof value !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(value)) {
+                console.error(file + " must declare a semver version, not " + JSON.stringify(value));
+                process.exit(1);
+              }
+              return [file, value];
+            });
+            const expected = versions[0][1];
+            for (const [file, value] of versions) {
+              if (value !== expected) {
+                console.error("Manifest version mismatch: " + file + " has " + value + ", expected " + expected);
+                process.exit(1);
+              }
+            }
+            for (const file of [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"]) {
+              const marketplace = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (Object.hasOwn(marketplace, "version") || marketplace.plugins.some(entry => Object.hasOwn(entry, "version"))) {
+                console.error(file + " must not declare a version");
+                process.exit(1);
+              }
+            }'
+
+      - name: Validate Antigravity plugin manifest, MCP config, and root layout
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const fail = message => { console.error(message); process.exit(1); };
+            const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+
+            // Root layout invariants (AGENTS.md & CONTRIBUTING.md)
+            if (fs.existsSync(".mcp.json")) fail("Root .mcp.json must not exist.");
+            if (fs.existsSync("bin")) fail("Root bin/ directory must not exist.");
+            const claudeEntries = fs.readdirSync(".claude-plugin").sort();
+            if (JSON.stringify(claudeEntries) !== JSON.stringify(["marketplace.json", "plugin.json"])) {
+              fail(".claude-plugin/ must contain only plugin.json and marketplace.json, found: " + claudeEntries.join(", "));
+            }
+            const agyEntries = fs.readdirSync(".antigravity-plugin").sort();
+            if (JSON.stringify(agyEntries) !== JSON.stringify(["plugin.json"])) {
+              fail(".antigravity-plugin/ must contain only plugin.json, found: " + agyEntries.join(", "));
+            }
+
+            // .antigravity-plugin/plugin.json strict schema check
+            const manifest = JSON.parse(fs.readFileSync(".antigravity-plugin/plugin.json", "utf8"));
+            if (!isObj(manifest)) fail(".antigravity-plugin/plugin.json must be a JSON object.");
+            const allowedManifestKeys = new Set([
+              "$schema", "name", "displayName", "version", "description", "logo",
+              "author", "homepage", "repository", "license", "keywords", "suggestedPrompts"
+            ]);
+            for (const key of Object.keys(manifest)) {
+              if (!allowedManifestKeys.has(key)) fail(".antigravity-plugin/plugin.json has unrecognized field: " + key);
+            }
+            if (manifest.$schema !== "https://antigravity.google/schemas/v1/plugin.json") fail("Invalid $schema in .antigravity-plugin/plugin.json.");
+            if (manifest.name !== "prism") fail("Invalid name in .antigravity-plugin/plugin.json.");
+            if (manifest.displayName !== "Prism") fail("Invalid displayName in .antigravity-plugin/plugin.json.");
+            if (typeof manifest.description !== "string" || !manifest.description.trim()) fail("Missing description in .antigravity-plugin/plugin.json.");
+            if (manifest.logo !== "./assets/icon.png" || !fs.existsSync(path.resolve(manifest.logo)) || !fs.statSync(path.resolve(manifest.logo)).isFile()) {
+              fail("Invalid or missing logo file in .antigravity-plugin/plugin.json: " + manifest.logo);
+            }
+            if (!isObj(manifest.author) || typeof manifest.author.name !== "string" || !manifest.author.name.trim()) {
+              fail("Invalid author in .antigravity-plugin/plugin.json.");
+            }
+            if (manifest.author.url !== undefined && (typeof manifest.author.url !== "string" || !manifest.author.url.startsWith("https://"))) {
+              fail("Invalid author.url in .antigravity-plugin/plugin.json.");
+            }
+            if (typeof manifest.homepage !== "string" || !manifest.homepage.startsWith("https://")) fail("Invalid homepage in .antigravity-plugin/plugin.json.");
+            if (typeof manifest.repository !== "string" || !manifest.repository.startsWith("https://")) fail("Invalid repository in .antigravity-plugin/plugin.json.");
+            if (manifest.license !== "Apache-2.0") fail("Invalid license in .antigravity-plugin/plugin.json.");
+            if (!Array.isArray(manifest.keywords) || manifest.keywords.length === 0 || manifest.keywords.some(k => typeof k !== "string" || !k.trim())) {
+              fail("Invalid keywords in .antigravity-plugin/plugin.json.");
+            }
+            if (!Array.isArray(manifest.suggestedPrompts) || manifest.suggestedPrompts.length === 0 || manifest.suggestedPrompts.some(p => typeof p !== "string" || !p.trim())) {
+              fail("Invalid suggestedPrompts in .antigravity-plugin/plugin.json.");
+            }
+
+            // Root mcp_config.json strict schema check
+            const mcp = JSON.parse(fs.readFileSync("mcp_config.json", "utf8"));
+            if (!isObj(mcp) || JSON.stringify(Object.keys(mcp)) !== JSON.stringify(["mcpServers"])) {
+              fail("mcp_config.json must contain only mcpServers.");
+            }
+            if (!isObj(mcp.mcpServers) || JSON.stringify(Object.keys(mcp.mcpServers)) !== JSON.stringify(["prism-review"])) {
+              fail("mcp_config.json must define only the prism-review server.");
+            }
+            const server = mcp.mcpServers["prism-review"];
+            if (!isObj(server)) fail("mcp_config.json prism-review entry must be an object.");
+            const allowedServerKeys = new Set(["command", "args", "timeoutSeconds", "env", "tools"]);
+            for (const key of Object.keys(server)) {
+              if (!allowedServerKeys.has(key)) fail("mcp_config.json prism-review has unrecognized field: " + key);
+            }
+            if (server.command !== "node") fail("mcp_config.json prism-review.command must be node.");
+            if (!Array.isArray(server.args) || JSON.stringify(server.args) !== JSON.stringify(["${PLUGIN_ROOT}/dist/server/mcp.mjs"])) {
+              fail("mcp_config.json prism-review.args must be [\"${PLUGIN_ROOT}/dist/server/mcp.mjs\"].");
+            }
+            if (!fs.existsSync("dist/server/mcp.mjs")) fail("Built dist/server/mcp.mjs missing for mcp_config.json target.");
+            if (server.timeoutSeconds !== 3600) fail("mcp_config.json prism-review.timeoutSeconds must be 3600.");
+            if (!isObj(server.env) || server.env.NODE_USE_ENV_PROXY !== "1" || server.env.PRISM_TOOL_TIMEOUT_MS !== String(server.timeoutSeconds * 1000)) {
+              fail("mcp_config.json prism-review.env must set NODE_USE_ENV_PROXY=1 and PRISM_TOOL_TIMEOUT_MS=3600000.");
+            }
+            if (!isObj(server.tools) || !isObj(server.tools.wait_for_user_gate) || server.tools.wait_for_user_gate.background !== "always") {
+              fail("mcp_config.json prism-review.tools.wait_for_user_gate.background must be \"always\".");
+            }
+
+            // Root hooks.json strict schema check (flat SessionStart/PreInvocation/Stop, grouped PreToolUse/PostToolUse)
+            const agyHooks = JSON.parse(fs.readFileSync("hooks.json", "utf8"));
+            if (!isObj(agyHooks) || JSON.stringify(Object.keys(agyHooks)) !== JSON.stringify(["prism"]) || !isObj(agyHooks.prism)) {
+              fail("hooks.json must contain only the prism hook specification object.");
+            }
+            const flatEvents = ["SessionStart", "PreInvocation", "Stop"];
+            const groupedEvents = ["PreToolUse", "PostToolUse"];
+            const allowedEvents = new Set([...flatEvents, ...groupedEvents]);
+            for (const event of Object.keys(agyHooks.prism)) {
+              if (!allowedEvents.has(event)) fail("hooks.json prism has unexpected event: " + event);
+            }
+            const runHooksSrc = fs.existsSync("src/hooks/run-hooks.mts") ? "src/hooks/run-hooks.mts" : "dist/hooks/run-hooks.mjs";
+            const knownRunHooks = new Set(fs.readFileSync(runHooksSrc, "utf8").match(/new Set\(\[([^\]]*)\]\)/)[1].match(/"[a-z-]+"/g).map(s => JSON.parse(s)));
+            const checkHandler = (handler, where) => {
+              if (!isObj(handler)) fail(where + " handler must be an object.");
+              for (const k of Object.keys(handler)) {
+                if (!["type", "command", "timeout"].includes(k)) fail(where + " handler has unsupported field: " + k);
+              }
+              if (handler.type !== "command") fail(where + " handler type must be command.");
+              if (typeof handler.command !== "string") fail(where + " handler missing command.");
+              const group = /^node \.\/dist\/hooks\/run-hooks\.mjs((?: [a-z-]+)+)$/.exec(handler.command);
+              if (group) {
+                for (const name of group[1].trim().split(" ")) {
+                  if (!knownRunHooks.has(name)) fail(where + " references unknown run-hooks target: " + name);
+                }
+                if (!fs.existsSync("dist/hooks/run-hooks.mjs")) fail("Missing built dist/hooks/run-hooks.mjs");
+              } else {
+                const single = /^node \.\/dist\/hooks\/([a-z-]+)\.mjs$/.exec(handler.command);
+                if (!single) fail(where + " handler command must use relative ./dist/hooks/... path, got: " + handler.command);
+                if (!fs.existsSync("dist/hooks/" + single[1] + ".mjs")) fail("Missing built script for " + where + ": " + handler.command);
+              }
+            };
+            for (const event of flatEvents) {
+              const list = agyHooks.prism[event];
+              if (!Array.isArray(list) || list.length === 0) fail("hooks.json prism." + event + " must be a non-empty flat handler array.");
+              for (const handler of list) checkHandler(handler, event);
+            }
+            for (const event of groupedEvents) {
+              const groups = agyHooks.prism[event];
+              if (!Array.isArray(groups) || groups.length === 0) fail("hooks.json prism." + event + " must be a non-empty matcher array.");
+              for (const g of groups) {
+                if (!isObj(g) || typeof g.matcher !== "string" || !Array.isArray(g.hooks) || g.hooks.length === 0) {
+                  fail("hooks.json prism." + event + " entries must be { matcher, hooks } objects.");
+                }
+                for (const k of Object.keys(g)) {
+                  if (k !== "matcher" && k !== "hooks") fail("hooks.json prism." + event + " group has unsupported field: " + k);
+                }
+                try { new RegExp(g.matcher); } catch { fail("hooks.json prism." + event + " has invalid regex matcher: " + g.matcher); }
+                for (const handler of g.hooks) checkHandler(handler, event);
+              }
+            }'
 
       # main holds no built runtime, so a catalog entry that installs this repository would install a plugin that cannot start.
       - name: Check that both catalog entries pin a release package
@@ -285,61 +561,18 @@ jobs:
         run: |
           node -e "const fs=require('fs'); const expected=[]; const actual=fs.readdirSync('skills').filter(s=>{const path='skills/'+s+'/agents/openai.yaml'; return fs.existsSync(path)&&/^\s*allow_implicit_invocation:\s*false$/m.test(fs.readFileSync(path,'utf8'))}).sort(); if(JSON.stringify(actual)!==JSON.stringify(expected)) process.exit(1); for(const s of expected){const skill=fs.readFileSync('skills/'+s+'/SKILL.md','utf8'); const policy=fs.readFileSync('skills/'+s+'/agents/openai.yaml','utf8'); if(!/^disable-model-invocation: true$/m.test(skill)||!/^\s*allow_implicit_invocation:\s*false$/m.test(policy)) process.exit(1)}"
 
-      - name: Smoke-test Codex package installation
-        env:
-          CODEX_HOME: ${{ runner.temp }}/codex-home
-        run: |
-          mkdir -p "$CODEX_HOME"
-          codex plugin marketplace add "$(node scripts/dev-marketplace.mjs "$RUNNER_TEMP/prism-dev-marketplace")"
-          codex plugin add prism@prism
-          codex plugin list
-
-      - name: Smoke-test Prism tools in real Claude Code and Codex
-        run: node scripts/host-smoke.mjs claude codex
-
-  # The smoke tests start Prism's tools and hooks in real Claude Code and Codex on Windows.
-  windows-smoke:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.source_ref || github.sha }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install Claude Code and Codex
-        run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
-
-      - name: Build the runtime
-        run: |
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
-
-      # npm starts both CLIs through .cmd shims, which Node cannot spawn without a shell, so the smoke test runs their real entry points.
-      - name: Smoke-test Prism tools and hooks in real Claude Code and Codex on Windows
-        run: |
-          root="$(npm root -g)"
-          export CLAUDE_BIN="$root/@anthropic-ai/claude-code/bin/claude.exe"
-          export CODEX_BIN="$root/@openai/codex/bin/codex.js"
-          node scripts/host-smoke.mjs claude codex
-
-  # A model turn on the latest Codex, against a scripted local Responses API, so a Codex release that changes hook inputs, tool names, or transcripts fails before users meet it.
-  # A failure here is about a Codex release rather than a pull request's change, so it runs each night and in each release run, not on pull requests or pushes;
-  # it stays out of the validate and windows checks, yet its failure fails the nightly run, which is reported like a failure on main, and the release run.
-  latest-codex-smoke:
-    if: ${{ github.event_name == 'schedule' || inputs.source_ref }}
-    name: latest Codex smoke test (${{ matrix.os }})
+  # The smoke tests start Prism's tools and hooks in real Claude Code and Codex on Linux and Windows.
+  host-smoke:
+    needs: [build-dist]
+    name: Host smoke (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2025]
+        include:
+          - os: ubuntu-latest
+            label: Linux
+          - os: windows-2025
+            label: Windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -354,44 +587,157 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build the runtime
-        run: |
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
 
-      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the checks and windows-smoke jobs;
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
+      - name: Install Claude Code and Codex
+        run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
+
+      - name: Smoke-test Codex package installation
+        if: runner.os == 'Linux'
+        env:
+          CODEX_HOME: ${{ runner.temp }}/codex-home
+        run: |
+          mkdir -p "$CODEX_HOME"
+          codex plugin marketplace add "$(node scripts/dev-marketplace.mjs "$RUNNER_TEMP/prism-dev-marketplace")"
+          codex plugin add prism@prism
+          codex plugin list
+
+      # On Windows npm starts both CLIs through .cmd shims, which Node cannot spawn without a shell, so the smoke test runs their real entry points.
+      - name: Smoke-test Prism tools and hooks in real Claude Code and Codex
+        run: |
+          if [ "${{ runner.os }}" = Windows ]; then
+            root="$(npm root -g)"
+            export CLAUDE_BIN="$root/@anthropic-ai/claude-code/bin/claude.exe"
+            export CODEX_BIN="$root/@openai/codex/bin/codex.js"
+          fi
+          node scripts/host-smoke.mjs claude codex
+
+  # A model turn on the latest Codex, against a scripted local Responses API, so a Codex release that changes hook inputs, tool names, or transcripts fails before users meet it.
+  # A failure here is about a Codex release rather than a pull request's change, so it runs each night and in each release run, not on pull requests or pushes;
+  # it stays out of the ci-gate check, yet its failure fails the nightly run, which is reported like a failure on main, and the release run.
+  codex-latest-smoke:
+    needs: [build-dist]
+    if: ${{ github.event_name == 'schedule' || inputs.source_ref }}
+    name: Codex latest smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
+      - name: Restore executable modes in built dist
+        if: runner.os != 'Windows'
+        run: chmod +x dist/server/bin/prism
+
+      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the host-smoke job;
       # the model turn itself runs on the latest Codex through CODEX_BIN.
       - name: Install the oldest supported Codex
         run: npm install -g @openai/codex@0.147.0
 
       # npm starts Codex through a .cmd shim on Windows, which Node cannot spawn without a shell, so the test runs its real entry point there.
+      # A Codex release publishes its main package minutes before its per-platform packages, and npm then installs it without the platform
+      # binary, so an install that cannot start Codex is repeated for up to 15 minutes before the job fails.
       - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex
         run: |
-          npm install --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest
           export CODEX_BIN="$RUNNER_TEMP/codex-current/node_modules/@openai/codex/bin/codex.js"
-          node "$CODEX_BIN" --version
+          for attempt in $(seq 1 16); do
+            rm -rf "$RUNNER_TEMP/codex-current"
+            if npm install --prefer-online --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest && node "$CODEX_BIN" --version; then break; fi
+            if [ "$attempt" -eq 16 ]; then echo "::error::The latest Codex could not start after 16 installs; its platform package may be missing."; exit 1; fi
+            echo "The latest Codex could not start, perhaps because its platform package is not published yet; installing again in 60 seconds."
+            sleep 60
+          done
           node scripts/host-smoke.mjs codex-turn
 
-  # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
-  validate:
-    needs: [checks, test-selection, server-tests, timing-tests, windows-smoke]
+  # The store compatibility check proves that the release users run now and this run's build share one store without losing or changing records:
+  # check-samples round-trips the saved record samples in seconds, and cross-release runs the release that the Claude catalog pins and this build in turns on one made-up store.
+  # It runs on every CI run, so no change to the build skips it. A pull request that raises the store format on purpose carries the store-format label,
+  # which is read from GitHub as the job runs, so a re-run after the label is added sees it; a run that is not a pull request has no label.
+  store-compat:
+    name: Store compatibility
+    needs: [build-dist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
+      - name: Restore executable modes in built dist
+        run: chmod +x dist/server/bin/prism
+
+      - name: Extract the release that the catalog pins
+        run: |
+          tag=$(node -p 'JSON.parse(require("fs").readFileSync(".claude-plugin/marketplace.json", "utf8")).plugins[0].source.ref')
+          echo "Checking against $tag."
+          git fetch -q --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+          mkdir -p "$RUNNER_TEMP/release"
+          git archive "refs/tags/$tag" | tar -x -C "$RUNNER_TEMP/release"
+
+      - name: Read the store-format label
+        id: label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' && !inputs.source_ref && github.event.pull_request.number || '' }}
+        run: |
+          flag=""
+          if [ -n "$PULL_REQUEST" ]; then
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/labels" --jq '.[].name')
+            if printf '%s\n' "$labels" | grep -qx 'store-format'; then flag="--store-format-change"; fi
+          fi
+          echo "Store format flag: ${flag:-none}"
+          echo "flag=$flag" >> "$GITHUB_OUTPUT"
+
+      - name: Round-trip the saved record samples
+        run: node scripts/store-compat.mjs check-samples ${{ steps.label.outputs.flag }}
+
+      - name: Run the pinned release and this build in turns on one store
+        run: node scripts/store-compat.mjs cross-release --release "$RUNNER_TEMP/release" ${{ steps.label.outputs.flag }}
+
+  # ci-gate is the check a pull request waits for; it passes only when every job it names passed.
+  ci-gate:
+    name: CI gate
+    needs: [build-dist, test-selection, static-checks, host-smoke, test-shards, timing-tests, store-compat]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every check, test shard, timing test, and smoke test
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
-
-  windows:
-    needs: [test-selection, server-tests, timing-tests, windows-smoke]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the test shards, the timing tests, and the Windows smoke tests
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

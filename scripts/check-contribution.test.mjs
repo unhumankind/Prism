@@ -6,16 +6,19 @@ const signed = (sha, email = "ada@example.com") => ({ sha, authorEmail: email, p
 const own = "- [x] I own this contribution, and no employer or client can claim it.\n- [ ] My employer or a client may own this contribution.";
 const employer = "- [ ] I own this contribution, and no employer or client can claim it.\n- [x] My employer or a client may own this contribution.";
 const outside = (overrides = {}) => ({
-  owner: "RumyantsevMichael",
-  pull: { author: "ada", authorType: "User", title: "fix: correct a typo", body: own, labels: [], ...overrides.pull },
+  pull: { author: "ada", authorType: "User", association: "CONTRIBUTOR", title: "fix: correct a typo", body: own, labels: [], ...overrides.pull },
   commits: overrides.commits ?? [signed("aaaaaaa1")],
   files: overrides.files ?? [{ path: "README.md", additions: 2 }],
   issues: overrides.issues ?? []
 });
 
-test("the owner's and bots' pull requests are exempt", () => {
-  assert.equal(checkContribution(outside({ pull: { author: "RumyantsevMichael", body: "" }, commits: [] })).exempt, true);
+test("the maintainers' and bots' pull requests are exempt, whoever owns the repository", () => {
+  assert.equal(checkContribution(outside({ pull: { author: "maintainer", association: "OWNER", body: "" }, commits: [] })).exempt, true);
+  assert.equal(checkContribution(outside({ pull: { author: "maintainer", association: "MEMBER", body: "" }, commits: [] })).exempt, true);
   assert.equal(checkContribution(outside({ pull: { author: "release-bot", authorType: "Bot", body: "" } })).exempt, true);
+  for (const association of ["COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE", undefined]) {
+    assert.equal(checkContribution(outside({ pull: { association, body: "" } })).exempt, false, String(association));
+  }
 });
 
 test("a signed-off typo fix by its owner passes", () => {

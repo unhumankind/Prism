@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { INITIATIVE, THREE, command, componentProject, failing, node, planAndAccept, read, refusal, runLog, update, workflow, write } from "./fixtures/components.mjs";
+import { INITIATIVE, THREE, command, commitAll, componentProject, failing, node, planAndAccept, read, refusal, runLog, update, workflow, write } from "./fixtures/components.mjs";
 import { splitEvidence } from "./fixtures/split-evidence.mjs";
 
 // Requirements: docs/requirements/components.md §17, §18, §19.
@@ -20,27 +20,36 @@ const { startReviewServer } = await import("../../dist/server/review/review-serv
 const initiativeView = await import("../../dist/server/review/public/views/initiative.js");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-// shared is used by billing and admin, and web uses billing; web and admin have no test command of their own, and docs depends on nothing.
+// shared is used by billing and admin, and web uses billing, each through its package.json at the tested commit; web and admin have no test command of their own, and docs depends on nothing.
 const DEPENDENTS = [
   "## Components",
   "- shared: packages/shared",
   `  - Test command: ${command("shared")}`,
   "- billing: packages/billing",
   `  - Test command: ${command("billing")}`,
-  "  - Depends on: shared",
   "- web: apps/web",
-  "  - Depends on: billing",
   "- admin: apps/admin",
-  "  - Depends on: shared",
   "- docs: handbook",
   `  - Test command: ${command("docs", 1)}`,
   "- Shared paths: package-lock.json",
   ""
 ].join("\n");
-const FILES = { "apps/admin/index.mjs": "export const admin = 1;\n", "apps/admin/test/admin.test.mjs": "// frozen admin test\n", "handbook/test/guide.test.mjs": "// frozen guide test\n" };
+const manifest = (name, dependencies = []) => `${JSON.stringify({ name, version: "1.0.0", dependencies: Object.fromEntries(dependencies.map((item) => [item, "*"])) }, null, 2)}\n`;
+const MANIFESTS = {
+  "packages/shared/package.json": manifest("@shop/shared"),
+  "packages/billing/package.json": manifest("@shop/billing", ["@shop/shared"]),
+  "apps/web/package.json": manifest("@shop/web", ["@shop/billing"]),
+  "apps/admin/package.json": manifest("@shop/admin", ["@shop/shared"])
+};
+const FILES = { ...MANIFESTS, "apps/admin/index.mjs": "export const admin = 1;\n", "apps/admin/test/admin.test.mjs": "// frozen admin test\n", "handbook/test/guide.test.mjs": "// frozen guide test\n" };
 
 const verify = (root, slice, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
-const dependents = (root, scope, extra = {}) => verify(root, scope, { dependents: true, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const dependents = async (root, scope, extra = {}) => {
+  let answer = await verify(root, scope, { dependents: true, ...extra });
+  while (answer?.status === "running") answer = await verify(root, scope, { dependents: true, ...extra });
+  return answer;
+};
 const allow = (root, id, choice = "allow", note = null) => answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, ...(choice === null ? {} : { choice }), note });
 
 // Start a slice and verify it, allowing its command when Prism asks, so a slice marked review none is done.
@@ -64,8 +73,8 @@ async function runDependents(root, scope) {
 }
 
 // A one-slice scope: the initiative's root slice takes its own design for one component.
-async function oneSlice(context, { component = "shared", changes = ["change `packages/shared/index.mjs`: `shared` (§2)"], tests = ["packages/shared/test/shared.test.mjs"], config = workflow({ components: DEPENDENTS }) } = {}) {
-  const root = await componentProject(context, { config, files: FILES, requirements: ["r.md#2"] });
+async function oneSlice(context, { component = "shared", changes = ["change `packages/shared/index.mjs`: `shared` (§2)"], tests = ["packages/shared/test/shared.test.mjs"], config = workflow({ components: DEPENDENTS }), files = {} } = {}) {
+  const root = await componentProject(context, { config, files: { ...FILES, ...files }, requirements: ["r.md#2"] });
   await writeFile(path.join(root, `docs/plans/${INITIATIVE}/slice.md`), `# Work\n\n## Contract\n1. Billing totals.\n2. Shared values.\n\n## Changes\n${changes.map((line) => `- ${line}`).join("\n")}\n`);
   await update(root, [{ op: "propose_design", slug: INITIATIVE, operations: [{ op: "accept_design", slug: INITIATIVE, frozenTests: tests, review: "none", ...(component ? { component } : {}) }] }]);
   await update(root, [{ op: "accept_proposal", slug: INITIATIVE, reviewRequired: [] }]);
@@ -113,7 +122,7 @@ test("clauses 24 and 25: only a fit scope whose leaves are all done runs its dep
   assert.equal((await runDependents(parts, "values")).status, "passed", "a part of a split is a fit scope of its own");
 });
 
-test("clause 26: dependents are every transitive dependent, also for a scope inside one component, and a scope without any records nothing", async (context) => {
+test("clause 26: dependents are every transitive dependent, also for a scope inside one component, and a scope without any is recorded as passed", async (context) => {
   const root = await oneSlice(context);
   await finish(root, INITIATIVE);
   const result = await runDependents(root, INITIATIVE);
@@ -127,7 +136,7 @@ test("clause 26: dependents are every transitive dependent, also for a scope ins
   assert.equal(none.status, "no_dependents");
   assert.equal(none.scope, INITIATIVE);
   assert.deepEqual(none.components, []);
-  assert.equal((await read(docs)).dependents, undefined, "nothing was recorded");
+  assert.equal((await read(docs)).dependents[INITIATIVE].status, "passed", "a run without dependents is recorded as passed");
 
   const legacy = await oneSlice(context);
   const current = await read(legacy);
@@ -153,7 +162,9 @@ test("clause 27: each distinct command and folder runs once, in dependency order
 
   const commandless = await oneSlice(context, { config: workflow({ components: DEPENDENTS, stack: null }) });
   await finish(commandless, INITIATIVE);
-  assert.equal((await refusal(dependents(commandless, INITIATIVE), "test_command_missing")).component, "root/web");
+  const needed = await dependents(commandless, INITIATIVE);
+  assert.equal(needed.status, "test_command_needed", "a dependent without a command needs one and nothing runs");
+  assert.deepEqual(needed.components.map(({ component }) => component), ["root/web", "root/admin"], "it lists every dependent that needs a command");
   const folderless = await oneSlice(context);
   await finish(folderless, INITIATIVE);
   await rm(path.join(folderless, "packages/billing"), { recursive: true, force: true });
@@ -170,7 +181,7 @@ test("clause 28: one gate lists every pair not yet allowed, a decline blocks its
   const asked = await dependents(root, "values");
   assert.equal(asked.status, "approval_needed");
   assert.equal(asked.scope, "values");
-  assert.deepEqual(asked.commands, [{ command: command("billing"), folder: "packages/billing", components: ["root/billing"] }], "the repository's command in the project root was allowed for the tools slice");
+  assert.deepEqual(asked.commands.map(({ command, folder, components }) => ({ command, folder, components })), [{ command: command("billing"), folder: "packages/billing", components: ["root/billing"] }], "the repository's command in the project root was allowed for the tools slice");
   assert.equal((await dependents(root, "values")).gateId, asked.gateId, "an unanswered gate is reused");
   await allow(root, asked.gateId, "decline", "Not billing.");
   const declined = await dependents(root, "values", { approvalGate: asked.gateId });
@@ -214,7 +225,7 @@ test("clause 30: get_initiative reports each scope's latest dependents' run with
   const root = await oneSlice(context);
   await finish(root, INITIATIVE);
   const failed = await runDependents(root, INITIATIVE);
-  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/shared\n" }));
+  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/\n" }));
   const blocked = (await read(root)).dependents[INITIATIVE];
   assert.equal(blocked.status, "blocked");
   assert.equal(blocked.run, failed.run);
@@ -232,18 +243,15 @@ test("clause 31: shipping waits for a passing dependents' run of every finished 
   const root = await oneSlice(context);
   await finish(root, INITIATIVE);
   const notRun = await refusal(ship(root), "dependents_blocked");
-  assert.deepEqual(notRun.scopes, [{ scope: INITIATIVE, blocked: ["root/billing", "root/web", "root/admin"], reason: "not_run" }]);
+  assert.deepEqual(notRun.scopes, [{ scope: INITIATIVE, blocked: [], reason: "not_run" }], "ship reads only the recorded runs, so a scope without one names no dependents");
   failing(context, "billing");
   await runDependents(root, INITIATIVE);
   const red = await refusal(ship(root), "dependents_blocked");
   assert.deepEqual(red.scopes, [{ scope: INITIATIVE, blocked: ["root/billing"], reason: "failed" }]);
   delete process.env.FAIL_billing;
   assert.equal((await runDependents(root, INITIATIVE)).status, "passed");
-  const grown = DEPENDENTS.replace("- docs: handbook\n", "- docs: handbook\n  - Depends on: shared\n");
-  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: grown }));
-  const missing = await refusal(ship(root), "dependents_blocked");
-  assert.deepEqual(missing.scopes, [{ scope: INITIATIVE, blocked: ["root/docs"], reason: "not_run" }], "a dependent declared after the run has not run");
-  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: DEPENDENTS }));
+  await write(root, { "handbook/package.json": manifest("handbook", ["@shop/shared"]) });
+  commitAll(root, "a new user of shared");
   const shipped = await ship(root);
   assert.equal(shipped.record.initiatives.find((item) => item.id === INITIATIVE).decision.kind, "shipped");
 
@@ -309,7 +317,7 @@ test("clause 35: the roadmap and the review browser show an initiative ready to 
   assert.equal(notRun.browserReady, false);
   assert.equal(notRun.label, false, "the browser shows no ready to ship label");
 
-  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/shared\n" }));
+  await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: "## Components\n- billing: packages\n- shared: packages/\n" }));
   const invalid = await readiness(root);
   assert.equal(invalid.item.readyToShip, false, "the read is not refused");
   assert.ok(invalid.item.diagnostics.some((entry) => entry.code === "component_overlap" && typeof entry.message === "string"), JSON.stringify(invalid.item.diagnostics));
@@ -326,8 +334,8 @@ test("clause 35: the roadmap and the review browser show an initiative ready to 
 });
 
 test("clause 39: the dependents' run covers only its own repository, and a dependency on another repository's component neither runs nor is reported", async (context) => {
-  const crossing = DEPENDENTS.replace("- admin: apps/admin\n  - Depends on: shared", "- admin: apps/admin\n  - Depends on: shared, portal/site\n- console: apps/console\n  - Depends on: portal/site");
-  const root = await oneSlice(context, { config: workflow({ components: crossing }) });
+  const crossing = DEPENDENTS.replace("- admin: apps/admin\n", "- admin: apps/admin\n- console: apps/console\n");
+  const root = await oneSlice(context, { config: workflow({ components: crossing }), files: { "apps/admin/package.json": manifest("@shop/admin", ["@shop/shared", "@portal/site"]), "apps/console/package.json": manifest("@shop/console", ["@portal/site"]) } });
   await finish(root, INITIATIVE);
   const result = await runDependents(root, INITIATIVE);
   assert.equal(result.status, "passed", result.outputTail);

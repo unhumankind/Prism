@@ -5,7 +5,8 @@ import { writeAtomically } from "./artifact-store.mjs";
 import { listFormatMigrationRecords, locateRecord, readRecord, removeRecord, storeWritesRefused, withRecordLock, writeRecord } from "./record-store.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { readWorkflowConfig } from "./workflow-config.mjs";
+import { artifactAddress, artifactLocation, artifactPathOf, locationArtifact } from "./artifact-paths.mjs";
+import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
 import { execGit } from "../git.mjs";
 
 // Format migration runs: Prism starts one run by itself for each set of nonconforming requirement files, ADRs, or glossaries of one type in one scope,
@@ -45,7 +46,9 @@ const isRecord = (value: any) => value !== null && typeof value === "object" && 
 const labelOf = (scope: any) => scope?.label ?? null;
 const runKey = (id: any) => ({ kind: "format-migration", id });
 const serialize = (record: any) => `${JSON.stringify(record, null, 2)}\n`;
-const sameArtifact = (left: any, right: any) => left.path === right.path && labelOf(left.scope) === labelOf(right.scope);
+// An artifact's identity in a run: a store artifact's location in the store where its record names one, else its path.
+const placeOf = (entry: any) => typeof entry.location === "string" ? entry.location : entry.path;
+const sameArtifact = (left: any, right: any) => placeOf(left) === placeOf(right) && labelOf(left.scope) === labelOf(right.scope);
 export const artifactName = (entry: any) => entry.scope === null || entry.scope === undefined ? entry.path : `${entry.path} in scope ${entry.scope.label}`;
 
 // The store's and the record store's own refusals reach the caller as run refusals with the same code, message, and details.
@@ -58,6 +61,67 @@ export async function storeRefusing(action: any) {
     }
     throw error;
   }
+}
+
+// ---- Store locations ----
+
+// A store artifact is one file of the store, which each checkout of a workspace may configure at a path of its own, such as two repositories that keep the workspace glossary at different paths.
+// A run's record names each store artifact by its location in the store beside the path of the checkout that wrote it, and each checkout reads the record with its own path for that location,
+// so every checkout finds the one run of a store file and shows its questions on its own path.
+const SCOPE_KINDS = new Set(["workspace", "repository", "component"]);
+const isStoreEntry = (value: any) => isRecord(value) && typeof value.path === "string" && isRecord(value.scope) && typeof value.scope.label === "string" && SCOPE_KINDS.has(value.scope.kind);
+
+/** The artifact kinds of a checkout's configuration, or null when it has none that reads. */
+async function kindsOf(root: any) {
+  try { return artifactKinds(await readWorkflowConfig(root)); } catch { return null; }
+}
+
+/** A store artifact's location in the store, from a checkout's artifact kinds and the artifact's { path, scope }, or null for a path that names no store artifact there. */
+export function storeLocationOf(kinds: any, entry: any) {
+  if (!kinds || !isStoreEntry(entry)) return null;
+  const address = artifactAddress(kinds, entry.path);
+  return address ? artifactLocation(entry.scope, address) : null;
+}
+
+// Each store artifact entry of a record, mapped, at any depth: a set's artifacts, a migration's source and target, and the artifacts that questions and results name.
+function mapStoreEntries(value: any, map: (entry: any) => any): any {
+  if (Array.isArray(value)) return value.map((item) => mapStoreEntries(item, map));
+  if (!isRecord(value)) return value;
+  const mapped = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapStoreEntries(item, map)]));
+  return isStoreEntry(mapped) ? map(mapped) : mapped;
+}
+
+// A record as a checkout reads it: each located store artifact at this checkout's path for its location, and each one without a location given the location of its path here.
+function localized(kinds: any, record: any) {
+  if (!kinds) return record;
+  return mapStoreEntries(record, (entry) => {
+    if (typeof entry.location !== "string") {
+      const location = storeLocationOf(kinds, entry);
+      return location === null ? entry : { ...entry, location };
+    }
+    const named = locationArtifact(entry.location);
+    const own = named && named.scope.label === entry.scope.label ? artifactPathOf(kinds, named.kind, named.rest ?? "") : null;
+    return own === null || own === entry.path ? entry : { ...entry, path: own };
+  });
+}
+
+// A record as a checkout writes it: each store artifact keeps its location, or gets the location of its path here.
+function located(kinds: any, record: any) {
+  if (!kinds) return record;
+  return mapStoreEntries(record, (entry) => {
+    if (typeof entry.location === "string") return entry;
+    const location = storeLocationOf(kinds, entry);
+    return location === null ? entry : { ...entry, location };
+  });
+}
+
+/** Checked artifacts, each with the location in the store of a store artifact, so runs started in different checkouts of a workspace name it alike. */
+export async function locatedArtifacts(projectRoot: any, checked: any) {
+  const kinds = await kindsOf(projectRoot);
+  return checked.map((artifact: any) => {
+    const location = storeLocationOf(kinds, artifact);
+    return location === null ? artifact : { ...artifact, location };
+  });
 }
 
 // ---- Records ----
@@ -82,7 +146,7 @@ export async function readRun(root: any, id: any) {
   if (read.bytes === null) return null;
   try {
     const record = parseStoreJson(read.bytes.toString("utf8"));
-    return wellFormed(record) && record.id === id ? record : null;
+    return wellFormed(record) && record.id === id ? localized(await kindsOf(root), record) : null;
   } catch {
     return null;
   }
@@ -94,7 +158,7 @@ const wellFormed = (record: any) => isRecord(record) && typeof record.id === "st
 export async function writeRun(root: any, record: any) {
   const file = await checkoutRunFile(root, record.id);
   if (file) await writeAtomically(file, serialize(record));
-  else await writeRecord(root, runKey(record.id), serialize(record));
+  else await writeRecord(root, runKey(record.id), serialize(located(await kindsOf(root), record)));
 }
 
 /** Run an action under a run's record lock. */
@@ -113,11 +177,12 @@ export async function storedRun(root: any, id: any) {
 /** Every run the project's records hold, in the record store when one is configured, oldest first. */
 export async function allRuns(root: any) {
   const found = [];
+  const kinds = await kindsOf(root);
   for (const { id, bytes } of await listFormatMigrationRecords(root)) {
     if (!RUN_ID.test(id)) continue;
     try {
       const record = parseStoreJson(bytes.toString("utf8"));
-      if (wellFormed(record) && record.id === id) found.push(record);
+      if (wellFormed(record) && record.id === id) found.push(localized(kinds, record));
     } catch {
       // A damaged record names no run.
     }
@@ -137,23 +202,23 @@ const setKey = (type: any, scope: any, formatVersion: any) => JSON.stringify([ty
  */
 export function findMigrationSets(runs: any, checked: any) {
   const held = new Set();
-  for (const run of runs) for (const artifact of run.set.artifacts) held.add(JSON.stringify([run.set.type, run.set.formatVersion, artifact.path, labelOf(artifact.scope), artifact.version]));
+  for (const run of runs) for (const artifact of run.set.artifacts) held.add(JSON.stringify([run.set.type, run.set.formatVersion, placeOf(artifact), labelOf(artifact.scope), artifact.version]));
   const sets = new Map();
   for (const artifact of checked) {
     if (artifact.conforms || !MIGRATED_TYPES.has(artifact.type)) continue;
-    if (held.has(JSON.stringify([artifact.type, artifact.formatVersion, artifact.path, labelOf(artifact.scope), artifact.version]))) continue;
+    if (held.has(JSON.stringify([artifact.type, artifact.formatVersion, placeOf(artifact), labelOf(artifact.scope), artifact.version]))) continue;
     const key = setKey(artifact.type, artifact.scope, artifact.formatVersion);
     if (!sets.has(key)) sets.set(key, { type: artifact.type, scope: artifact.scope, formatVersion: artifact.formatVersion, artifacts: [], earlier: true });
     const set = sets.get(key);
     if (set.artifacts.some((entry: any) => sameArtifact(entry, artifact))) continue;
-    set.artifacts.push({ path: artifact.path, scope: artifact.scope, version: artifact.version });
+    set.artifacts.push({ path: artifact.path, scope: artifact.scope, ...(typeof artifact.location === "string" ? { location: artifact.location } : {}), version: artifact.version });
     if (!artifact.earlierFormat) set.earlier = false;
   }
   return [...sets.values()].map(({ earlier, ...set }: any) => ({ ...set, artifacts: set.artifacts.sort((left: any, right: any) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0), cause: earlier ? "format-update" : "findings" }));
 }
 
 // A run's id is the hash of its set, so two machines that start a run of the same set record the same run, and the store's sync keeps the one recorded first.
-const runIdOf = (set: any) => `run-${createHash("sha256").update(JSON.stringify([set.type, labelOf(set.scope), set.formatVersion, set.artifacts.map((artifact: any) => [artifact.path, labelOf(artifact.scope), artifact.version])])).digest("hex").slice(0, 16)}`;
+const runIdOf = (set: any) => `run-${createHash("sha256").update(JSON.stringify([set.type, labelOf(set.scope), set.formatVersion, set.artifacts.map((artifact: any) => [placeOf(artifact), labelOf(artifact.scope), artifact.version])])).digest("hex").slice(0, 16)}`;
 
 // The function that launches a run's session: launcher({ projectRoot, run }) with the run's record.
 // A Prism server sets it to launchRunSession when it starts, so a module that only reads runs, such as a test's, launches nothing.
@@ -206,7 +271,7 @@ export async function migrationRunHost(env: NodeJS.ProcessEnv = process.env, { c
     const chosen = await prismRunLaunch({ checkout, env });
     if (chosen) return run(chosen.host, null, typeof chosen.reason === "string" && chosen.reason ? chosen.reason : null, chosen.coordinator);
   }
-  const hosts = await hostAvailability({ env });
+  const hosts = (await hostAvailability({ env })).filter((entry: any) => entry.host !== "antigravity");
   const found = hosts.find((entry: any) => entry.available);
   if (!found) return { host: null, coordinator: { ...HOST_DEFAULT_COORDINATOR }, model: null, access: "read-only", reason: `No host is available on this machine: ${hosts.map((entry: any) => entry.reason).join(" ")}` };
   const codex = hosts.some((entry: any) => entry.host === "codex" && entry.available);
@@ -631,27 +696,29 @@ async function endRun(root: any, id: any, reason: any, statuses = LIVE_STATUSES,
 // An artifact that already applied or failed in the run is settled there, so its newer version neither ends the run nor fails the run's other files.
 async function supersedeRuns(root: any, runs: any, checked: any) {
   const current = new Map();
-  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.path, labelOf(artifact.scope)]), artifact);
+  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, placeOf(artifact), labelOf(artifact.scope)]), artifact);
   const ending = [];
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
     const newer = (artifact: any) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
     const changed = run.set.artifacts.filter((held: any) => !held.outcome)
-      .map((held: any) => ({ held, artifact: current.get(JSON.stringify([run.set.type, held.path, labelOf(held.scope)])) }))
+      .map((held: any) => ({ held, artifact: current.get(JSON.stringify([run.set.type, placeOf(held), labelOf(held.scope)])) }))
       .filter(({ held, artifact }: any) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== held.version))
       .map(({ artifact }: any) => artifact);
     if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
   }
   if (!ending.length) return [];
   // A run's id is its set's hash, so the sets found without the ending runs name the runs that start for them,
-  // and a run that stays open, such as one a newer Prism already recorded, names itself.
+  // and a run that stays open, such as one a newer Prism already recorded, names itself;
+  // a live run that already holds a changed artifact's current version is the one that migrates it.
   const ids = new Set(ending.map(({ run }) => run.id));
   const staying = runs.filter((run: any) => !ids.has(run.id));
   const sets = [...findMigrationSets(staying, checked).map((set: any) => ({ set, id: runIdOf(set) })), ...staying.filter((run: any) => LIVE_STATUSES.has(run.status)).map((run: any) => ({ set: run.set, id: run.id }))];
+  const holds = (set: any, artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact) && entry.version === artifact.version);
   const ended = [];
   for (const { run, changed, format } of ending) {
     const names = changed.map(artifactName).join(", ");
-    const next = sets.filter(({ set }: any) => set.type === run.set.type && changed.some((artifact: any) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry: any) => sameArtifact(entry, artifact)))).map(({ id }: any) => id);
+    const next = [...new Set(sets.filter(({ set }: any) => set.type === run.set.type && changed.some((artifact: any) => holds(set, artifact))).map(({ id }: any) => id))];
     const by = next.length ? ` The run ${next.join(", ")} migrates ${changed.length === 1 ? "it" : "them"} now.` : "";
     const reason = format ? `${NEWER_FORMAT}${changed[0].formatVersion}: ${names}.${by}` : `${SUPERSEDED}${names}.${by}`;
     const record = await endRun(root, run.id, reason);

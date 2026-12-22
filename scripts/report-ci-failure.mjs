@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reports a failed Validate run on main as a comment on the open issue labelled ci-main-failure, opening that issue when none is open.
+// Reports a failed CI run on main as a comment on the open issue labelled ci-main-failure, opening that issue when none is open.
 // The comment names each failed job, the tests that failed in it, and the error lines around them, so a failure is recorded where people and agents find it.
 // Usage: node scripts/report-ci-failure.mjs <run id> [--dry-run]  (needs the gh CLI and GH_TOKEN; GITHUB_REPOSITORY names the repository)
 import { execFileSync } from "node:child_process";
@@ -40,7 +40,7 @@ export function failureReport({ run, jobs }) {
   const sections = reported.filter(({ lines }) => lines.length).map(({ job, lines }) => `### [${job.name}](${job.html_url})\n\n\`\`\`\n${lines.join("\n")}\n\`\`\``);
   const silent = reported.filter(({ lines }) => !lines.length).map(({ job }) => `[${job.name}](${job.html_url})`);
   return [
-    `Validate failed on main at ${run.head_sha.slice(0, 7)} (${run.head_commit?.message?.split("\n")[0] ?? "no message"}), run [${run.run_number}](${run.html_url}), attempt ${run.run_attempt}.`,
+    `CI failed on main at ${run.head_sha.slice(0, 7)} (${run.head_commit?.message?.split("\n")[0] ?? "no message"}), run [${run.run_number}](${run.html_url}), attempt ${run.run_attempt}.`,
     ...sections,
     ...(silent.length ? [`Also failed, with no failed test or error line in the log: ${silent.join(", ")}.`] : [])
   ].join("\n\n");
@@ -72,7 +72,7 @@ async function jobLog(repository, id) {
 
 async function main() {
   const [id, ...flags] = process.argv.slice(2);
-  if (!/^\d+$/.test(id ?? "")) throw new Error("Give the run id of a failed Validate run.");
+  if (!/^\d+$/.test(id ?? "")) throw new Error("Give the run id of a failed CI run.");
   const repository = process.env.GITHUB_REPOSITORY;
   if (!repository) throw new Error("GITHUB_REPOSITORY must name the repository.");
   const api = (path) => JSON.parse(gh(["api", `repos/${repository}/${path}`]));
@@ -90,8 +90,8 @@ async function main() {
   if (open.length) {
     gh(["issue", "comment", String(open[0].number), "--repo", repository, "--body-file", "-"], report);
   } else {
-    gh(["label", "create", LABEL, "--repo", repository, "--force", "--color", "B60205", "--description", "Validate failed on main"]);
-    gh(["issue", "create", "--repo", repository, "--label", LABEL, "--title", "Validate fails on main", "--body-file", "-"], `Each failed Validate run on main adds a comment here. Close this issue when main is stable; the next failure opens a new one.\n\n${report}`);
+    gh(["label", "create", LABEL, "--repo", repository, "--force", "--color", "B60205", "--description", "CI failed on main"]);
+    gh(["issue", "create", "--repo", repository, "--label", LABEL, "--title", "CI fails on main", "--body-file", "-"], `Each failed CI run on main adds a comment here. Close this issue when main is stable; the next failure opens a new one.\n\n${report}`);
   }
 }
 

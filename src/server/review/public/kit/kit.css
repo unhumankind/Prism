@@ -425,6 +425,29 @@ prism-menu-group[layout="segmented"] prism-menu-item {
   flex: 1 1 0;
 }
 
+/* ---------- prism-chip-choice: a single choice drawn as chips that wrap; the chosen chip takes the accent, as a pressed chip does ---------- */
+
+prism-chip-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+prism-chip-choice > prism-chip[role="radio"] {
+  cursor: pointer;
+}
+
+prism-chip-choice > prism-chip[aria-checked="false"]:hover {
+  --tone-edge: var(--prism-color-line-control);
+}
+
+prism-chip-choice > prism-chip[aria-checked="true"] {
+  --tone: var(--prism-color-accent-text);
+  --tone-fill: var(--prism-color-accent-soft);
+  --tone-edge: var(--prism-color-accent);
+}
+
 /* ---------- prism-segmented: a few views or modes as one switch; the chosen segment stands on the surface inside the control line, so the choice reaches 3:1 ---------- */
 prism-segmented {
   display: inline-flex;
@@ -2561,6 +2584,53 @@ prism-menu-picker:not(:defined) > * {
   color: var(--prism-color-ink-muted);
 }
 
+/* ---------- prism-goes-to: Goes to beside a menu picker of the targets, or the one target as plain text, on one row that shortens the target ---------- */
+
+prism-goes-to {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-control-height-sm);
+  white-space: nowrap;
+}
+
+prism-goes-to > .prism-goes-to-picker {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: var(--prism-space-3);
+}
+
+/* The chosen target's display shortens first and the label only once the display has no room left, so the line keeps both on one row at a phone's width. */
+prism-goes-to .prism-menu-picker-label,
+.prism-goes-to-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+
+prism-goes-to .prism-menu-picker-button,
+.prism-goes-to-display {
+  flex: 0 1000 auto;
+}
+
+prism-goes-to .prism-menu-picker-display,
+.prism-goes-to-display {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-goes-to-display {
+  color: var(--prism-color-ink);
+  font-weight: var(--prism-font-weight-medium);
+}
+
 /* ---------- Run choices: one prism-picker per run choice, a choice of its own purpose across the width and the agents two to a row ---------- */
 
 .prism-run-choices {
@@ -2915,6 +2985,7 @@ prism-inline-note {
 }
 
 prism-inline-note[tone="warning"] { color: var(--prism-color-warning); }
+prism-inline-note[tone="muted"] { color: var(--prism-color-ink-muted); }
 
 prism-inline-note > [slot="start"] {
   flex: none;
@@ -2946,6 +3017,48 @@ prism-facts > dd {
   margin: 0;
   color: var(--prism-color-ink);
   font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+/* The label sits above the facts, as a field's label sits above its control. */
+prism-facts > .prism-facts-label {
+  grid-column: 1 / -1;
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-medium);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+/* The list layout: one item under another, each its name over its detail lines. */
+prism-facts[layout="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-4);
+}
+
+prism-facts[layout="list"] > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+prism-facts[layout="list"] > div > dt {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+prism-facts[layout="list"] > div > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
   line-height: var(--prism-line-height);
   overflow-wrap: anywhere;
 }
@@ -3587,6 +3700,11 @@ prism-doc [data-diff="changed"] {
   --diff-fill: transparent;
 }
 
+/* Beside notes, a marked block takes no fill of its own, so a note's highlight and a change never compete: the edge bar, the struck text, and the marked words stay. */
+prism-doc[notes] [data-diff] {
+  --diff-fill: transparent;
+}
+
 prism-doc > :is(table, pre)[data-diff] {
   padding-inline-start: 0;
   border-inline-start-width: var(--prism-stroke-strong);
@@ -3700,28 +3818,29 @@ prism-doc[notes] li[data-block]::before {
   inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1) + var(--prism-space-7));
 }
 
-/* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
+/* In the narrow layout, on a phone and in the side panel, each block's notes follow it in the flow as quiet hairline cards, set apart from the block by a gap;
+   whether a note is a question, addressed, or on changed text, its own labels say. */
 prism-doc[notes] prism-note:not([collapsed]),
 prism-doc[notes] .note-inline {
-  margin-block: 0 var(--prism-space-4);
+  margin-block: var(--prism-space-3) var(--prism-space-4);
   padding: var(--prism-space-3) var(--prism-space-4);
   border: var(--prism-stroke) solid var(--prism-color-line);
-  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-accent);
   border-radius: var(--prism-radius-sm);
   background: var(--prism-color-surface);
-  box-shadow: var(--prism-shadow-lift);
+  box-shadow: none;
 }
 
 prism-doc[notes] prism-note[collapsed] {
-  margin-block: 0 var(--prism-space-4);
+  margin-block: var(--prism-space-3) var(--prism-space-4);
 }
 
-prism-doc[notes] prism-note[state="addressed"]:not([collapsed]) {
-  border-inline-start-color: var(--prism-color-success);
-}
-
-prism-doc[notes] prism-note:is([changed], [gone]) {
-  border-inline-start-color: var(--prism-color-warning);
+/* The words a new note is on stay marked in the current note's tone while its composer is open. */
+prism-doc[notes] mark[data-note-pending] {
+  border-radius: var(--prism-radius-xs);
+  background: var(--prism-color-note-current);
+  color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 prism-doc[notes] :is(ul, ol) > :is(prism-note, .note-inline) {

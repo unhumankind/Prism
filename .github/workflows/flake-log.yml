@@ -1,6 +1,6 @@
 name: Flaky test log
 
-# A failed Validate attempt that a re-run makes green leaves no trace in the checks, so the same flake costs many re-runs before anyone fixes it.
+# A failed CI attempt that a re-run makes green leaves no trace in the checks, so the same flake costs many re-runs before anyone fixes it.
 # This workflow rewrites one issue, labelled ci-flaky-tests, with every test that failed during the last seven days on a commit that later passed,
 # and opens a bug labelled ci-flaky-test for a test that flaked at least twice.
 on:
@@ -18,7 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  log:
+  update-flake-log:
+    name: Update flaky test issue
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

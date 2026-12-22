@@ -21,9 +21,17 @@ const DEFAULT_HOLD_MS = 15 * 60 * 1000;
  * An initiative's gate, or an artifact's gate, which names the initiative it serves in named when it names one: an approval gate of a requirement or ADR,
  * or a question gate kept with an artifact's notes, which gives its note-gate target in target. Both keep their shared record beside the approval gates'.
  */
-export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string };
+export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string; holder?: string };
 /** What the asking tool call knows of its session: the harness label, the launch host, its session id, the cloud link, and the launch. */
 export type AskerContext = { harness: string | null; host: string | null; sessionId: string | null; cloud: SessionLink | null; launch: string | null };
+
+/** The shared asker record of a session that wrote notes, found by the holder id that its notes' author and mentions name. */
+export async function readSessionAsker(projectRoot: string, holder: string, now = Date.now()) {
+  const { sessionAskerKey } = await import("./note-deliveries.mjs");
+  const read = await readGateAsker(projectRoot, sessionAskerKey(holder), now);
+  // A record that names another holder is not this session's.
+  return read.holder === null || read.holder === holder ? read : { ...read, known: false };
+}
 
 export const targetOf = (key: GateTarget) => (key.initiative === undefined ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`);
 const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate });
@@ -31,6 +39,8 @@ const recordKey = (key: GateTarget) => (key.initiative === undefined ? { kind: "
 const askerCall = new AsyncLocalStorage<AskerContext>();
 /** Run one tool call as the session that context describes, so each gate it asks records that session as its asker. */
 export const withGateAsker = <T,>(context: AskerContext, run: () => T) => askerCall.run(context, run);
+/** The session that the current tool call runs as, or null outside a tool call. */
+export const currentGateAsker = () => askerCall.getStore() ?? null;
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: any) => (typeof value === "string" && value ? value : null);
@@ -43,14 +53,37 @@ export function holdLeaseMs(env = process.env) {
 
 /** A shared asker record as written, or null when it is missing or does not parse. */
 async function readShared(projectRoot: string, key: GateTarget) {
+  return (await readSharedRecord(projectRoot, key)).record;
+}
+
+// A shared asker record with whether a file exists for it: a record that exists but is not one this release reads has record null and present true.
+async function readSharedRecord(projectRoot: string, key: GateTarget): Promise<{ record: any; present: boolean }> {
+  let bytes;
   try {
-    const { bytes } = await readRecord(projectRoot, recordKey(key));
-    if (bytes === null) return null;
-    const value = parseStoreJson(bytes);
-    return isRecord(value) && value.schemaVersion === SCHEMA_VERSION ? value : null;
+    ({ bytes } = await readRecord(projectRoot, recordKey(key)));
   } catch {
-    return null;
+    return { record: null, present: true };
   }
+  if (bytes === null) return { record: null, present: false };
+  try {
+    const value = parseStoreJson(bytes);
+    return { record: isRecord(value) && value.schemaVersion === SCHEMA_VERSION ? value : null, present: true };
+  } catch {
+    return { record: null, present: true };
+  }
+}
+
+/** The shared asker record that bytes hold, as this release reads one; throws an Error for one of another schema. */
+export function readAskerBytes(bytes: Buffer | string) {
+  const value = parseStoreJson(bytes);
+  if (!isRecord(value) || value.schemaVersion !== SCHEMA_VERSION) throw new Error(`The asker record is not one of schemaVersion ${SCHEMA_VERSION}.`);
+  return value;
+}
+
+/** The bytes that a shared asker record is written as, with its schemaVersion first and every other field kept. */
+export function askerContents(record: any) {
+  const { schemaVersion: _, ...fields } = record;
+  return `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields }, null, 2)}\n`;
 }
 
 /** The holds of a shared record whose lease has not lapsed, by holder: each wait on the gate keeps its own, so one wait's end leaves another's. */
@@ -81,8 +114,53 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
     account: !known ? null : Object.hasOwn(record!, "account") ? claudeAccountId(record!.account) : isRecord(record!.cloud) ? claudeAccountId(record!.cloud.account) : null,
     launched: known && record!.launched === true,
     askedAt: known ? record!.askedAt as string : null,
-    held: Object.values(liveHolds(record, now)).length > 0
+    held: Object.values(liveHolds(record, now)).length > 0,
+    // The holder id of the session that wrote notes or asked the gate, which names it as a note's author or a mention does; null for a record that names none.
+    holder: known ? text(record!.holder) : null,
+    // Which session took the gate's answer first, as the record keeps it, or null before any take.
+    taken: readTake(record?.taken)
   };
+}
+
+/** Who took a gate's answer: the session that the place handing the answer over named, how the answer reached it, and when. */
+export type GateTake = { harness: string | null; machine: string | null; machineId: string | null; checkout: string | null; cloud: SessionLink | null; launched: boolean; via: "wait" | "hook" | "read"; continuation: "wake" | "resume" | "new-session" | null; at: string };
+const TAKE_VIA = new Set(["wait", "hook", "read"]);
+const TAKE_CONTINUATIONS = new Set(["wake", "resume", "new-session"]);
+
+// A take as a record keeps it, or null for none or one this release cannot read.
+function readTake(value: any): GateTake | null {
+  if (!isRecord(value) || !TAKE_VIA.has(value.via) || typeof value.at !== "string" || Number.isNaN(Date.parse(value.at))) return null;
+  return {
+    harness: text(value.harness)?.slice(0, HARNESS_LIMIT) ?? null,
+    machine: text(value.machine),
+    machineId: typeof value.machineId === "string" && MACHINE_ID.test(value.machineId) ? value.machineId : null,
+    checkout: text(value.checkout),
+    cloud: isSessionLink(value.cloud) ? { kind: value.cloud.kind, id: value.cloud.id } : null,
+    launched: value.launched === true,
+    via: value.via,
+    continuation: TAKE_CONTINUATIONS.has(value.continuation) ? value.continuation : null,
+    at: value.at
+  };
+}
+
+/**
+ * Writes the first take of a gate into its shared asker record under the record's lock, keeping every other field of the record, and
+ * answers the take that the record holds afterwards: this one, or an earlier one that stays. A gate without a record gets one whose asker fields are null.
+ * A record this release cannot read, of another schema version, unparseable, or holding a take it does not know, stays byte for byte as it is,
+ * and the answer then names this take, unwritten, so the gate still closes at its time.
+ */
+export async function takeGate(projectRoot: string, key: GateTarget, take: Omit<GateTake, "at"> & { at?: string }) {
+  return withRecordLock(projectRoot, recordKey(key), async () => {
+    const { record: previous, present } = await readSharedRecord(projectRoot, key);
+    const earlier = readTake(previous?.taken);
+    if (earlier) return { take: earlier, written: false };
+    const recorded: GateTake = { harness: take.harness, machine: take.machine, machineId: take.machineId, checkout: take.checkout, cloud: take.cloud ? { kind: take.cloud.kind, id: take.cloud.id } : null, launched: take.launched === true, via: take.via, continuation: TAKE_CONTINUATIONS.has(take.continuation as any) ? take.continuation : null, at: take.at ?? new Date().toISOString() };
+    if ((present && previous === null) || (previous && Object.hasOwn(previous, "taken") && previous.taken != null)) return { take: recorded, written: false };
+    const asker = previous ?? { ...Object.fromEntries(ASKER_FIELDS.map((field) => [field, field === "launched" ? false : null])), holds: {} };
+    const { schemaVersion: _, taken: __, ...fields } = asker;
+    await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields, taken: recorded }, null, 2)}\n`);
+    return { take: recorded, written: true };
+  });
 }
 
 /**
@@ -99,14 +177,18 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
     const machineId = await thisMachine().then((own) => own.id, () => null);
     const account = await thisClaudeAccount(process.env);
     const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt };
+    const { claimHolder } = await import("./slice-claims.mjs");
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous) }, null, 2)}\n`);
+        // The record of a session that wrote notes names the session's holder id, by which a reply to it finds this record, and a gate's record names the holder id
+        // of the session that asked it, by which a reply to that session is held for the gate's answer; earlier releases read it by schemaVersion alone.
+        const holder = { holder: key.initiative === undefined && typeof key.holder === "string" ? key.holder : claimHolder() };
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, holds: liveHolds(previous), ...(previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {}) }, null, 2)}\n`);
       });
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
-    const sessionId = context.host === "claude-code" || context.host === "codex" ? context.sessionId : null;
+    const sessionId = context.host === "claude-code" || context.host === "codex" || context.host === "antigravity" ? context.sessionId : null;
     // Each target keeps the initiative its own gate names: an initiative's gate its initiative, an artifact's gate the one it serves or none.
     const byInitiative = new Map<string | null, string[]>();
     for (const key of keys) {

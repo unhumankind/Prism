@@ -23,7 +23,7 @@ const KEYS = [
   "repository", "store", "storeSync",
   "paths.requirements", "paths.adrs", "paths.plans", "paths.features", "paths.roadmap", "paths.glossary", "paths.userGuide", "paths.productStrategy",
   "stack.languages", "stack.testCommand", "stack.bddHarness", "stack.typecheck", "stack.lint",
-  "repositoryIntelligence.codenibCommand", "verification", "components", "sharedPaths",
+  "repositoryIntelligence.codenibCommand", "verification", "components", "sharedPaths", "runtimeDependencies",
   "project.product.name", "project.product.description", "project.tracker.kind", "project.tracker.address", "project.tracker.labels",
   "project.commits.scopes", "project.commits.notes", "project.constraints", "project.runStatistics.collection"
 ];
@@ -133,8 +133,8 @@ test("clauses 1, 4, 10, 11: a YAML configuration is read with every setting in o
   assert.equal(settings.storeSync.value, "off", "a store named by a folder does not sync by default");
   assert.equal(settings.verification.value, "Run the API against the fixtures.\nCompare the responses with the recorded ones.");
   assert.deepEqual(settings.components.value, [
-    { name: "billing", folder: "packages/billing", testCommand: "npm test", dependsOn: ["shared"] },
-    { name: "shared", folder: "packages/shared", testCommand: null, dependsOn: [] }
+    { name: "billing", folder: "packages/billing", testCommand: "npm test" },
+    { name: "shared", folder: "packages/shared", testCommand: null }
   ]);
   assert.deepEqual(settings.sharedPaths.value, ["package-lock.json"]);
   assert.equal(settings["project.runStatistics.collection"].value, "on", "run statistics default to on");

@@ -49,7 +49,7 @@ test("the report names its window, the failed attempts, and one row per flaky te
   const flaky = flakyTests([{ name: "a | b", file: "a.test.mjs", error: "line one\nline two", os: "Linux", at: "2026-12-02T10:00:00Z", sha: "s", url: "https://example.invalid/job" }], new Set(["s"]));
   const report = flakeReport({ flaky, days: 7, since: "2026-11-26T00:00:00Z", attempts: 40, failedAttempts: 12, now: "2026-12-03T01:00:00Z" });
   assert.match(report, /last 7 days, since 2026-11-26/);
-  assert.match(report, /12 of 40 Validate attempts in the window failed/);
+  assert.match(report, /12 of 40 CI attempts in the window failed/);
   assert.match(report, /\| 1 \| a \\\| b \| a\.test\.mjs \| Linux \| \[2026-12-02\]\(https:\/\/example\.invalid\/job\) \| line one line two \|/);
   assert.match(flakeReport({ flaky: [], days: 7, since: "2026-11-26T00:00:00Z", attempts: 3, failedAttempts: 0, now: "2026-12-03T01:00:00Z" }), /No test flaked in this window\./);
 });
@@ -57,4 +57,9 @@ test("the report names its window, the failed attempts, and one row per flaky te
 test("a flaky test's own issue is titled by its name and stays within GitHub's title length", () => {
   assert.equal(testIssueTitle({ name: "clause 4: opens fast" }), "Flaky test: clause 4: opens fast");
   assert.ok(testIssueTitle({ name: "x".repeat(400) }).length <= 240);
+});
+
+test("the report names the failed jobs whose logs could not be read", () => {
+  const report = flakeReport({ flaky: [], days: 7, since: "2026-11-26T00:00:00Z", attempts: 3, failedAttempts: 1, now: "2026-12-03T01:00:00Z", unread: ["https://github.com/o/r/actions/runs/1/job/2"] });
+  assert.match(report, /The logs of 1 failed jobs could not be read, so their tests are missing: https:\/\/github\.com\/o\/r\/actions\/runs\/1\/job\/2/);
 });

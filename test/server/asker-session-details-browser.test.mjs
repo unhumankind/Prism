@@ -166,7 +166,7 @@ test("clause 6: the kit registers prism-facts in light DOM with its catalog entr
   const element = kit.KIT_ELEMENTS.find((item) => item.tag === "prism-facts");
   assert.ok(element, "KIT_ELEMENTS lists prism-facts");
   assert.equal(typeof element.catalog.purpose, "string");
-  assert.deepEqual(element.catalog.states, ["default", "long-value"]);
+  assert.deepEqual(element.catalog.states, ["default", "long-value", "list", "list-long-text"]);
   const page = await catalog(t);
   const entry = page.locator('[data-catalog-entry="prism-facts"]');
   assert.equal(await entry.count(), 1);

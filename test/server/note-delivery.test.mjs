@@ -71,9 +71,12 @@ test("clauses 61 and 62: a person's reply to an agent's note reaches that sessio
 
 test("clause 62: a running gate wait of the session returns with status noted and the delivered reply", async (context) => {
   const { agentA, review, version } = await project(context);
-  const asked = ok(await agentA.call("update_notes", { path: PLAN, operations: [{ op: "ask", version, line: 5, question: "Which item first?", context: "Order matters for the export.", options: [{ id: "first", label: "First", consequence: "First goes first." }], recommended: { option: "first", reason: "It is first." } }] })).results[0];
+  // The session waits on a question about another document, since a reply on a document that its waited gate is about goes with that gate's answer instead.
+  const other = "docs/plans/billing/export.md";
+  const otherVersion = (await writeArtifact(agentA, other, DOC)).version;
+  const asked = ok(await agentA.call("update_notes", { path: other, operations: [{ op: "ask", version: otherVersion, line: 5, question: "Which item first?", context: "Order matters for the export.", options: [{ id: "first", label: "First", consequence: "First goes first." }], recommended: { option: "first", reason: "It is first." } }] })).results[0];
   const id = ok(await agentA.call("update_notes", { path: PLAN, operations: [{ op: "write", version, line: 3, text: "Late by how much?" }] })).results[0].note;
-  const waiting = agentA.call("wait_for_user_gate", { artifact: PLAN, gateIds: [asked.gate], maxWaitMinutes: 1 });
+  const waiting = agentA.call("wait_for_user_gate", { artifact: other, gateIds: [asked.gate], maxWaitMinutes: 1 });
   await pause(500, "the wait must be running before the reply arrives");
   assert.equal((await personReply(review, id, "Two days.")).status, 200);
   const waited = ok(await waiting);

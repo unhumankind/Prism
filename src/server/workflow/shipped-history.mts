@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { storeFileOf } from "./store-reads.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactPathTest, inArtifactStore, readArtifactText, readRecord, listClaimRecords, storeWritesRefused, withRecordLock, writeArtifactText, writeRecord } from "./record-store.mjs";
 import { isLive, parseClaim } from "./slice-claims.mjs";
@@ -51,9 +52,9 @@ export const entryShippedDecision = (entry: any) => entry?.decision?.kind === "s
 export async function roadmapEntry(projectRoot: string, initiative: string) {
   let entries;
   try {
-    const { bytes } = await readRecord(projectRoot, { kind: "roadmap" });
+    const { bytes, target } = await readRecord(projectRoot, { kind: "roadmap" });
     if (!bytes) return { entry: undefined };
-    entries = roadmapEntries(bytes.toString("utf8"));
+    entries = await roadmapEntries(target, bytes);
   } catch (error) {
     return { problem: error instanceof SyntaxError ? "it is not valid JSON" : error.message, error };
   }
@@ -61,16 +62,27 @@ export async function roadmapEntry(projectRoot: string, initiative: string) {
   return { entry: entry === undefined ? undefined : structuredClone(entry) };
 }
 
-// A page reads the roadmap entry of each initiative it shows, so the roadmap text parsed last is kept with its entries by id, and a read of the same text parses nothing.
+// A page reads the roadmap entry of each initiative it shows, so in a record store the entries by id are a value derived once per store revision and roadmap text,
+// and outside one the text parsed last is kept with its entries, so a read of the same text parses nothing.
 let parsedRoadmap: { text: string; entries: Map<string, any> } | null = null;
-function roadmapEntries(text: string) {
+async function roadmapEntries(target: string, bytes: Buffer) {
+  const kept = storeFileOf(target);
+  if (kept) {
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    return kept.layer.derived(`roadmap-entries\0${kept.relative}\0${hash}`, () => entriesOf(bytes.toString("utf8")));
+  }
+  const text = bytes.toString("utf8");
   if (parsedRoadmap?.text === text) return parsedRoadmap.entries;
+  parsedRoadmap = { text, entries: entriesOf(text) };
+  return parsedRoadmap.entries;
+}
+
+function entriesOf(text: string) {
   const record = parseStoreJson(text);
   const entries = new Map<string, any>();
   for (const entry of Array.isArray(record?.initiatives) ? record.initiatives : []) {
     if (typeof entry?.id === "string" && !entries.has(entry.id)) entries.set(entry.id, entry);
   }
-  parsedRoadmap = { text, entries };
   return entries;
 }
 

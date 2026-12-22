@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { demoProject, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { demoProject, serveProject, useAppDirectory } from "./fixtures/review-demo.mjs";
 import { prepareTouched, TOUCHED_SLICE } from "./fixtures/places-touched.mjs";
 
 // Touched by my work for Retry timed-out requests until a total deadline, read from the review server over the changed demo.

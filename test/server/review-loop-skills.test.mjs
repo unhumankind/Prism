@@ -41,7 +41,7 @@ test("clause 1: orchestration records an answer given in conversation with its c
 
 test("clause 31: the common terms define the review loop decision and a deferred finding", async () => {
   const workflow = await skill("workflow");
-  const terms = section(workflow, "Common terms");
+  const terms = `${section(workflow, "Common terms")}\n${await read("skills/workflow/references/common-terms.md")}`;
   assert.match(terms, /^\| Review loop decision \| .+ \|$/m);
   assert.match(terms, /^\| Deferred finding \| .*`DEFERRED`.* \|$/m);
   assert.match(terms, /^\| Deferred finding \| .*low.* \|$/m);
@@ -57,13 +57,13 @@ test("clause 31: the review skill leaves a deferred finding unchanged", async ()
 });
 
 test("clause 32: the user guide describes the review loop decision, its recommendation, and deferred findings", async () => {
-  const workflow = await read("docs/user-guide/workflow.md");
+  const workflow = await read("docs/user-guide/workflow/verification-and-review.md");
   assert.doesNotMatch(workflow, /or narrow it/);
   assert.match(workflow, /Continue the review/);
   assert.match(workflow, /Return the slice to design/);
   assert.match(workflow, /Accept with deferred low findings/);
   assert.match(workflow, /recommend/i);
   assert.match(workflow, /deferred/i);
-  const browser = await read("docs/user-guide/review-browser.md");
+  const browser = await read("docs/user-guide/review-app/roadmap-and-slices.md");
   assert.match(browser, /DEFERRED|deferred finding/i);
 });

@@ -100,12 +100,17 @@ function inlineMarkdown(value: any, options: any) {
     .replace(/\u0000(\d+)\u0000/g, (_: any, index: number) => `<code>${codes[Number(index)]}</code>`);
 }
 
+// A field line, such as `Status: Draft` or `Rules out: Clients behind proxies`, starts with a capitalized label of at most four words and a colon.
+const FIELD_LINE = /^\s*[A-Z][A-Za-z0-9-]*(?: [A-Za-z0-9-]+){0,3}:(?:\s|$)/;
+
 // Renders the lines of one paragraph; a line that ends in two spaces or a backslash keeps its line break, as in CommonMark.
+// A paragraph of two or more lines that are all field lines, such as a requirement file's or an ADR's header, keeps every line break, so each field reads on its own line.
 function inlineLines(lines: string[], options: any) {
   const HARD_BREAK = /(?: {2,}|\\)$/;
+  const fields = lines.length > 1 && lines.every((line) => FIELD_LINE.test(line));
   const marked = lines.map((line: string, index: number) => {
     const text = line.trim();
-    return index < lines.length - 1 && HARD_BREAK.test(line) ? `${text.replace(/\\$/, "")}\u0001` : text;
+    return index < lines.length - 1 && (fields || HARD_BREAK.test(line)) ? `${text.replace(/\\$/, "")}\u0001` : text;
   });
   return inlineMarkdown(marked.join("\n"), options).replace(/\u0001\n/g, "<br>\n");
 }

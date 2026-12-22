@@ -18,12 +18,13 @@ export interface ConversionDefinition {
   readonly kept: "repository" | "project";
   readonly section: string;
   readonly line: string | null;
-  readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths";
+  readonly kind: "line" | "path" | "text" | "switch" | "choice" | "list" | "components" | "sharedPaths" | "runtimeDependencies";
   readonly default: string | null | readonly string[];
 }
-type ComponentAnswer = { name: string; folder: string; testCommand: string | null; dependsOn: string[] };
+type ComponentAnswer = { name: string; folder: string; testCommand: string | null };
 /** A setting's value and source as get_project_settings answers it for the Markdown configuration. */
-export interface ConversionAnswer { key: string; value: string | null | string[] | ComponentAnswer[]; source: "file" | "store" | "default" }
+type RuntimeAnswer = { component: string; dependsOn: string; file: string; evidence: string };
+export interface ConversionAnswer { key: string; value: string | null | string[] | ComponentAnswer[] | RuntimeAnswer[]; source: "file" | "store" | "default" }
 export interface ConversionNote { section: string | null; text: string }
 
 /** What a convert writes: the file's keys and data, the store's changes, the personal settings it adopts, and the notes it keeps. */
@@ -47,7 +48,7 @@ export class ConversionError extends Error {
 }
 
 // The order of the converted file's top-level keys: the code-bound settings in the table's order, the recorded personal values, the project-wide settings, and the notes.
-const KEY_ORDER = ["repository", "store", "storeSync", "paths", "stack", "repositoryIntelligence", "verification", "components", "sharedPaths", "interaction", "project", "notes"];
+const KEY_ORDER = ["repository", "store", "storeSync", "paths", "stack", "repositoryIntelligence", "verification", "components", "sharedPaths", "runtimeDependencies", "interaction", "project", "notes"];
 const CONFLICT_SUFFIX = " (this repository's value before conversion)";
 const ENTRY = /^\s*-\s+([^:]+):\s*(.*?)\s*$/;
 const label = (value: string) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
@@ -170,7 +171,8 @@ export function planConversion({ config, markdown, definitions, settings, record
   const pathsSection = resolve(headings, "Paths", true);
   for (const definition of definitions) {
     const answer = answers.get(definition.key);
-    if (definition.kind === "components" || definition.kind === "sharedPaths") continue;
+    // A Markdown configuration has no form for runtime dependencies, so a conversion writes none.
+    if (definition.kind === "components" || definition.kind === "sharedPaths" || definition.kind === "runtimeDependencies") continue;
     if (definition.kind === "text") {
       const indexes = sectionLines(resolve(headings, definition.section));
       if (answer?.source === "file" && typeof answer.value === "string") keep(definition, answer.value, indexes);
@@ -211,9 +213,8 @@ export function planConversion({ config, markdown, definitions, settings, record
   } else {
     const declared = components?.value as ComponentAnswer[] | undefined ?? [];
     if (declared.length) {
-      data.components = Object.fromEntries(declared.map(({ name, folder, testCommand, dependsOn }) => [name, {
-        folder, ...(testCommand === null ? {} : { testCommand }), ...(dependsOn.length ? { dependsOn: [...dependsOn] } : {})
-      }]));
+      // A component's Depends on line is ignored, so the converted file declares no dependencies.
+      data.components = Object.fromEntries(declared.map(({ name, folder, testCommand }) => [name, { folder, ...(testCommand === null ? {} : { testCommand }) }]));
       repository.push("components");
     }
     const paths = shared?.value as string[] | undefined ?? [];

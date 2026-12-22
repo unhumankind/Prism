@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { demoProject, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
-import { writeText } from "./fixtures/places-browser.mjs";
+import { demoProject, serveProject, useAppDirectory, writeText } from "./fixtures/review-demo.mjs";
 
 // Requirements: docs/requirements/review-app-places.md §46, as the approved mockup lists requirements, decisions, and diagrams in one library table each.
 // The demo's signing decision supersedes the CSV decision and links two report requirements; each initiative's design links the decision it follows.

@@ -1,0 +1,36 @@
+/* prism-note-status: a reply's quiet status line, its glyph, words that shorten to one line, and an action that stays at the end. */
+
+:host {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-2);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height-tight);
+}
+
+.glyph {
+  display: inline-flex;
+  flex: none;
+}
+
+.words {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An empty block after text cut off with an ellipsis keeps Safari from showing its own tooltip beside the kit's. */
+.words::after {
+  content: "";
+  display: block;
+}
+
+.action {
+  display: inline-flex;
+  flex: none;
+}

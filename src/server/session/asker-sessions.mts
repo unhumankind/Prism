@@ -101,12 +101,36 @@ function claudeAgents(checkout: string, env: NodeJS.ProcessEnv) {
 const codexHome = (env: NodeJS.ProcessEnv) => env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(os.homedir(), ".codex");
 const exists = (file: string) => lstat(file).then(() => true, () => false);
 
+function antigravityBrainRoots(env: NodeJS.ProcessEnv) {
+  const roots: string[] = [];
+  if (env.ANTIGRAVITY_APP_DATA_DIR) roots.push(path.resolve(env.ANTIGRAVITY_APP_DATA_DIR));
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const gemini = path.join(home, ".gemini");
+  for (const name of ["antigravity", "antigravity-cli", "antigravity-ide"]) {
+    roots.push(path.join(gemini, name));
+  }
+  return roots;
+}
+
+async function antigravitySessionOpen(sessionId: string, env: NodeJS.ProcessEnv) {
+  if (!sessionId || sessionId === "." || sessionId === ".." || /[/\\\0]/.test(sessionId) || path.basename(sessionId) !== sessionId) return false;
+  for (const root of antigravityBrainRoots(env)) {
+    const brainRoot = path.join(root, "brain");
+    const brainDir = path.join(brainRoot, sessionId);
+    if (path.dirname(brainDir) !== brainRoot) continue;
+    for (const lockName of [".lock", "session.lock"]) {
+      if (await exists(path.join(brainDir, lockName))) return true;
+    }
+  }
+  return false;
+}
+
 export type AskerState = { state: "waiting" | "open" | "not-running" | "unknown"; reason: string | null };
 
 /**
  * The state of a gate's asker on this machine, in the order the gate card reads it: waiting while a live hold holds the gate,
- * then unknown for a cloud session or one of another machine, then from its launched session, claude agents --json, or the Codex
- * thread writer lock; asker is the shared record's view and kept the private entry of this machine, or null.
+ * then unknown for a cloud session or one of another machine, then from its launched session, claude agents --json, the Codex
+ * thread writer lock, or Antigravity brain session locks; asker is the shared record's view and kept the private entry of this machine, or null.
  */
 export async function askerState(asker: { known: boolean; harness: string | null; machine: string | null; cloud: boolean; launched: boolean; held: boolean }, kept: AskerSession | null, env = process.env): Promise<AskerState> {
   if (asker.held) return { state: "waiting", reason: null };
@@ -125,6 +149,9 @@ export async function askerState(asker: { known: boolean; harness: string | null
   if (kept.host === "codex" && kept.sessionId) {
     const lock = path.join(codexHome(env), "thread-writer-locks", `${path.basename(kept.sessionId)}.lock`);
     return { state: await exists(lock) ? "open" : "not-running", reason: null };
+  }
+  if (kept.host === "antigravity" && kept.sessionId) {
+    return { state: (await antigravitySessionOpen(kept.sessionId, env)) ? "open" : "not-running", reason: null };
   }
   return { state: "unknown", reason: `Prism cannot tell whether a ${asker.harness ?? "this harness"} session is open.` };
 }

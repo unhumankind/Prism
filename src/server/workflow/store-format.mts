@@ -1,5 +1,6 @@
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
+import { storeReads } from "./store-reads.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
@@ -47,21 +48,14 @@ export function parseStoreFormat(bytes: Buffer | string): Found {
  * It looks at the file before it opens it and opens it without blocking, so a FIFO or device there reads as unknown rather than waiting for a writer.
  */
 async function diskFormat(base: string): Promise<Found | null> {
-  const target = path.join(base, STORE_FORMAT_FILE);
   const unknown = { format: null, release: null };
-  try { if (!(await lstat(target)).isFile()) return unknown; }
+  // The file is read through the store's read layer, which looks at it without following a link at every read and opens it only when it changed.
+  let file;
+  try { file = await storeReads(base).file(STORE_FORMAT_FILE, STORE_FORMAT_BYTES_MAX); }
   catch (error) { return ["ENOENT", "ENOTDIR"].includes(error.code) ? null : unknown; }
-  let handle;
-  try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)); }
-  catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes(error.code)) return null;
-    return unknown;
-  }
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > STORE_FORMAT_BYTES_MAX) return unknown;
-    return parseStoreFormat(await handle.readFile());
-  } finally { await handle.close(); }
+  if (file === null) return null;
+  if (file.bytes === null) return unknown;
+  return parseStoreFormat(file.bytes);
 }
 
 // The formats found at a store's branch tips, by the store's folder, with the stamp of the Git files that name those tips when they were read,
@@ -252,7 +246,7 @@ export function noteStoreFormat(base: string, check: FormatCheck) {
 }
 
 /** The bytes of the store-format.json that records a format with this release. */
-export const storeFormatText = (format: number) => `${JSON.stringify({ schemaVersion: 1, format, release: RELEASE })}\n`;
+export const storeFormatText = (format: number, release: string | null = RELEASE) => `${JSON.stringify({ schemaVersion: 1, format, release })}\n`;
 
 /**
  * Before Prism writes a file of a store whose last check found an older format, write store-format.json with this process's format and release,
@@ -275,6 +269,7 @@ export async function beforeStoreWrite(base: string, { renameFile }: { renameFil
       // A marker that is on disk before a retry or after the refusal stands, as one found before the rename does, so a retry never replaces it.
       try { await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists }); }
       catch (error) { if (!(await markerExists())) throw error; }
+      finally { storeReads(base).changed([STORE_FORMAT_FILE]); }
     } finally { await rm(temporary, { force: true }).catch(() => {}); }
   })().finally(() => { if (pendingMarkers.get(base) === pending) pendingMarkers.delete(base); });
   await pending.writing;

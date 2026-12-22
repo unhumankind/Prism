@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStoreJson } from "./store-json.mjs";
+import { JSON_DEPTH_MAX, parseStoreJson } from "./store-json.mjs";
 
 // A ## Components block proposed from the workspace manifests at a project root: the folders that their workspace patterns match,
 // each named after its own manifest, with a test command from its package.json test script and dependencies on the other proposed folders.
@@ -15,12 +15,13 @@ const PACKAGE_DEPENDENCIES = ["dependencies", "devDependencies", "peerDependenci
 const CARGO_DEPENDENCIES = ["dependencies", "dev-dependencies"];
 const NAME_LIMIT = 64;
 
-class Unreadable extends Error {}
+/** A manifest Prism cannot read, with the reason after the manifest's path. */
+export class Unreadable extends Error {}
 
 // A parsed TOML table: keys to strings, booleans, arrays, and tables.
 type Toml = Record<string, any>;
 interface Skipped { path: string; reason: string }
-export interface ProposedComponent { name: string; folder: string; testCommand: string | null; dependsOn: string[] }
+export interface ProposedComponent { name: string; folder: string; testCommand: string | null }
 interface Member { folder: string; name?: string; unreadable?: boolean; packageName: string | null; cargoName: string | null; module: string | null; testScript: boolean; packageDependencies: string[]; cargoPaths: string[]; requires: string[] }
 
 const isObject = (value: any): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -47,7 +48,7 @@ async function manifestText(root: string, relative: string) {
   try { return (await readFile(file)).toString("utf8"); } catch (error) { throw new Unreadable(`could not be read: ${error.message}`); }
 }
 
-function parseJson(text: string) {
+export function parseJson(text: string) {
   let value;
   try { value = parseStoreJson(text); } catch (error) { throw new Unreadable(`is not valid JSON: ${error.message}`); }
   if (!isObject(value)) throw new Unreadable("is not a JSON object.");
@@ -56,7 +57,7 @@ function parseJson(text: string) {
 
 /**
  * Parse the TOML that Cargo manifests use: tables, arrays of tables, dotted and quoted keys, strings of every kind, arrays, inline tables,
- * and other scalars kept as their text. Anything else throws Unreadable, so a manifest is never guessed at.
+ * and other scalars kept as their text. Anything else, arrays and inline tables nested deeper than JSON_DEPTH_MAX levels included, throws Unreadable, so a manifest is never guessed at.
  */
 export function parseToml(text: string): Toml {
   const root: Toml = {};
@@ -143,16 +144,17 @@ export function parseToml(text: string): Toml {
       index += 1;
     }
   };
-  const value = (): unknown => {
+  const value = (depth = 1): unknown => {
     const character = text[index];
     if (character === "\"" || character === "'") return string();
+    if ((character === "[" || character === "{") && depth > JSON_DEPTH_MAX) fail(`arrays and inline tables nested deeper than ${JSON_DEPTH_MAX} levels`);
     if (character === "[") {
       index += 1;
       const items: unknown[] = [];
       for (;;) {
         space();
         if (text[index] === "]") { index += 1; return items; }
-        items.push(value());
+        items.push(value(depth + 1));
         space();
         if (text[index] === ",") { index += 1; continue; }
         if (text[index] === "]") { index += 1; return items; }
@@ -169,7 +171,7 @@ export function parseToml(text: string): Toml {
         if (text[index] !== "=") fail("an inline table key without =");
         index += 1;
         blank();
-        assign(inline, parts, value());
+        assign(inline, parts, value(depth + 1));
         space();
         if (text[index] === ",") { index += 1; continue; }
         if (text[index] === "}") { index += 1; return inline; }
@@ -277,7 +279,7 @@ const goLines = (text: string) => text.split(/\r?\n/).map((entry) => entry.repla
 const goPath = (value: string) => value.replace(/^"(.*)"$/, "$1").replace(/^`(.*)`$/, "$1");
 
 /** The arguments of each `directive` line or block of a go.work or go.mod file, as lists of words. */
-function goDirectives(text: string, directive: string) {
+export function goDirectives(text: string, directive: string) {
   const found: string[][] = [];
   let block = false;
   for (const entry of goLines(text)) {
@@ -389,6 +391,42 @@ async function workspacePatterns(root: string, skipped: Skipped[]) {
   return tools.size ? { include, exclude, tools } : null;
 }
 
+/** What a package.json gives: its name, whether it has a test script, and the names it lists in dependencies, devDependencies, peerDependencies, and optionalDependencies; an Unreadable error otherwise. */
+export function readPackageManifest(text: string) {
+  const manifest = parseJson(text);
+  const dependencies: string[] = [];
+  for (const field of PACKAGE_DEPENDENCIES) if (isObject(manifest[field])) dependencies.push(...Object.keys(manifest[field]));
+  return { name: typeof manifest.name === "string" ? manifest.name : null, testScript: isObject(manifest.scripts) && Object.hasOwn(manifest.scripts, "test"), dependencies };
+}
+
+/**
+ * What a Cargo.toml in a project-relative folder gives: its [package] name and each entry of the given dependency tables, and of the same tables under any [target.*] table,
+ * as { key, crate, path }, where crate is the package value when given, else the key, and path is the entry's path resolved against the folder, or null; an Unreadable error otherwise.
+ */
+export function readCargoManifest(text: string, folder: string, tables: string[] = ["dependencies", "dev-dependencies", "build-dependencies"]) {
+  const manifest = parseToml(text);
+  const name = isObject(manifest.package) && typeof manifest.package.name === "string" ? manifest.package.name : null;
+  const sources = [manifest, ...(isObject(manifest.target) ? Object.values(manifest.target).filter(isObject) : [])];
+  const dependencies: { key: string; crate: string; path: string | null }[] = [];
+  for (const source of sources) {
+    for (const table of tables) {
+      if (!isObject(source[table])) continue;
+      for (const [key, dependency] of Object.entries(source[table])) {
+        const crate = isObject(dependency) && typeof dependency.package === "string" ? dependency.package : key;
+        const resolved = isObject(dependency) && typeof dependency.path === "string" ? path.posix.normalize(path.posix.join(folder, dependency.path.replaceAll("\\", "/"))).replace(/\/+$/, "") : null;
+        dependencies.push({ key, crate, path: resolved });
+      }
+    }
+  }
+  return { name, dependencies };
+}
+
+/** What a go.mod gives: its module path, or null, and the module paths it requires; an Unreadable error otherwise. */
+export function readGoManifest(text: string) {
+  const modules = goDirectives(text, "module");
+  return { module: modules.length && modules[0][0] ? modules[0][0] : null, requires: goDirectives(text, "require").map((words) => words[0]).filter(Boolean) };
+}
+
 // What one member folder's manifests give: { packageName, cargoName, module, testScript, packageDependencies, cargoPaths, requires }, or { unreadable: true }.
 async function readMember(root: string, folder: string, skipped: Skipped[]) {
   const member: Omit<Member, "folder"> = { packageName: null, cargoName: null, module: null, testScript: false, packageDependencies: [], cargoPaths: [], requires: [] };
@@ -405,25 +443,20 @@ async function readMember(root: string, folder: string, skipped: Skipped[]) {
     }
   };
   await read("package.json", (text: string) => {
-    const manifest = parseJson(text);
-    if (typeof manifest.name === "string") member.packageName = manifest.name;
-    member.testScript = isObject(manifest.scripts) && Object.hasOwn(manifest.scripts, "test");
-    for (const field of PACKAGE_DEPENDENCIES) if (isObject(manifest[field])) member.packageDependencies.push(...Object.keys(manifest[field]));
+    const manifest = readPackageManifest(text);
+    member.packageName = manifest.name;
+    member.testScript = manifest.testScript;
+    member.packageDependencies.push(...manifest.dependencies);
   });
   await read("Cargo.toml", (text: string) => {
-    const manifest = parseToml(text);
-    if (isObject(manifest.package) && typeof manifest.package.name === "string") member.cargoName = manifest.package.name;
-    for (const field of CARGO_DEPENDENCIES) {
-      if (!isObject(manifest[field])) continue;
-      for (const dependency of Object.values(manifest[field])) {
-        if (isObject(dependency) && typeof dependency.path === "string") member.cargoPaths.push(path.posix.normalize(path.posix.join(folder, dependency.path.replaceAll("\\", "/"))).replace(/\/+$/, ""));
-      }
-    }
+    const manifest = readCargoManifest(text, folder, CARGO_DEPENDENCIES);
+    member.cargoName = manifest.name;
+    member.cargoPaths.push(...manifest.dependencies.flatMap((dependency) => dependency.path === null ? [] : [dependency.path]));
   });
   await read("go.mod", (text: string) => {
-    const modules = goDirectives(text, "module");
-    if (modules.length && modules[0][0]) member.module = modules[0][0];
-    member.requires = goDirectives(text, "require").map((words) => words[0]).filter(Boolean);
+    const manifest = readGoManifest(text);
+    member.module = manifest.module;
+    member.requires = manifest.requires;
   });
   return unreadable ? { unreadable: true } as Omit<Member, "folder"> : member;
 }
@@ -445,7 +478,6 @@ function blockMarkdown(components: ProposedComponent[], sharedPaths: string[]) {
   for (const component of components) {
     lines.push(`- ${component.name}: ${component.folder}`);
     if (component.testCommand !== null) lines.push(`  - Test command: ${component.testCommand}`);
-    if (component.dependsOn.length) lines.push(`  - Depends on: ${component.dependsOn.join(", ")}`);
   }
   if (sharedPaths.length) lines.push(`- Shared paths: ${sharedPaths.join(", ")}`);
   return lines.map((entry) => `${entry}\n`).join("");
@@ -453,7 +485,7 @@ function blockMarkdown(components: ProposedComponent[], sharedPaths: string[]) {
 
 /**
  * Propose a ## Components block from the workspace manifests at a project root, or return null when no root manifest gives workspace patterns.
- * Returns { markdown, components, sharedPaths, skipped }, where components lists { name, folder, testCommand, dependsOn } in folder order,
+ * Returns { markdown, components, sharedPaths, skipped }, where components lists { name, folder, testCommand } in folder order,
  * rootName is the root component's name, which no proposed component takes, and every manifest Prism cannot read is listed in skipped as { path, reason }.
  */
 export async function proposeComponents(root: string, { rootName }: { rootName: string }) {
@@ -487,28 +519,7 @@ export async function proposeComponents(root: string, { rootName }: { rootName: 
     member.name = name;
   }
 
-  // A package name or Go module that several folders share resolves to the first of them in folder order.
-  const byPackage = new Map<string, Member>();
-  const byModule = new Map<string, Member>();
-  const byFolder = new Map(members.map((member) => [member.folder, member]));
-  for (const member of members) {
-    if (member.unreadable) continue;
-    if (member.packageName !== null && !byPackage.has(member.packageName)) byPackage.set(member.packageName, member);
-    if (member.module !== null && !byModule.has(member.module)) byModule.set(member.module, member);
-  }
-  const components: ProposedComponent[] = members.map((member) => {
-    if (member.unreadable) return { name: member.name!, folder: member.folder, testCommand: null, dependsOn: [] };
-    const dependencies = new Set<Member>();
-    for (const name of member.packageDependencies) if (byPackage.has(name)) dependencies.add(byPackage.get(name)!);
-    for (const folder of member.cargoPaths) if (byFolder.has(folder)) dependencies.add(byFolder.get(folder)!);
-    for (const module of member.requires) if (byModule.has(module)) dependencies.add(byModule.get(module)!);
-    dependencies.delete(member);
-    return {
-      name: member.name!,
-      folder: member.folder,
-      testCommand: member.testScript ? `${manager} run test` : null,
-      dependsOn: [...dependencies].map((dependency) => dependency.name!).sort(byCodePoint)
-    };
-  });
+  // A proposal names no dependencies: Prism works them out from the repository each time it picks the tests to run.
+  const components: ProposedComponent[] = members.map((member) => ({ name: member.name!, folder: member.folder, testCommand: !member.unreadable && member.testScript ? `${manager} run test` : null }));
   return { markdown: blockMarkdown(components, sharedPaths), components, sharedPaths, skipped };
 }

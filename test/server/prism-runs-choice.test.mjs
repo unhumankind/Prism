@@ -35,7 +35,8 @@ test("clause 1: this computer lists one action for Prism's own runs, with the ho
   assert.deepEqual(action.fields[0].options, [
     { value: "automatic", label: "Any available host", consequence: "Each run starts with Codex and its GPT-6 Luna model where Codex lists it, and otherwise on the first host Prism finds on this computer with a small model.", reason: null },
     { value: "claude-code", label: "Claude Code", consequence: "Claude Code runs Prism's own runs.", reason: null },
-    { value: "codex", label: "Codex", consequence: "Codex runs Prism's own runs.", reason: "Codex was not found: no codex executable on PATH." }
+    { value: "codex", label: "Codex", consequence: "Codex runs Prism's own runs.", reason: "Codex was not found: no codex executable on PATH." },
+    { value: "antigravity", label: "Antigravity", consequence: "Antigravity runs Prism's own runs.", reason: "Antigravity does not support read-only format migration runs yet." }
   ]);
   assert.deepEqual(action.value, { host: "automatic", provider: null, run: { model: null, effort: null, typed: false } });
   assert.equal(typeof action.revision, "string");
@@ -70,6 +71,7 @@ test("clause 3: a choice takes only what the chosen host reports, or a model typ
   const s = await runOptionsReview(t, { hosts: ["claude"] });
   const cases = [
     [choice({ host: "codex" }), "host", "Codex was not found: no codex executable on PATH."],
+    [choice({ host: "antigravity" }), "host", "Antigravity does not support read-only format migration runs yet."],
     [choice({ host: "gemini" }), "host", null],
     [choice({ run: { model: "claude-opus-3", effort: null, typed: false } }), "run", "Claude Code on this computer does not offer the model claude-opus-3."],
     [choice({ run: { model: "claude-opus-4-6", effort: "xhigh", typed: false } }), "run", "Opus 4.6 does not take the effort xhigh."],

@@ -402,6 +402,13 @@
   font-weight: var(--prism-font-weight-semibold);
 }
 
+/* In the narrow layout the message about a selection across blocks follows the block where the selection starts.
+   It sits inside that selection, so it takes no part in it: it is not painted as selected and a copy leaves it out. */
+.note-cross {
+  margin-block: var(--prism-space-3) var(--prism-space-4);
+  user-select: none;
+}
+
 [data-note-popover] > .prism-popover-body {
   display: grid;
   gap: var(--prism-space-4);
@@ -445,8 +452,18 @@
 
 .note-reply > .note-text,
 .note-reply > .note-earlier-texts,
-.note-reply-actions {
+.note-reply > .note-statuses,
+.note-reply-actions,
+.note-answer > p {
   margin-inline-start: calc(var(--prism-avatar-size) + var(--prism-space-2));
+}
+
+/* An answered question's answer, the first item of its thread: the chosen option, then the words. */
+.note-answer > p {
+  margin-block: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .note-earlier-texts {
@@ -528,6 +545,31 @@
   min-width: 0;
 }
 
+/* A question at its block reads as a conversation: its recommendation and its option chips follow its text with no rule above them. */
+.note-gate.is-conversation {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.note-gate .note-gate-consequence {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
+/* What became of a reply or note sent to agent sessions: one status line for each session. */
+.note-statuses {
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+/* A composer's Goes to lines, one for each agent session it reaches, stacked. */
+.note-goes-to-slot {
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
 .note-composer {
   display: grid;
   gap: var(--prism-space-2);
@@ -543,14 +585,24 @@
   min-width: 0;
 }
 
+/* The hint wraps beside the buttons rather than taking a row of its own, so a long send hint keeps the reply box close to the popover's foot. */
 .note-composer-hint {
   display: inline-flex;
-  flex: 1 1 auto;
+  flex: 1 1 12em;
   align-items: center;
   gap: var(--prism-space-1);
   min-width: 0;
   color: var(--prism-color-ink-muted);
   font-size: var(--prism-font-size-xs);
+}
+
+/* A send hint shows at most two lines, so a long reason never pushes the reply box away from the popover's foot; its title holds the whole hint. */
+.note-composer-hint[data-send-hint] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 /* An agent session's second line in the mention picker wraps, so its state stays readable in a narrow composer. */
@@ -2022,4 +2074,13 @@ a.code-link:hover {
 /* A glossary row gives the meaning most of the width, since it is the longest text. */
 .library-table.is-glossary {
   --prism-lib-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1.2fr);
+}
+
+/* A store document in the side panel: what its changes are compared with, at the end of its toolbar, and the banner of an approval waiting on it above the document. */
+.side-panel-baseline {
+  align-items: center;
+}
+
+.side-panel-gate {
+  margin-block-end: var(--prism-space-4);
 }

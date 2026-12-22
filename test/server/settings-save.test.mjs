@@ -46,7 +46,8 @@ test("clauses 14 to 17: the read answers the workspace, the store's settings, an
   }
   assert.deepEqual([api.format, api.revision], ["yaml", revision(API_CONFIG)]);
   assert.match(settingOf(api, "verification").value, /Run the exporter against the fixtures\./);
-  assert.deepEqual(settingOf(api, "components").value.map((component) => [component.name, component.folder, component.dependsOn]), [["server", "packages/server", ["signing"]], ["signing", "packages/signing", []]]);
+  assert.deepEqual(settingOf(api, "components").value.map((component) => Object.keys(component).sort()), [["folder", "name", "testCommand"], ["folder", "name", "testCommand"]], "components carry no dependencies");
+  assert.deepEqual(settingOf(api, "components").value.map((component) => [component.name, component.folder]), [["server", "packages/server"], ["signing", "packages/signing"]]);
   assert.deepEqual([web.format, web.revision], ["markdown", revision(WEB_MARKDOWN)]);
   assert.match(settingOf(web, "verification").value, /Open the export page/);
   assert.ok(web.conversion, "a Markdown configuration offers its conversion");
@@ -135,10 +136,10 @@ test("clause 21: check answers its problems or none and writes nothing, and one 
   assert.deepEqual([address.status, address.json?.code], [409, "setting_invalid"], address.body);
   assert.deepEqual([address.json.repository, address.json.key, address.json.rule], [null, "project.tracker.address", "tracker_address"]);
   assert.equal(typeof address.json.message, "string");
-  const component = await check({ repositories: [{ name: "api", revision: api.revision, settings: { components: [{ name: "server", folder: "packages/server", testCommand: null, dependsOn: ["ledger"] }] } }] });
+  const component = await check({ repositories: [{ name: "api", revision: api.revision, settings: { components: [{ name: "server", folder: "packages/server", testCommand: null }, { name: "ledger", folder: "packages/server/", testCommand: null }] } }] });
   assert.deepEqual([component.status, component.json?.code], [409, "setting_invalid"], component.body);
-  assert.deepEqual([component.json.repository, component.json.key], ["api", "components"]);
-  const mixed = await save({ project: { revision: current.project.revision, settings: { "project.product.name": "Exports" } }, repositories: [{ name: "api", revision: api.revision, settings: { components: [{ name: "Bad Name", folder: "x", testCommand: null, dependsOn: [] }] } }] });
+  assert.deepEqual([component.json.repository, component.json.key, component.json.rule], ["api", "components", "component_overlap"]);
+  const mixed = await save({ project: { revision: current.project.revision, settings: { "project.product.name": "Exports" } }, repositories: [{ name: "api", revision: api.revision, settings: { components: [{ name: "Bad Name", folder: "x", testCommand: null }] } }] });
   assert.deepEqual([mixed.status, mixed.json?.code], [409, "setting_invalid"], mixed.body);
   assert.equal(git(store.bare, "rev-parse", "main"), storeHead, "neither check nor a refused save writes the store");
   assert.equal(remoteFile("api"), API_CONFIG.replace(/\n$/, ""), "nor the repository");

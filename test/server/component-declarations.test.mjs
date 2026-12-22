@@ -30,7 +30,7 @@ const withComponents = (lines) => workflow({ components: ["## Components", ...li
 // A project whose root slice holds only r.md#1, so a plan of one slice covers it.
 const solo = (context, config = workflow()) => componentProject(context, { config, requirements: ["r.md#1"] });
 
-test("clause 1: components are read from top-level items with nested test commands and dependencies, ignoring prose and label case and notes", async (context) => {
+test("clause 1: components are read from top-level items with nested test commands, ignoring prose, label case, notes, and dependencies", async (context) => {
   const config = workflow({ components: DECLARATION.replace("## Components\n", "## Components\nThe packages below each test on their own.\n\n") });
   const root = await componentProject(context, { config });
   const accepted = await planAndAccept(root, THREE);
@@ -95,7 +95,7 @@ test("clause 5: the root component is named root without a store and after the R
   assert.ok(proposed.record.proposals[INITIATIVE]);
 });
 
-test("clause 6: the root component holds every undeclared file, and a declared component may depend on it", async (context) => {
+test("clause 6: the root component holds every undeclared file, and a declared component's ignored dependency on it refuses nothing", async (context) => {
   const root = await solo(context, withComponents(["- billing: packages/billing", "  - Depends on: root"]));
   const rootSlice = { slug: "billing-totals", component: "root", requirement: "r.md#1", changes: ["change `README.md`, `apps/web/index.mjs`, `packages/shared/index.mjs`: undeclared files (§1)"], tests: ["test/root.test.mjs"] };
   const accepted = await planAndAccept(root, [rootSlice]);
@@ -130,9 +130,6 @@ test("clause 8: a file belongs to the component whose folder holds it, not to on
 test("clause 9: invalid declarations refuse the operations that read components with JSON-RPC error data, and leave other operations working", async (context) => {
   const cases = [
     [["- billing: packages/billing", "- payments: packages/billing/"], "component_overlap", { components: [{ name: "billing", folder: "packages/billing" }, { name: "payments", folder: "packages/billing" }] }],
-    [["- billing: packages", "- shared: packages/shared"], "component_overlap", { components: [{ name: "billing", folder: "packages" }, { name: "shared", folder: "packages/shared" }] }],
-    [["- billing: packages/billing", "  - Depends on: ledger"], "component_dependency_unknown", { component: "billing", dependency: "ledger" }],
-    [["- billing: packages/billing", "  - Depends on: web", "- shared: packages/shared", "  - Depends on: billing", "- web: apps/web", "  - Depends on: shared"], "component_cycle", { cycle: ["billing", "web", "shared", "billing"] }],
     [["- billing: packages/billing", "- billing: packages/billing-two"], "component_invalid", { entry: "- billing: packages/billing-two" }],
     [["- root: packages/root"], "component_invalid", { entry: "- root: packages/root" }]
   ];
@@ -145,7 +142,7 @@ test("clause 9: invalid declarations refuse the operations that read components 
     assert.equal(current.record.proposals, undefined, "nothing was proposed");
     await update(root, [{ op: "update_slice", slug: INITIATIVE, outcome: "Work keeps going." }]);
   }
-  const root = await solo(context, withComponents(cases[2][0]));
+  const root = await solo(context, withComponents(cases[0][0]));
   await plannedSlice(root, "billing-totals", THREE[0].changes);
   const server = await prismServer(context, root);
   const created = (await server.call("get_initiative", { initiative: INITIATIVE })).result.structuredContent;
@@ -153,21 +150,17 @@ test("clause 9: invalid declarations refuse the operations that read components 
   const current = (await server.call("get_initiative", { initiative: INITIATIVE })).result.structuredContent;
   const response = await server.call("update_initiative", { initiative: INITIATIVE, expectedRevision: current.revision, operations: [{ op: "propose_design", slug: INITIATIVE, operations: slicePlan([billing()]) }] });
   assert.ok(response.error, "the proposal is refused");
-  assert.equal(response.error.data.code, "component_dependency_unknown");
-  assert.equal(response.error.data.component, "billing");
-  assert.equal(response.error.data.dependency, "ledger");
-  assert.match(response.error.message, /ledger/);
+  assert.equal(response.error.data.code, "component_overlap");
+  assert.deepEqual(response.error.data.components, cases[0][2].components);
+  assert.match(response.error.message, /payments/);
 });
 
 test("clause 10: the first problem in the order of the kinds, then in declaration order, is the one reported", async (context) => {
-  const lines = ["- billing: packages", "- shared: packages/shared", "  - Depends on: ledger", "- Web: apps/web", "- docs: ../docs"];
+  const lines = ["- billing: packages", "- shared: packages/", "  - Depends on: ledger", "- Web: apps/web", "- docs: ../docs"];
   const root = await solo(context, withComponents(lines));
   assert.equal((await refusal(propose(root, billing(), []), "component_invalid")).entry, "- Web: apps/web");
   const second = await solo(context, withComponents(lines.slice(0, 3)));
   assert.equal((await refusal(propose(second, billing(), []), "component_overlap")).components[0].name, "billing");
-  const third = await solo(context, withComponents(["- billing: packages/billing", "  - Depends on: ledger, web", "- web: apps/web", "  - Depends on: billing"]));
-  const error = await refusal(propose(third, billing(), []), "component_dependency_unknown");
-  assert.equal(error.dependency, "ledger");
 });
 
 test("clause 11: an accepted design records its component, a new design replaces it, and a slice from before components has none", async (context) => {
@@ -250,19 +243,13 @@ test("clause 36: a component is identified as <repository>/<component>, given ba
   assert.equal(crossing.component, "api/billing");
 });
 
-test("clause 37: a dependency on another repository's component is checked only for its form and never takes part in a cycle", async (context) => {
-  const accepted = await solo(context, withComponents(["- billing: packages/billing", "  - Depends on: shared, portal/site, root/shared", "- shared: packages/shared", "  - Depends on: portal/billing"]));
+test("clause 37: a hand-written dependency is ignored whatever it names, never refusing the declaration", async (context) => {
+  const accepted = await solo(context, withComponents(["- billing: packages/billing", "  - Depends on: shared, portal/site, root/shared", "- shared: packages/shared", "  - Depends on: billing, portal/billing"]));
   const proposed = await propose(accepted, billing(), []);
-  assert.ok(proposed.record.proposals[INITIATIVE], "dependencies on another repository's components are accepted");
-  for (const [entry, code, field] of [
-    ["  - Depends on: portal/Site", "component_invalid", "entry"],
-    ["  - Depends on: portal/site/extra", "component_invalid", "entry"],
-    ["  - Depends on: /site", "component_invalid", "entry"],
-    ["  - Depends on: root/ledger", "component_dependency_unknown", "dependency"]
-  ]) {
+  assert.ok(proposed.record.proposals[INITIATIVE], "dependencies of any form, cycles included, are ignored");
+  for (const entry of ["  - Depends on: portal/Site", "  - Depends on: portal/site/extra", "  - Depends on: /site", "  - Depends on: root/ledger"]) {
     const root = await solo(context, withComponents(["- billing: packages/billing", entry]));
-    const error = await refusal(propose(root, billing(), []), code);
-    assert.equal(error[field], field === "entry" ? entry : "root/ledger");
+    assert.ok((await propose(root, billing(), [])).record.proposals[INITIATIVE], entry);
   }
 });
 

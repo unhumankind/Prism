@@ -179,7 +179,7 @@ test("clause 5: a host this computer lacks shows unavailable with its reason and
   const s = await runPage(t, { hosts: ["claude"] });
   await s.open();
   const options = await s.dialog.getByRole("radiogroup", { name: "Host" }).getByRole("radio").evaluateAll((items) => items.map((item) => [item.value, item.disabled]));
-  assert.deepEqual(options, [["claude-code", false], ["codex", true]]);
+  assert.deepEqual(options, [["claude-code", false], ["codex", true], ["antigravity", true]]);
   const missing = /Codex was not found: no codex executable on PATH\./;
   assert.match(await settled(() => s.dialog.innerText(), (text) => missing.test(text)), missing);
   assert.equal(await launchLabel(s.dialog), "Launch with Claude Code");
@@ -190,7 +190,7 @@ test("clause 6: without any supported host the dialog says so, names the hosts P
   const s = await runPage(t, { hosts: [] });
   await s.open();
   // The dialog reads the hosts after it opens and says Loading… until then.
-  const none = /No host that Prism supports was found on this computer\. Prism supports Claude Code and Codex\./;
+  const none = /No host that Prism supports was found on this computer\. Prism supports Claude Code, Codex, and Antigravity\./;
   assert.match(await settled(() => s.dialog.innerText(), (text) => none.test(text)), none);
   const button = s.dialog.getByRole("button", { name: /^Launch/ });
   assert.equal(await button.count(), 1);

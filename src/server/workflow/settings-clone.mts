@@ -35,7 +35,7 @@ export interface RepositoryOutcome {
 const BRANCHES = "refs/heads/";
 // A push the remote refused because the default branch moved while it ran is tried again from the fetch at most this many more times.
 const MOVED_RETRIES = 2;
-const MOVED = /fetch first|non-fast-forward|cannot lock ref/;
+const MOVED = /fetch first|non-fast-forward|cannot lock ref|incorrect old value/;
 const NEW_BRANCH_MAX = 99;
 const revisionOf = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const outcome = (name: string, kind: RepositoryOutcome["outcome"], fields: Partial<RepositoryOutcome> = {}): RepositoryOutcome => ({ name, outcome: kind, commit: null, branch: null, link: null, reason: null, current: null, ...fields });

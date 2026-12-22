@@ -273,6 +273,11 @@
   grid-column: 1 / -1;
 }
 
+/* The document toolbar's wide specimen takes the whole row, so a wide window shows its start and end on one row with the end at the row's end. */
+#entry-prism-doc-toolbar .catalog-specimen[data-specimen="wide"] {
+  grid-column: 1 / -1;
+}
+
 /* Design values */
 
 .catalog-tokens {

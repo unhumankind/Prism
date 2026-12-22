@@ -13,7 +13,7 @@ import { READY_WAIT_MS, settled as settledValue } from "./wait.mjs";
 export const manifestPath = fileURLToPath(new URL("./native-manifest-unavailable.json", import.meta.url));
 
 /** net and app are declared components; README.md and .prism/workflow.md belong to the root component. */
-export const DECLARATION = ["## Components", "- net: packages/net", "- app: packages/app", "  - Depends on: net", ""].join("\n");
+export const DECLARATION = ["## Components", "- net: packages/net", "- app: packages/app", ""].join("\n");
 
 const body = (name, lines) => `export function ${name}(value) {\n${Array.from({ length: lines }, (_, index) => `  value = value + ${index};`).join("\n")}\n  return value;\n}\n`;
 

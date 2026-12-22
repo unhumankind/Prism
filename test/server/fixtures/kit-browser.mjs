@@ -1,140 +1,103 @@
 // Browser helpers for the review app UI kit's acceptance tests.
 // Playwright is not a dependency of this repository, so the browser tests use an installed copy, local or global, and skip with a message that says how to install it.
 import "./no-host-path.mjs";
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { cp, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { CHROMIUM_OPTIONS } from "../../../scripts/review-demo/layout-audit.mjs";
-import { defer, removeLast } from "./teardown.mjs";
+import { after } from "node:test";
+import { CHROMIUM_OPTIONS, loadPlaywright } from "../../../scripts/review-demo/layout-audit.mjs";
+import { demoProject, reviewUrl, ROOT, serveProject, useAppDirectory, writableReviewUrl, writeClaim } from "./review-demo.mjs";
+import { defer } from "./teardown.mjs";
 import { repainted, WAIT_MS } from "./wait.mjs";
 
-export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-
-function loadPlaywright() {
-  const bases = [ROOT];
-  try {
-    // npm is a .cmd shim on Windows, which starts only through the shell.
-    bases.push(execFileSync("npm", ["root", "-g"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], shell: process.platform === "win32", windowsHide: true }).trim());
-  } catch {
-  }
-  for (const base of bases) {
-    try {
-      return createRequire(path.join(base, "noop.js"))("playwright");
-    } catch {
-    }
-  }
-  return null;
-}
+export { demoProject, reviewUrl, ROOT, serveProject, useAppDirectory, writableReviewUrl, writeClaim };
 
 export const playwright = loadPlaywright();
 // CI sets PRISM_REQUIRE_BROWSER, so a missing browser fails the run there instead of skipping every browser test.
 if (!playwright && process.env.PRISM_REQUIRE_BROWSER === "1") throw new Error("PRISM_REQUIRE_BROWSER is 1, but Playwright is not installed; run npm install -g playwright and npx playwright install chromium");
 export const skip = playwright ? false : "Playwright is not installed; run npm install -g playwright and npx playwright install chromium";
 
-async function temporary(context, prefix) {
-  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
-  // A Git command that the review server started for a page may still be ending in the folder, which Windows reports as busy for a moment.
-  removeLast(context, directory);
-  return directory;
+let sharedBrowserPromise = null;
+let sharedHookActive = false;
+let sharedHookEnded = false;
+
+async function closeSharedBrowser() {
+  sharedHookEnded = true;
+  const pending = sharedBrowserPromise;
+  sharedBrowserPromise = null;
+  if (!pending) return;
+  try {
+    const browser = await pending;
+    if (browser?.isConnected?.()) await browser.close();
+  } catch {
+  }
 }
 
-// The review app folder holds the stored preferences, so every test gets its own before any server starts.
-export async function useAppDirectory(context) {
-  const directory = await temporary(context, "prism-kit-app-");
-  const previous = process.env.PRISM_REVIEW_APP_DIR;
-  process.env.PRISM_REVIEW_APP_DIR = directory;
-  defer(context, () => {
-    if (previous === undefined) delete process.env.PRISM_REVIEW_APP_DIR;
-    else process.env.PRISM_REVIEW_APP_DIR = previous;
+if (process.env.NODE_TEST_CONTEXT) {
+  after(closeSharedBrowser);
+  sharedHookActive = true;
+}
+
+function acquireSharedBrowser() {
+  if (!sharedBrowserPromise) {
+    sharedBrowserPromise = playwright.chromium.launch(CHROMIUM_OPTIONS).catch((error) => {
+      sharedBrowserPromise = null;
+      throw error;
+    });
+  }
+  return sharedBrowserPromise.then((existing) => {
+    if (existing?.isConnected?.()) return existing;
+    sharedBrowserPromise = null;
+    return acquireSharedBrowser();
   });
-  return directory;
 }
 
-// The conservation store reads its location when its module loads, so private data is set before the review server's import.
-async function reviewServer() {
-  if (!process.env.PLUGIN_DATA) process.env.PLUGIN_DATA = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-kit-data-")));
-  delete process.env.CLAUDE_PLUGIN_DATA;
-  return import("../../../dist/server/review/review-server.mjs");
-}
-
-// Seeding a demo project runs Prism's tools end to end, which takes seconds on Linux and can take most of a test's time on a busy Windows runner.
-// A test process seeds each demo once into a template, with its own review app folder, and each test gets a copy of the template.
-// The seed records some absolute paths, so the copy names its own folders wherever the template's appear.
-const templates = new Map();
-
-function seedTemplate(seed) {
-  if (!templates.has(seed)) {
-    const parent = mkdtempSync(path.join(os.tmpdir(), "prism-kit-template-"));
-    process.once("exit", () => rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-    const template = realpathSync(parent);
-    mkdirSync(path.join(template, "app"));
-    const env = { ...process.env, PLUGIN_DATA: path.join(template, "data"), PRISM_REVIEW_APP_DIR: path.join(template, "app") };
-    templates.set(seed, new Promise((resolve, reject) => {
-      execFile(process.execPath, [path.join(ROOT, "scripts/review-demo", seed), path.join(template, "project")], { env }, (error) => error ? reject(error) : resolve(template));
-    }));
-  }
-  return templates.get(seed);
-}
-
-// Copies a folder of the template and rewrites the template's paths in its text files, in plain and in JSON-escaped spelling.
-async function copyNamed(from, to, names) {
-  await cp(from, to, { recursive: true });
-  const files = (await readdir(to, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && !entry.parentPath.split(path.sep).includes(".git"));
-  for (const entry of files) {
-    const file = path.join(entry.parentPath, entry.name);
-    const text = await readFile(file, "utf8");
-    let changed = text;
-    for (const [before, after] of names) changed = changed.split(before).join(after).split(JSON.stringify(before).slice(1, -1)).join(JSON.stringify(after).slice(1, -1));
-    if (changed !== text) await writeFile(file, changed);
-  }
-}
-
-/** A demo project built by the review demo seed, with initiatives, slices, documents, records, and gates. */
-export async function demoProject(context, seed = "seed.mjs") {
-  const template = await seedTemplate(seed);
-  const parent = await temporary(context, "prism-kit-demo-");
-  const app = process.env.PRISM_REVIEW_APP_DIR;
-  const names = [[template, parent], ...(app ? [[path.join(template, "app"), app]] : [])].sort((left, right) => right[0].length - left[0].length);
-  for (const folder of ["project", "project-data", "data"]) {
-    if (existsSync(path.join(template, folder))) await copyNamed(path.join(template, folder), path.join(parent, folder), names);
-  }
-  if (app) await copyNamed(path.join(template, "app"), app, names);
-  return path.join(parent, "project");
-}
-
-/** Starts a review server for a project and returns its base URL without a trailing slash; the server closes after the test. */
-export async function serveProject(context, projectRoot, { openBrowser = async () => false } = {}) {
-  const { startReviewServer } = await reviewServer();
-  const review = await startReviewServer({ projectRoot, openBrowser });
-  let closed = false;
-  const close = async () => {
-    if (!closed) {
-      closed = true;
-      await review.close();
-    }
+function scopedBrowser(realBrowser, context) {
+  const tracked = new Set();
+  let cleanupRegistered = false;
+  const ensureCleanup = () => {
+    if (cleanupRegistered) return;
+    cleanupRegistered = true;
+    defer(context, closeTracked);
   };
-  defer(context, close);
-  return { base: review.baseUrl.replace(/\/$/, ""), close };
-}
-
-/**
- * Starts a review server for a project and returns the URL of `ref` as Prism opens it, with the one-time write grant in its fragment,
- * so the first page that loads it can make changes; a plain review URL only reads.
- */
-export async function writableReviewUrl(context, projectRoot, ref) {
-  const { startReviewServer } = await reviewServer();
-  const opened = [];
-  const review = await startReviewServer({ projectRoot, openBrowser: async (url) => { opened.push(url); return true; } });
-  defer(context, () => review.close());
-  await review.open([ref]);
-  return opened.at(-1);
+  const track = (browserContext) => {
+    ensureCleanup();
+    tracked.add(browserContext);
+    browserContext.once?.("close", () => tracked.delete(browserContext));
+    defer(context, async () => {
+      if (tracked.delete(browserContext)) {
+        try { await browserContext.close(); } catch {}
+      }
+    });
+    return browserContext;
+  };
+  async function closeTracked() {
+    const contexts = [...tracked].reverse();
+    tracked.clear();
+    for (const browserContext of contexts) {
+      try { await browserContext.close(); } catch {}
+    }
+  }
+  return new Proxy(realBrowser, {
+    get(target, prop) {
+      if (prop === "newContext") return async (...args) => track(await target.newContext(...args));
+      if (prop === "newPage") {
+        return async (...args) => {
+          const page = await target.newPage(...args);
+          track(page.context());
+          return page;
+        };
+      }
+      if (prop === "contexts") return () => [...tracked];
+      if (prop === "close") return closeTracked;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
 }
 
 export async function launch(context) {
+  if (sharedHookActive && !sharedHookEnded) {
+    const browser = await acquireSharedBrowser();
+    return scopedBrowser(browser, context);
+  }
   const browser = await playwright.chromium.launch(CHROMIUM_OPTIONS);
   defer(context, () => browser.close());
   return browser;
@@ -194,27 +157,6 @@ export async function settle(page) {
 export async function waitForView(page) {
   await page.waitForFunction(() => document.querySelector("#artifact")?.getAttribute("aria-busy") === "false", null, { timeout: WAIT_MS });
   await repainted(page);
-}
-
-export function reviewUrl(base, ref) {
-  return `${base}/review?artifact=${encodeURIComponent(ref)}`;
-}
-
-const HARNESSES = { "Claude Code": "claude-code", Codex: "codex" };
-/**
- * Writes a claim record for a slice of a project, as a Prism server writes one: live for `minutesLeft`, or lapsed `minutesLeft` minutes ago when it is negative.
- * A host of Claude Code or Codex is written as the harness identifier this release records, and any other host as the host an earlier release wrote from its client's name.
- * Write it before the project's review server starts, since the server caches what it read.
- */
-export async function writeClaim(projectRoot, initiative, slug, { label = "Claude on build-2", host = null, model = null, session = null, holder = null, activity = "implementation", minutesLeft = 41, minutesClaimed = 20 } = {}) {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const now = Date.now();
-  const at = (minutes) => new Date(now + minutes * 60000).toISOString();
-  const claim = { schemaVersion: 1, slug, holder: holder ?? `session-${slug.replace(/[^a-z0-9]/g, "").padEnd(16, "0").slice(0, 16)}`, label, ...(host ? (Object.hasOwn(HARNESSES, host) ? { harness: HARNESSES[host] } : { host }) : {}), ...(model ? { model } : {}), ...(session ? { session } : {}), activity, claimedAt: at(-minutesClaimed), renewedAt: at(minutesLeft - 30), expiresAt: at(minutesLeft), nonce: "0123456789abcdef01234567" };
-  const folder = path.join(projectRoot, ".prism", "initiatives", initiative, "claims");
-  await mkdir(folder, { recursive: true });
-  await writeFile(path.join(folder, `${slug}.json`), `${JSON.stringify(claim, null, 2)}\n`);
-  return claim;
 }
 
 // The functions below run in the page. They walk the flat tree, through open shadow roots and slots, and turn every CSS color into RGBA through a canvas.

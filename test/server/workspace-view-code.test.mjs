@@ -3,39 +3,14 @@ import http from "node:http";
 import { rename, rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { alias, artifactConfig, bareRemote, blobOf, commitFiles, eventually, exists, git, isolateGit, networkStore, ok, place, requirementFile, server, sha16, startApp, storeCheckout, workspaceId, writeArtifact } from "./fixtures/workspace-view.mjs";
+import { artifactConfig, blobOf, commitFiles, eventually, exists, git, isolateGit, networkStore, ok, place, server, sha16, startApp, workspaceId } from "./fixtures/workspace-view.mjs";
 import { repository } from "./fixtures/repository-checkouts.mjs";
-import { launch, settle, skip } from "./fixtures/kit-browser.mjs";
+import { available, CHECKOUT_TOTAL, codeWorkspace, enable, FEATURE, linkedWorkspace, NOTES, present, TOTAL, unavailable } from "./fixtures/workspace-view-code.mjs";
 
 // Contract clauses 41-50 of the workspace-view design: code-repository content of every pushed branch, from blobless clones Prism keeps, and store artifact links to code files resolved from them.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 
-const TOTAL = "export const total = (items) => items.reduce((sum, item) => sum + item, 0);\n";
-const FEATURE = "Feature: Billing\n  Scenario: Totals\n";
-
-// A store workspace of the repository api, whose code remote holds main and feature-x, and of web, whose code remote cannot be reached.
-async function codeWorkspace(context, options = {}) {
-  const where = await place(context);
-  const store = await networkStore(where);
-  const code = await bareRemote(where.parent, "api-code.git", {
-    files: { ".prism/workflow.md": "## Components\n- billing: packages/billing\n", "packages/billing/total.js": TOTAL, "docs/Features/billing.feature": FEATURE, ".env": "TOKEN=secret\n" },
-    branches: { "feature-x": { ".prism/workflow.md": "## Components\n- billing: packages/billing\n- web: packages/web\n", "packages/web/page.js": "export const page = 1;\n" } }
-  });
-  alias("https://github.com/acme/api.git", code);
-  alias("https://github.com/acme/web.git", path.join(where.parent, "missing.git"));
-  await storeCheckout(context, where, "api", store.url);
-  await storeCheckout(context, where, "web", store.url);
-  const prism = await startApp(context, where, { workspaceFetchMs: 300, ...options });
-  await prism.grant();
-  assert.equal((await prism.post("/api/workspaces", { url: store.url })).status, 200);
-  const id = workspaceId(store.identity);
-  const clone = path.join(where.app, "code", `${sha16("github.com/acme/api")}.git`);
-  return { where, store, code, prism, id, clone };
-}
-
-const enable = (prism, id, repository, enabled = true) => prism.put(`/w/${id}/api/code/${repository}`, { enabled });
-const present = (clone, object) => git(clone, "cat-file", "--batch-all-objects", "--batch-check").split("\n").some((line) => line.startsWith(`${object} `));
 
 test("clause 41: turning code content on keeps a bare blobless clone with every branch of the repository's remote", async (context) => {
   const { code, prism, id, clone } = await codeWorkspace(context);
@@ -196,44 +171,6 @@ test("clause 50: no code answer names a Git host's URL", async (context) => {
   }
 });
 
-const NOTES = "Billing notes\n";
-const CHECKOUT_TOTAL = "// the checkout's own copy\n";
-// The links sit in the requirements file's Problem paragraph, its ninth line, since the file keeps its format.
-const LINKED = requirementFile("Billing").replace("Something is missing.", "See [total](../../packages/billing/total.js), [notes](../../packages/billing/notes.txt), [page](../../packages/web/page.js), [secret](../../.env), [logo](../../assets/logo.bin), [big](../../assets/big.txt), and [none](../../none.js).");
-const LINKED_REF = "store:repositories/api/requirements/billing.md";
-
-// A workspace added from its store URL alone, whose api scope holds a requirement linking to code files; api's code remote holds main and feature-x, its HEAD naming head.
-// The api checkout holds its own copy of packages/billing/total.js and is not registered with the app until a test registers it.
-async function linkedWorkspace(context, { head = "main" } = {}) {
-  const where = await place(context);
-  const store = await networkStore(where);
-  const code = await bareRemote(where.parent, "api-code.git", {
-    files: { "packages/billing/total.js": TOTAL, "packages/billing/notes.txt": NOTES, ".env": "TOKEN=secret\n", "assets/logo.bin": "PNG\u0000\u0001\u0002", "assets/big.txt": "x".repeat(600 * 1024) },
-    branches: { "feature-x": { "packages/web/page.js": "export const page = 1;\n" } }
-  });
-  git(code, "symbolic-ref", "HEAD", `refs/heads/${head}`);
-  alias("https://github.com/acme/api.git", code);
-  const apiRoot = await storeCheckout(context, where, "api", store.url, { files: { "packages/billing/total.js": CHECKOUT_TOTAL } });
-  await writeArtifact(await server(context, where, apiRoot), "docs/requirements/billing.md", LINKED, { scope: "repository" });
-  // Checkout servers push store writes only after the record-sync debounce, so the add waits until the remote holds the artifact.
-  const pushed = () => { try { git(store.bare, "cat-file", "-e", "main:artifacts/repositories/api/requirements/billing.md"); return true; } catch { return false; } };
-  await eventually(pushed, 15000, "the artifact reaching the remote");
-  const prism = await startApp(context, where);
-  await prism.grant();
-  assert.equal((await prism.post("/api/workspaces", { url: store.url })).status, 200);
-  const id = workspaceId(store.identity);
-  const links = async () => {
-    const read = await prism.get(`/w/${id}/api/artifact?ref=${encodeURIComponent(LINKED_REF)}`);
-    assert.equal(read.status, 200, read.body);
-    return Object.fromEntries(read.json.links.map(({ href, ...link }) => [href.replace("../../", ""), link]));
-  };
-  const open = (file) => prism.get(`/w/${id}/api/artifact?ref=${encodeURIComponent(`code:api:${file}`)}`);
-  return { where, code, prism, id, apiRoot, links, open };
-}
-
-const available = (file) => ({ line: 9, target: `code:api:${file}`, resolved: true });
-const unavailable = (file) => ({ line: 9, target: `code:api:${file}`, resolved: null, reason: "code_not_available" });
-
 test("clause 50 and settings clauses 1, 5, and 7: with no checkout, a link to a code file resolves from the clone's default branch, and turning code content off keeps it", async (context) => {
   const { code, prism, id, links, open } = await linkedWorkspace(context);
   assert.equal((await enable(prism, id, "api")).status, 200);
@@ -292,22 +229,3 @@ test("clause 50: a registered checkout that lists the path still answers the lin
   assert.equal(notes.json.content, NOTES);
 });
 
-test("clause 50: the page opens a link resolved from the clone in the Code place's file view", { skip }, async (context) => {
-  const { prism, id } = await linkedWorkspace(context);
-  assert.equal((await enable(prism, id, "api")).status, 200);
-  const browser = await launch(context);
-  const page = await (await browser.newContext()).newPage();
-  await page.goto(`${prism.viewer}/w/${id}/review?artifact=${encodeURIComponent(LINKED_REF)}`);
-  await settle(page);
-  const link = page.locator('a[data-doc-link="code:api:packages/billing/total.js"]');
-  assert.equal(await link.count(), 1, "the link opens the file");
-  assert.equal(await page.locator('[data-link="unavailable"]').count(), 3, "page.js, none.js, and the secret .env are not available on this machine");
-  assert.equal(await page.locator('a[data-doc-link="code:api:.env"]').count(), 0, "the page offers no link to a secret");
-  await link.click();
-  // The link opens the Code place's file view, which shows the file on the default branch as its base.
-  const versions = page.getByRole("group", { name: "Versions of this file" });
-  await versions.waitFor({ timeout: 20000 });
-  assert.equal(new URL(page.url()).searchParams.get("artifact"), "code:api:packages/billing/total.js");
-  assert.match((await versions.innerText()).replace(/\s+/g, " "), /main · base/, "the file shows the default branch as its base");
-  await page.getByText("export const total").first().waitFor({ timeout: 20000 });
-});

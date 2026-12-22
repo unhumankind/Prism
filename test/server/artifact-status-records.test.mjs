@@ -224,7 +224,9 @@ test("an approval answer reaches the asking checkout with the next message once,
 
   const read = ok(await prism.call("get_artifact", { path: FILE }));
   assert.equal(read.status, "Draft");
-  assert.deepEqual({ ...read.latestAnswer, answeredAt: typeof read.latestAnswer.answeredAt, entry: typeof read.latestAnswer.entry }, { gate, status: "Approved", choice: "request-changes", note: "Name the currency.", answeredAt: "string", by: read.latestAnswer.by, entry: "string" });
+  const { resolution, ...latest } = read.latestAnswer;
+  assert.deepEqual({ ...latest, answeredAt: typeof latest.answeredAt, entry: typeof latest.entry }, { gate, status: "Approved", choice: "request-changes", note: "Name the currency.", answeredAt: "string", by: latest.by, entry: "string" });
+  assert.deepEqual([resolution.resolver, resolution.choice, resolution.evidence.entry], ["review-app", "request-changes", latest.entry], "the answer carries how its gate ended");
   assert.equal(read.latestAnswer.by.name, "Ada Reviewer");
 
   const again = await askApproval(prism);

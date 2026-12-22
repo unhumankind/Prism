@@ -87,7 +87,7 @@ test("clause 1: Settings shows the host as one choice of every supported host, w
   const host = s.dialog.getByRole("radiogroup", { name: "Host" });
   assert.equal(await host.count(), 1, "one Host choice, which the Models section follows");
   const options = await host.getByRole("radio").evaluateAll((items) => items.map((item) => [item.value, item.closest("prism-choice-option").querySelector(".prism-choice-title").textContent.trim(), item.disabled]));
-  assert.deepEqual(options, [["claude-code", "Claude Code", false], ["codex", "Codex", true]]);
+  assert.deepEqual(options, [["claude-code", "Claude Code", false], ["codex", "Codex", true], ["antigravity", "Antigravity", true]]);
   assert.equal(await host.evaluate((element) => element.value), "claude-code", "with no stored host the first host found shows");
   assert.match(await host.getByRole("radio", { name: "Codex" }).evaluate((item) => item.closest("prism-choice-option").innerText), /Codex was not found: no codex executable on PATH\./, "the reason shows under the host's label");
   assert.match(await s.dialog.innerText(), /The hosts Prism supports, as found on this computer\. Each host reports its own models, providers and effort levels\./);

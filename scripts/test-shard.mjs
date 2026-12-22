@@ -21,6 +21,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolvePlaywrightPath } from "./review-demo/layout-audit.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 export const TEST_DIRECTORY = "test/server";
@@ -37,7 +38,7 @@ export function testFiles(root = ROOT) {
 }
 
 // The test files whose tests assert a wall-clock bound of the app, which --timing runs alone; a file listed here that is gone fails the timing run.
-export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-view-browser.test.mjs", "personal-server-relay-timing.test.mjs"]);
+export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-reads.test.mjs", "code-place-file-view-browser.test.mjs", "component-index-preparation-timing.test.mjs", "note-records-bounds.test.mjs", "personal-server-relay-timing.test.mjs", "taken-revision-timing.test.mjs"]);
 
 /** The test files that the shards split: every test file but the timing files. */
 export function shardedFiles(root = ROOT) {
@@ -57,20 +58,35 @@ export const UI_SWEEP_FILES = Object.freeze([
 export const BROWSER_FIXTURE = path.join(TEST_DIRECTORY, "fixtures/kit-browser.mjs");
 const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+\.m?js)["']/g;
 
-// Whether a module reaches the target module through its relative imports, static or dynamic.
-function reaches(file, target, seen) {
-  if (file === target) return true;
-  if (seen.has(file)) return false;
-  seen.add(file);
+function relativeImports(file, importsCache) {
+  if (importsCache.has(file)) return importsCache.get(file);
   let source;
   try {
     source = readFileSync(file, "utf8");
   } catch (error) {
-    if (error.code === "ENOENT") return false;
+    if (error.code === "ENOENT") {
+      importsCache.set(file, []);
+      return [];
+    }
     throw error;
   }
-  for (const match of source.matchAll(RELATIVE_IMPORT)) {
-    if (reaches(path.resolve(path.dirname(file), match[1]), target, seen)) return true;
+  const deps = [];
+  for (const match of source.matchAll(RELATIVE_IMPORT)) deps.push(path.resolve(path.dirname(file), match[1]));
+  importsCache.set(file, deps);
+  return deps;
+}
+
+// Whether a module reaches the target module through its relative imports, static or dynamic.
+function reaches(file, target, seen, memo, importsCache) {
+  if (file === target) return true;
+  if (memo.has(file)) return memo.get(file);
+  if (seen.has(file)) return false;
+  seen.add(file);
+  for (const dep of relativeImports(file, importsCache)) {
+    if (reaches(dep, target, seen, memo, importsCache)) {
+      memo.set(file, true);
+      return true;
+    }
   }
   return false;
 }
@@ -78,7 +94,15 @@ function reaches(file, target, seen) {
 /** The test files that drive a browser: each one that reaches the Playwright fixture through its imports. */
 export function browserFiles(root = ROOT, files = testFiles(root)) {
   const target = path.resolve(root, BROWSER_FIXTURE);
-  return files.filter((file) => reaches(path.resolve(root, TEST_DIRECTORY, file), target, new Set()));
+  const memo = new Map();
+  const importsCache = new Map();
+  return files.filter((file) => {
+    const entry = path.resolve(root, TEST_DIRECTORY, file);
+    const seen = new Set();
+    const found = reaches(entry, target, seen, memo, importsCache);
+    if (!found) for (const visited of seen) memo.set(visited, false);
+    return found;
+  });
 }
 
 export const SKIPPABLE = Object.freeze(["browser", "ui-sweep"]);
@@ -180,7 +204,7 @@ export function collectDurations(folder) {
 }
 
 // Every test process first takes the real Claude Code and Codex off PATH, so no test can start a real session.
-const NO_HOST_PATH = pathToFileURL(path.join(ROOT, "test/server/fixtures/no-host-path.mjs")).href;
+export const NO_HOST_PATH = pathToFileURL(path.join(ROOT, "test/server/fixtures/no-host-path.mjs")).href;
 
 // The reporters of a shard that records its durations: the usual output on stdout, and one JSON line per file into the given file.
 function recordingReporters(output) {
@@ -188,11 +212,25 @@ function recordingReporters(output) {
   return [`--test-reporter=${process.stdout.isTTY ? "spec" : "tap"}`, "--test-reporter-destination=stdout", `--test-reporter=${reporter}`, `--test-reporter-destination=${output}`];
 }
 
-function runTests(files, options, env = process.env) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--test", "--import", NO_HOST_PATH, ...options, ...files.map((file) => path.join(TEST_DIRECTORY, file))], { cwd: ROOT, stdio: "inherit", env });
-    child.on("exit", (code, signal) => resolve(signal ? 1 : code ?? 1));
-  });
+async function runTests(files, options, env = process.env) {
+  const childEnv = { ...env };
+  let ownedSeedCache = null;
+  if (!childEnv.PRISM_TEST_SEED_CACHE) {
+    ownedSeedCache = await mkdtemp(path.join(os.tmpdir(), "prism-seed-cache-"));
+    childEnv.PRISM_TEST_SEED_CACHE = ownedSeedCache;
+  }
+  if (!childEnv.PRISM_PLAYWRIGHT_PATH && browserFiles(ROOT, files).length > 0) {
+    const resolved = resolvePlaywrightPath();
+    if (resolved) childEnv.PRISM_PLAYWRIGHT_PATH = resolved;
+  }
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn(process.execPath, ["--test", "--import", NO_HOST_PATH, ...options, ...files.map((file) => path.join(TEST_DIRECTORY, file))], { cwd: ROOT, stdio: "inherit", env: childEnv });
+      child.on("exit", (code, signal) => resolve(signal ? 1 : code ?? 1));
+    });
+  } finally {
+    if (ownedSeedCache) await rm(ownedSeedCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 }
 
 async function record(options) {
@@ -237,6 +275,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const missing = TIMING_FILES.filter((file) => !testFiles().includes(file));
     if (missing.length) throw new Error(`The timing files ${missing.join(", ")} are gone; update TIMING_FILES in scripts/test-shard.mjs.`);
     const timing = withoutSkipped([...TIMING_FILES], skip, ROOT, keep);
+    if (own.includes("--has-browser")) {
+      process.stdout.write(`${browserFiles(ROOT, timing).length > 0}\n`);
+      process.exit(0);
+    }
     if (own.includes("--list")) {
       process.stdout.write(timing.length ? `${timing.join("\n")}\n` : "");
       process.exit(0);
@@ -249,6 +291,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const at = own.findIndex((arg) => arg === "--shard" || arg.startsWith("--shard="));
   const { part, parts } = parseShard(at < 0 ? undefined : own[at].includes("=") ? own[at].slice("--shard=".length) : own[at + 1]);
   const shard = shardFiles(withoutSkipped(shardedFiles(), skip, ROOT, keep), readDurations(), parts)[part - 1];
+  if (own.includes("--has-browser")) {
+    process.stdout.write(`${browserFiles(ROOT, shard.files).length > 0}\n`);
+    process.exit(0);
+  }
   if (own.includes("--list")) {
     process.stdout.write(shard.files.length ? `${shard.files.join("\n")}\n` : "");
     process.exit(0);

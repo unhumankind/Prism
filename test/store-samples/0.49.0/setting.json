@@ -1,0 +1,9 @@
+{
+  "kind": "setting",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/settings/autonomy.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"setting\": \"autonomy\",\n  \"entries\": [\n    {\n      \"id\": \"setting-ebb091c700241ce5\",\n      \"value\": \"full\",\n      \"resolver\": \"agent\",\n      \"evidence\": {\n        \"reason\": null\n      },\n      \"strength\": \"recorder-word\",\n      \"identity\": null,\n      \"recordedBy\": {\n        \"machine\": \"runnervmee2he\",\n        \"harness\": \"store-compat\",\n        \"checkout\": \"project/main\"\n      },\n      \"at\": \"2026-12-20T17:43:44.345Z\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

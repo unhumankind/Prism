@@ -140,7 +140,11 @@ export async function checkout(machine, name, { files = {}, store, ...options } 
 }
 
 /** A Prism server for a checkout, with the machine's Prism application folder. */
+// The application folder of the machine whose server last started for each checkout, where the person's answers in that checkout's review browser are recorded.
+const applicationFolders = new Map();
+
 export function server(context, machine, root, options = {}) {
+  applicationFolders.set(path.resolve(root), options.appFolder ?? machine.app);
   return prismServer(context, root, { appFolder: machine.app, ...options });
 }
 
@@ -165,7 +169,9 @@ export function adrFile(title, status = "Proposed") {
 export async function reviewBrowser(context, root) {
   const { startReviewServer } = await import("../../../dist/server/review/review-server.mjs");
   const opened = [];
-  const review = await startReviewServer({ projectRoot: root, openBrowser: async (url) => { opened.push(url); return true; } });
+  // The person answers on the machine of the checkout's server, so the review page records each answer in that machine's application folder.
+  const folder = applicationFolders.get(path.resolve(root));
+  const review = await startReviewServer({ projectRoot: root, openBrowser: async (url) => { opened.push(url); return true; }, ...(folder ? { env: { ...process.env, PRISM_REVIEW_APP_DIR: folder } } : {}) });
   // The workspace's folder is removed after its servers stop, and Windows refuses to remove a folder this server still works in, so closeServers stops it too.
   context.after(closeWithServers(() => review.close()));
   await review.open([]);

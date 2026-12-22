@@ -173,7 +173,7 @@ export async function superviseRun({ folder, cause, token, env = process.env }: 
     });
     const conversation = hostConversation(record.host, {
       permissions,
-      acp: acp && { label: resolved.label, autoMode: acp.autoMode ?? null, env, launch: record.id },
+      acp: acp ? { label: resolved.label, autoMode: acp.autoMode ?? null, env, launch: record.id } : record.host === "antigravity" ? { label: resolved.label, autoMode: null, env, launch: record.id } : null,
       initiative: record.initiative,
       migrationRun: record.migrationRun ?? null,
       access: record.access ?? "full",
@@ -300,8 +300,9 @@ export async function superviseRun({ folder, cause, token, env = process.env }: 
         // The id is replaced before the text is cut, so no cut leaves part of it behind.
         const kept = keptStderr(stderr, stderrTrimmed, [record.hostSessionId, facts.hostSessionId, facts.agentSessionId]);
         await writeAtomically(path.join(folder, `run-${number}.stderr`), kept, { mode: 0o600 }).catch(() => {});
+        const acpMetrics = Boolean(acp) || record.host === "antigravity";
         // An ACP agent's run ends normally only when its prompt answered end_turn.
-        ending = { normal: acp ? facts.settled && facts.stopReason === "end_turn" : true, lastMessage: facts.lastMessage };
+        ending = { normal: acpMetrics ? facts.settled && facts.stopReason === "end_turn" : true, lastMessage: facts.lastMessage };
         // The check is marked before the end, so the run never shows as finished before Prism checked its result.
         const { markResultCheck } = await import("./launched-sessions.mjs");
         await markResultCheck({ id: record.id, token, env }).catch(() => {});
@@ -310,7 +311,7 @@ export async function superviseRun({ folder, cause, token, env = process.env }: 
           const run = current.runs.find((entry: any) => entry.token === token);
           if (!run) return;
           const last = lastReasonLine(redactSessionId(kept, current.hostSessionId));
-          Object.assign(run, { endedAt, model: facts.model, exit: { code: code ?? null, signal: signal ?? null }, refusals: facts.refusals, refusalCount: facts.refusalCount, hostError: facts.hostError, failure: facts.failure, stderr: last?.slice(0, STDERR_LINE_MAX) ?? null, ...(acp ? { usage: facts.usage, settled: facts.settled, ownToolAllows: facts.ownToolAllows } : {}) });
+          Object.assign(run, { endedAt, model: facts.model, exit: { code: code ?? null, signal: signal ?? null }, refusals: facts.refusals, refusalCount: facts.refusalCount, hostError: facts.hostError, failure: facts.failure, stderr: last?.slice(0, STDERR_LINE_MAX) ?? null, ...(acpMetrics ? { usage: facts.usage, settled: facts.settled, ownToolAllows: facts.ownToolAllows } : {}) });
           if (!run.stopRequestedAt && request) run.stopRequestedAt = new Date(requestTime(request)).toISOString();
         });
         resolve();

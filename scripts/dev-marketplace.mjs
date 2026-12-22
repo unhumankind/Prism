@@ -35,7 +35,7 @@ export async function writeDevMarketplace(directory, checkout) {
   const root = path.resolve(checkout);
   directory = path.resolve(directory);
   await prepare(directory, root);
-  await cp(root, path.join(directory, PLUGIN_DIRECTORY), { recursive: true, filter: source => included(path.relative(root, source)) });
+  await cp(root, path.join(directory, PLUGIN_DIRECTORY), { recursive: true, verbatimSymlinks: true, filter: source => included(path.relative(root, source)) });
   for (const catalog of CATALOGS) {
     const marketplace = JSON.parse(await readFile(path.join(checkout, catalog), "utf8"));
     const plugins = marketplace.plugins.map(plugin => ({ ...plugin, source: LOCAL_SOURCES[catalog] }));

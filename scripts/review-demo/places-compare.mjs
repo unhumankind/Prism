@@ -7,13 +7,14 @@ import "../hostless-path.mjs";
 // It exits 0 when no pair differs, 1 when one does, and 2 when it cannot run.
 // Playwright is not a dependency of this repository; the comparison uses an installed copy, local or global.
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT } from "./project.mjs";
-import { CHROMIUM_OPTIONS, loadPlaywright, THEMES } from "./layout-audit.mjs";
+import { copySeededProject } from "./seed-cache.mjs";
+import { CHROMIUM_OPTIONS, loadPlaywright, THEMES, waitSettled } from "./layout-audit.mjs";
 import { frameWindow } from "./mockup-compare.mjs";
 
 const HEIGHT = 900;
@@ -281,14 +282,14 @@ export function compareOutlines(mockup, app, { scene, width, theme, parts = PART
   return lines;
 }
 
-async function readMockup(browser, file, { scene, width, theme }) {
+async function readMockup(browser, file, { scene, width, theme }, { screenshots = true } = {}) {
   const context = await browser.newContext({ viewport: { width, height: HEIGHT }, deviceScaleFactor: 1, colorScheme: theme, reducedMotion: "reduce" });
   try {
     const page = await context.newPage();
     const frame = await frameWindow(page, { file, scene, theme, density: DENSITY, height: HEIGHT });
     if (await frame.count() === 0) throw new Error(`The mockup ${file} has no scene ${scene}.`);
     const shape = await page.evaluate(outline, { ...MOCKUP_SIDE, root: `#${scene} > .app` });
-    return { buffer: await frame.screenshot({ animations: "disabled" }), outline: shape, note: "" };
+    return { buffer: screenshots ? await frame.screenshot({ animations: "disabled" }) : null, outline: shape, note: "" };
   } finally {
     await context.close();
   }
@@ -302,8 +303,21 @@ async function choosePlace(page, place) {
     const entry = button.nth(index);
     const name = (await entry.getAttribute("aria-label")) || (await entry.getAttribute("label")) || (await entry.getAttribute("title")) || (await entry.innerText());
     if (name.split(",")[0].trim() !== place) continue;
-    const current = await entry.evaluate((element) => element.getAttribute("aria-current") === "page" || element.getAttribute("aria-pressed") === "true" || element.hasAttribute("pressed"));
-    if (!current) await entry.click();
+    const isCurrent = (element) => element.getAttribute("aria-current") === "page" || element.getAttribute("aria-pressed") === "true" || element.hasAttribute("pressed");
+    if (!await entry.evaluate(isCurrent)) {
+      await entry.click();
+      await entry.evaluate((element) => new Promise((resolve) => {
+        const done = () => element.getAttribute("aria-current") === "page" || element.getAttribute("aria-pressed") === "true" || element.hasAttribute("pressed");
+        if (done()) { resolve(); return; }
+        const deadline = Date.now() + 5000;
+        const poll = () => {
+          if (done() || Date.now() >= deadline) resolve();
+          else requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+      })).catch(() => {});
+      await waitSettled(page);
+    }
     return "";
   }
   return `the rail has no ${place} button`;
@@ -316,7 +330,8 @@ async function follow(page, place, entry, ref) {
     const navigation = page.locator("#nav-button");
     if (!await navigation.isVisible()) return "the Navigation button is not visible";
     await navigation.click();
-    await page.waitForTimeout(400);
+    await page.locator('nav[aria-label="Places"]').filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+    await waitSettled(page);
   }
   const missing = await choosePlace(page, place);
   if (missing) return missing;
@@ -325,11 +340,12 @@ async function follow(page, place, entry, ref) {
   await row.click();
   await page.waitForFunction((expected) => new URLSearchParams(location.search).get("artifact") === expected, ref, { timeout: 15000 });
   await page.waitForSelector('#artifact[aria-busy="false"]', { timeout: 15000 });
-  await page.waitForTimeout(wide ? 400 : 1200);
+  if (!wide) await page.locator("#nav-drawer").waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
+  await waitSettled(page);
   return "";
 }
 
-async function readApp(browser, project, { scene, width, theme }) {
+async function readApp(browser, project, { scene, width, theme }, { screenshots = true } = {}) {
   const context = await browser.newContext({ viewport: { width, height: HEIGHT }, deviceScaleFactor: 1, colorScheme: theme, reducedMotion: "reduce", isMobile: width < 720, hasTouch: width < 720 });
   const page = await context.newPage();
   const notes = [];
@@ -342,8 +358,7 @@ async function readApp(browser, project, { scene, width, theme }) {
     // The demo tab can only read, and the mockups show the page without notices, so the read-only banner is dismissed before the shot.
     const readOnly = page.locator("#read-only:not([hidden])").getByRole("button", { name: "Dismiss" });
     if (await readOnly.count()) await readOnly.click();
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(400);
+    await waitSettled(page);
   };
   const definition = SCENES[scene];
   let collapsed = false;
@@ -357,7 +372,6 @@ async function readApp(browser, project, { scene, width, theme }) {
     if (wide) {
       const missing = await choosePlace(page, definition.place);
       if (missing) notes.push(missing);
-      await page.waitForTimeout(400);
     }
     if (definition.then === "collapse") {
       const toggle = page.locator("#sidebar-toggle");
@@ -372,21 +386,26 @@ async function readApp(browser, project, { scene, width, theme }) {
       else notes.push("the Navigation button is not visible");
       // A narrow window shows the rail only in the drawer, so the scene's place is chosen there.
       if (!wide) {
-        await page.waitForTimeout(400);
+        await page.locator('nav[aria-label="Places"]').filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+        await waitSettled(page);
         const missing = await choosePlace(page, definition.place);
         if (missing) notes.push(missing);
       }
     }
     await page.mouse.move(0, 0);
-    await page.waitForTimeout(700);
+    await page.locator('[role="tooltip"]').waitFor({ state: "hidden", timeout: 1000 }).catch(() => {});
+    await waitSettled(page);
   } catch (error) {
     notes.push(`could not open the scene's state: ${error.message.split("\n")[0]}`);
   }
   const shape = await page.evaluate(outline, APP_SIDE);
-  const buffer = await page.screenshot({ animations: "disabled" });
+  const buffer = screenshots ? await page.screenshot({ animations: "disabled" }) : null;
   // The app stores a hidden sidebar, so the scene shows it again for the scenes after it, with the key that toggles it, since the hidden sidebar's button is hidden too.
-  if (collapsed) await page.keyboard.press("[").catch(() => {});
-  await page.waitForTimeout(200);
+  if (collapsed) {
+    await page.keyboard.press("[").catch(() => {});
+    await page.locator("#sidebar").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+    await waitSettled(page);
+  }
   await context.close();
   return { buffer, outline: shape, note: notes.join("; ") };
 }
@@ -416,12 +435,15 @@ async function compose(browser, { mockup, app, width, title, differences, note }
 
 function indexHtml(scenes, pairs) {
   const sections = scenes.map((scene) => {
-    const rows = pairs.filter((pair) => pair.scene === scene).map((pair) => `
-      <figure id="${escape(pair.png.replace(/\.png$/, ""))}">
+    const rows = pairs.filter((pair) => pair.scene === scene).map((pair) => {
+      const id = pair.png ? pair.png.replace(/\.png$/, "") : `${pair.scene}-${pair.width}-${pair.theme}`;
+      return `
+      <figure id="${escape(id)}">
         <figcaption>${escape(`${pair.width}px · ${pair.theme}`)} · <span class="${pair.differences.length ? "bad" : "good"}">${pair.differences.length ? `${pair.differences.length} differences` : "no differences"}</span>${pair.note ? ` <span class="note">${escape(pair.note)}</span>` : ""}</figcaption>
         ${pair.differences.length ? `<ul>${pair.differences.map((line) => `<li>${escape(line)}</li>`).join("")}</ul>` : ""}
-        <a href="${escape(pair.png)}"><img loading="lazy" src="${escape(pair.png)}" alt="${escape(`Mockup and app, ${SCENES[scene].caption}, ${pair.width}px, ${pair.theme}`)}"></a>
-      </figure>`).join("");
+        ${pair.png ? `<a href="${escape(pair.png)}"><img loading="lazy" src="${escape(pair.png)}" alt="${escape(`Mockup and app, ${SCENES[scene].caption}, ${pair.width}px, ${pair.theme}`)}"></a>` : ""}
+      </figure>`;
+    }).join("");
     return `<section id="${scene}"><h2>${escape(SCENES[scene].caption)}</h2>${rows}</section>`;
   }).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Places comparison</title>
@@ -434,10 +456,16 @@ ${sections}
 async function startDemo(parent) {
   const appDirectory = path.join(parent, "app");
   await mkdir(appDirectory, { mode: 0o700 });
-  const projectRoot = path.join(parent, "demo");
-  execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo/seed.mjs"), projectRoot], { stdio: "ignore" });
+  let projectRoot = path.join(parent, "demo");
+  let dataDir = path.join(parent, "demo-data");
+  if (process.env.PRISM_TEST_SEED_CACHE) {
+    projectRoot = await copySeededProject("seed.mjs", parent, { appDir: appDirectory });
+    dataDir = path.join(parent, "project-data");
+  } else {
+    execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo/seed.mjs"), projectRoot], { stdio: "ignore" });
+  }
   const { startStandaloneReview } = await import(pathToFileURL(path.join(ROOT, "dist/server/review/review-server-pool.mjs")).href);
-  const env = { ...process.env, PRISM_REVIEW_APP_DIR: appDirectory, PLUGIN_DATA: path.join(parent, "demo-data") };
+  const env = { ...process.env, PRISM_REVIEW_APP_DIR: appDirectory, PLUGIN_DATA: dataDir };
   delete env.PRISM_REVIEW_APP;
   const review = await startStandaloneReview({ projectRoot, env, openBrowser: async () => false });
   const url = new URL(review.url);
@@ -471,7 +499,9 @@ async function main() {
         themes: { type: "string", default: THEMES.join(",") },
         parts: { type: "string", default: PARTS.join(",") },
         mockup: { type: "string", default: path.join(ROOT, "scripts/review-demo/mockups/review-app-places/mockup.html") },
-        "app-mockup": { type: "string" }
+        "app-mockup": { type: "string" },
+        "no-screenshots": { type: "boolean", default: false },
+        "dark-tokens": { type: "boolean", default: false }
       }
     }));
   } catch (error) {
@@ -483,6 +513,7 @@ async function main() {
   const widths = list(values.widths).map(Number);
   const themes = list(values.themes);
   const parts = list(values.parts);
+  const screenshots = !values["no-screenshots"];
   for (const name of scenes) if (!SCENES[name]) fail(`unknown scene ${name}; use ${Object.keys(SCENES).join(", ")}.`);
   for (const width of widths) if (!WIDTHS.includes(width)) fail(`unknown width ${width}; use ${WIDTHS.join(", ")}.`);
   for (const name of themes) if (!THEMES.includes(name)) fail(`unknown theme ${name}; use ${THEMES.join(", ")}.`);
@@ -501,29 +532,41 @@ async function main() {
   const out = path.resolve(values.out);
   await mkdir(out, { recursive: true });
 
-  const parent = await mkdtemp(path.join(os.tmpdir(), "prism-places-compare-"));
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-places-compare-")));
   const browser = await playwright.chromium.launch(CHROMIUM_OPTIONS);
   let demo = null;
   let failure = null;
   const pairs = [];
   try {
     if (!appMockup) demo = await startDemo(parent);
-    const jobs = scenes.flatMap((scene) => widths.filter((width) => SCENES[scene].widths.includes(width)).flatMap((width) => themes.map((theme) => ({ scene, width, theme }))));
+    const jobs = scenes.flatMap((scene) => widths.filter((width) => SCENES[scene].widths.includes(width)).flatMap((width) => themes.map((theme) => ({ scene, width, theme, parts }))));
+    if (values["dark-tokens"]) {
+      for (const scene of scenes) {
+        if (!SCENES[scene].widths.includes(1440)) continue;
+        if (!jobs.some((job) => job.scene === scene && job.width === 1440 && job.theme === "dark")) {
+          jobs.push({ scene, width: 1440, theme: "dark", parts: ["tokens"] });
+        }
+      }
+    }
+    let storedTheme = null;
     for (const job of jobs) {
-      if (demo) {
+      if (demo && storedTheme !== job.theme) {
         // The review app stores one theme and density for every page it serves, so the combinations run one after another.
         const stored = await fetch(new URL("api/preferences", demo.url), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme: job.theme, density: DENSITY }) });
         if (!stored.ok) throw new Error(`The review app did not store the ${job.theme} theme and ${DENSITY} density (${stored.status}).`);
+        storedTheme = job.theme;
       }
-      const mockup = await readMockup(browser, mockupFile, job);
-      const app = appMockup ? await readMockup(browser, appMockup, job) : await readApp(browser, demo, job);
-      const differences = compareOutlines(mockup.outline, app.outline, { ...job, parts });
+      const mockup = await readMockup(browser, mockupFile, job, { screenshots });
+      const app = appMockup ? await readMockup(browser, appMockup, job, { screenshots }) : await readApp(browser, demo, job, { screenshots });
+      const differences = compareOutlines(mockup.outline, app.outline, job);
       const name = `${job.scene}-${job.width}-${job.theme}`;
       const title = `${SCENES[job.scene].caption} · ${job.width}px · ${job.theme} · ${DENSITY}`;
-      await writeFile(path.join(out, `${name}.png`), await compose(browser, { mockup: mockup.buffer, app: app.buffer, width: job.width, title, differences, note: app.note }));
+      if (screenshots) {
+        await writeFile(path.join(out, `${name}.png`), await compose(browser, { mockup: mockup.buffer, app: app.buffer, width: job.width, title, differences, note: app.note }));
+      }
       await writeFile(path.join(out, `${name}.json`), `${JSON.stringify({ ...job, mockup: mockup.outline, app: app.outline, differences, ...(app.note ? { note: app.note } : {}) }, null, 2)}\n`);
-      pairs.push({ ...job, png: `${name}.png`, differences, note: app.note });
-      process.stdout.write(`${name}.png: ${differences.length ? `${differences.length} difference${differences.length === 1 ? "" : "s"}` : "no differences"}${app.note ? `  (${app.note})` : ""}\n`);
+      pairs.push({ ...job, png: screenshots ? `${name}.png` : null, differences, note: app.note });
+      process.stdout.write(`${screenshots ? `${name}.png` : name}: ${differences.length ? `${differences.length} difference${differences.length === 1 ? "" : "s"}` : "no differences"}${app.note ? `  (${app.note})` : ""}\n`);
       for (const line of differences) process.stdout.write(`  ${line}\n`);
     }
     await writeFile(path.join(out, "report.json"), `${JSON.stringify({ pairs: pairs.map(({ scene, width, theme, png, differences }) => ({ scene, width, theme, png, differences })) }, null, 2)}\n`);

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { configureStoreGit, storePathsWritten, storeSynced } from "./store-reads.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -791,7 +792,10 @@ export function syncRecordStore(base: string, options: any = {}) {
       return await withFileLock(syncPath(base, "sync"), async () => {
         // Only a process that logs reads the state before the sync, so a sync where nothing logs runs no Git command more.
         const before = log ? await Promise.all([readSyncStatus(base), headOf(base)]).catch(() => null) : null;
-        const status = await sync(base, options);
+        const head = before ? before[1] : await headOf(base).catch(() => null);
+        let status;
+        try { status = await sync(base, options); }
+        finally { await reportChangedFiles(base, head); }
         if (before) await logSync(base, before[0], before[1], status).catch(() => {});
         // A caller that must act on the store exactly as this sync left it, such as a move that decides against this pull, does so before the lock is released.
         await options.whileLocked?.(status);
@@ -825,6 +829,47 @@ export function syncRecordStore(base: string, options: any = {}) {
 }
 
 const syncListeners = new Set<(base: string, status: any) => void>();
+const changeListeners = new Set<(base: string, relatives: string[] | null) => void>();
+
+/**
+ * Calls listener with a store's base and the store-relative paths that a sync changed, each time a sync moves the store's HEAD, before the sync lock is released,
+ * or with null when Git cannot list them, so the listener drops everything it kept of that store.
+ */
+export function onStoreFilesChanged(listener: (base: string, relatives: string[] | null) => void) {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+// The paths that changed between the HEAD before a sync and the HEAD after it, reported to each listener; nothing when HEAD did not move.
+// The store read layer hears first, so a listener that reads the store reads it as the sync left it.
+async function reportChangedFiles(base: string, before: string | null) {
+  const after = await headOf(base).catch(() => null);
+  if (after === before) return;
+  const relatives = before !== null && after !== null ? await changedBetween(base, before, after) : null;
+  // The layer also learns the HEAD the sync left, so it compares a later HEAD, moved by another process, against it.
+  await storeSynced(base, relatives, { before, after }).catch(() => {});
+  notifyListeners(base, relatives);
+}
+
+// The store-relative paths that differ between two commits, or null when Git cannot list them.
+async function changedBetween(base: string, from: string, to: string): Promise<string[] | null> {
+  const diff = await git(base, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", from, to]).catch(() => null);
+  return diff?.ok ? diff.stdout.toString("utf8").split("\0").filter(Boolean) : null;
+}
+
+// The store read layer runs Git through the sync's own settings, at a read that finds the store's HEAD moved by another process.
+configureStoreGit({ head: (base) => headOf(base), changes: (base, from, to) => changedBetween(base, from, to) });
+
+function notifyFilesChanged(base: string, relatives: string[] | null) {
+  storeSynced(base, relatives).catch(() => {});
+  notifyListeners(base, relatives);
+}
+
+function notifyListeners(base: string, relatives: string[] | null) {
+  for (const listener of changeListeners) {
+    try { listener(base, relatives); } catch {}
+  }
+}
 
 /** Calls listener with each store's base and outcome after each sync that ran, and returns a function that stops it. */
 export function onRecordStoreSynced(listener: (base: string, status: any) => void) {
@@ -1070,7 +1115,8 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
   return withFileLock(syncPath(source, "sync"), async () => {
     if (!(await qualifies())) return false;
     const token = (await readFile(lock, "utf8").then(parseStoreJson).catch(() => null))?.token;
-    await renameFolder(source, target);
+    try { await renameFolder(source, target); }
+    finally { notifyFilesChanged(source, null); notifyFilesChanged(target, null); }
     const moved = path.join(target, path.relative(source, lock));
     const owner = await readFile(moved, "utf8").then(parseStoreJson).catch(() => null);
     if (token && owner?.token === token) await rm(moved, { force: true });
@@ -1088,10 +1134,13 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
 export async function prepareStoreFiles(base: string) {
   if (!(migrated.has(base) || await rawFilesRecorded(base))) {
     await mkdir(syncPath(base), { recursive: true });
+    // A migration rewrites files on disk without moving HEAD; each rewrite goes through an atomic write, which the store read layer observes,
+    // so the layer reads again only the files rewritten and keeps every other entry and the HEAD it saw.
     await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
   }
   if (adopted.has(base)) return;
   await mkdir(syncPath(base), { recursive: true });
+  // An adoption writes files back from the branch without moving HEAD, and tells the layer of each file it writes or removes, so the layer reads only those again.
   await withFileLock(syncPath(base, "sync"), () => adoptClone(base), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
 }
 
@@ -1145,7 +1194,8 @@ async function adoptClone(base: string) {
         await mkdir(path.dirname(copy), { recursive: true });
         await copyFile(target, copy);
         saved.push(file);
-        if (next) await writeAtomically(target, next); else await rm(target, { force: true });
+        if (next) await writeAtomically(target, next);
+        else { try { await rm(target, { force: true }); } finally { storePathsWritten([target]); } }
         return;
       }
       if (await lstat(target).catch(() => null)) return;
@@ -1318,8 +1368,8 @@ const DISK_RECORDS_MAX = 16;
 let layoutHash: any = null;
 async function layoutId() {
   if (layoutHash) return layoutHash;
-  const { isStoreFile, isStoreFolder, isRootStoreFile } = await import("./record-store.mjs");
-  layoutHash = createHash("sha256").update([isStoreFile, isStoreFolder, isRootStoreFile].map(String).join("\n")).digest("hex");
+  const { isStoreFile, isStoreFolder, isRootStoreFile, storeFileKind } = await import("./record-store.mjs");
+  layoutHash = createHash("sha256").update([isStoreFile, isStoreFolder, isRootStoreFile, storeFileKind].map(String).join("\n")).digest("hex");
   return layoutHash;
 }
 
@@ -1425,6 +1475,8 @@ async function keepUnreceivedFiles(base: string, previous: any, branch: Map<stri
         if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
       } finally {
         await rm(temporary, { force: true });
+        // A file written back changes what values derived from the store hold, so the store read layer hears of it as of any other write.
+        storePathsWritten([target]);
       }
     }
     restored.push(...unreceived);
@@ -1451,7 +1503,7 @@ async function keepUnreceivedFiles(base: string, previous: any, branch: Map<stri
           return;
         }
         if (next) await writeAtomically(target, bytes);
-        else await rm(target, { force: true });
+        else { try { await rm(target, { force: true }); } finally { storePathsWritten([target]); } }
         (next ? restored : unapplied).push(file);
       };
       if (isGuardedFile(file)) await replace();

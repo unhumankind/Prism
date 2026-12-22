@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { demoProject, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { demoProject, serveProject, useAppDirectory } from "./fixtures/review-demo.mjs";
 
 // A file under a plans folder takes the place of its initiative, whether the initiative has a record, a decision, or only a roadmap entry.
 

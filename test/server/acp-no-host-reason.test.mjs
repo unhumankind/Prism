@@ -7,9 +7,9 @@ import { TARGET, acpFixture, actionOf, listing } from "./fixtures/acp-agents.mjs
 // named beside Claude Code and Codex rather than leaving them as the only hosts.
 
 
-test("without any host that can run, the launch names the declared ACP agents beside Claude Code and Codex", async (t) => {
+test("without any host that can run, the launch names the declared ACP agents beside Claude Code, Codex, and Antigravity", async (t) => {
   const s = await acpFixture(t, { hosts: [], agents: [{ id: "gemini", label: "Gemini CLI", command: "prism-test-no-such-gemini" }] });
   const action = actionOf(await listing(s.base, TARGET(INITIATIVE), s.headers), "launch.run");
   assert.equal(action.available, false);
-  assert.equal(action.reason, "No host that Prism supports was found on this computer. Prism supports Claude Code, Codex, and Gemini CLI.");
+  assert.equal(action.reason, "No host that Prism supports was found on this computer. Prism supports Claude Code, Codex, Antigravity, and Gemini CLI.");
 });

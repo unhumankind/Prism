@@ -78,7 +78,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*prism-review__.*",
+        "matcher": "mcp__.*prism-review__.*|Bash|bash|shell|exec_command|exec",
         "hooks": [
           {
             "type": "command",

@@ -2,7 +2,8 @@
 // Checks an outside pull request against the contribution rules in CONTRIBUTING.md, "Contributing from outside".
 // Every commit carries a Developer Certificate of Origin sign-off by its author, the description answers the ownership question,
 // a feature links a proposal the maintainer accepted, and a non-trivial change that an employer or client may own carries the maintainer's authorization label.
-// Pull requests by the repository owner or by a bot are exempt, because the owner already holds the rights in their own work.
+// Pull requests by the maintainers or by a bot are exempt, because the maintainers already hold the rights in their own work.
+// A maintainer is the repository's owner or a member of the organization that owns it, as GitHub's author association says.
 // Usage: node scripts/check-contribution.mjs  (in a pull_request_target run; needs the gh CLI, GH_TOKEN, GITHUB_REPOSITORY, and GITHUB_EVENT_PATH)
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -36,8 +37,12 @@ export function signedOff(commit) {
   return [...commit.message.matchAll(/^Signed-off-by: .+ <([^>]+)>\s*$/gm)].some((match) => match[1].toLowerCase() === email);
 }
 
-export function checkContribution({ owner, pull, commits, files, issues }) {
-  if (pull.author === owner || pull.authorType === "Bot") return { exempt: true, problems: [] };
+export const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER"]);
+
+export const exempt = (pull) => MAINTAINER_ASSOCIATIONS.has(pull.association) || pull.authorType === "Bot";
+
+export function checkContribution({ pull, commits, files, issues }) {
+  if (exempt(pull)) return { exempt: true, problems: [] };
   const problems = [];
   const labels = new Set(pull.labels);
 
@@ -70,14 +75,13 @@ function main() {
   const repository = process.env.GITHUB_REPOSITORY;
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
   const pr = event.pull_request;
-  const pull = { author: pr.user.login, authorType: pr.user.type, title: pr.title, body: pr.body ?? "", labels: pr.labels.map((label) => label.name) };
-  const owner = repository.split("/")[0];
-  const exempt = pull.author === owner || pull.authorType === "Bot";
-  const commits = exempt ? [] : gh(`repos/${repository}/pulls/${pr.number}/commits?per_page=100`).map((commit) => ({
+  const pull = { author: pr.user.login, authorType: pr.user.type, association: pr.author_association, title: pr.title, body: pr.body ?? "", labels: pr.labels.map((label) => label.name) };
+  const skip = exempt(pull);
+  const commits = skip ? [] : gh(`repos/${repository}/pulls/${pr.number}/commits?per_page=100`).map((commit) => ({
     sha: commit.sha, message: commit.commit.message, authorEmail: commit.commit.author.email, parents: commit.parents.length
   }));
-  const files = exempt ? [] : gh(`repos/${repository}/pulls/${pr.number}/files?per_page=100`).map((file) => ({ path: file.filename, additions: file.additions }));
-  const issues = exempt ? [] : linkedIssues(pull.body).flatMap((number) => {
+  const files = skip ? [] : gh(`repos/${repository}/pulls/${pr.number}/files?per_page=100`).map((file) => ({ path: file.filename, additions: file.additions }));
+  const issues = skip ? [] : linkedIssues(pull.body).flatMap((number) => {
     try {
       const issue = gh(`repos/${repository}/issues/${number}`)[0];
       return issue.pull_request ? [] : [{ number, labels: issue.labels.map((label) => label.name) }];
@@ -85,7 +89,7 @@ function main() {
       return [];
     }
   });
-  const result = checkContribution({ owner, pull, commits, files, issues });
+  const result = checkContribution({ pull, commits, files, issues });
   const summary = result.exempt
     ? `Pull request by ${pull.author}, exempt from the outside contribution checks.`
     : result.problems.length

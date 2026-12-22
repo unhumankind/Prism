@@ -126,7 +126,7 @@ test("the orchestrate skill and the user guide ask to commit history marks only 
   const step = orchestrate.split("\n").find((line) => line.includes("`historyMarks`"));
   assert.match(step, /in a project without a store, when commit is on, commit/);
   assert.match(step, /with a store they are already shared and need no commit/);
-  const guide = await readFile(path.join(ROOT, "docs/user-guide/workflow.md"), "utf8");
+  const guide = await readFile(path.join(ROOT, "docs/user-guide/workflow/shipping-and-history.md"), "utf8");
   assert.doesNotMatch(guide, /^Commit the marked documents\.$/m);
   assert.match(guide, /^In a project without a record store, commit the marked documents\.$/m);
   for (const file of ["src/server/workflow/roadmap.mts", "src/server/workflow/initiative.mts", "src/server/mcp.mts", "src/server/conservation/conservation-tools.mts"]) {

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
+import * as zlib from "node:zlib";
 import path from "node:path";
 import test from "node:test";
-import { downloadForm, extractTarBz2, extractTarGz, extractZip, placeBinary } from "../../dist/server/session/archive-extract.mjs";
+import { fileURLToPath } from "node:url";
+import { crc32Of, downloadForm, extractTarBz2, extractTarGz, extractZip, placeBinary } from "../../dist/server/session/archive-extract.mjs";
 import { zip } from "./fixtures/acp-registry.mjs";
 
 // The archive unpacker of registry installs: what lands inside the version folder, and what refuses the whole archive.
@@ -130,4 +132,30 @@ test("a tar.bz2 unpacks like a tar.gz, and a download that is no archive is plac
   const broken = path.join(folder, "broken.tar.bz2");
   await writeFile(broken, Buffer.concat([Buffer.from("BZh9"), Buffer.alloc(40)]));
   await assert.rejects(extractTarBz2(broken, path.join(folder, "broken")), /not a valid bzip2 file/);
+});
+
+test("the table-based CRC-32 that Node without zlib.crc32 uses gives zlib's checksums", () => {
+  assert.equal(crc32Of(Buffer.from("123456789"), undefined), 0xcbf43926);
+  assert.equal(crc32Of(Buffer.alloc(0), undefined), 0);
+  const samples = [Buffer.from("a"), Buffer.from("Prism archive entry\n"), Buffer.alloc(70_000, 0xff), Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 131 + 7) & 0xff))];
+  for (const sample of samples) {
+    const fallback = crc32Of(sample, undefined);
+    assert.equal(crc32Of(sample), fallback);
+    if (typeof zlib.crc32 === "function") assert.equal(zlib.crc32(sample), fallback);
+  }
+});
+
+test("no built module imports crc32 from node:zlib by name, which would stop it loading on a Node without zlib.crc32", () => {
+  const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
+  const named = /import\s*\{[^}]*\bcrc32\b[^}]*\}\s*from\s*["'](?:node:)?zlib["']/;
+  const offenders = [];
+  const walk = (folder) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".mjs") && named.test(readFileSync(full, "utf8"))) offenders.push(path.relative(dist, full));
+    }
+  };
+  walk(dist);
+  assert.deepEqual(offenders, []);
 });

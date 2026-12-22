@@ -47,7 +47,7 @@ function shardCounts(body) {
   return (os) => Number(os === chosen[1] ? chosen[2] : chosen[3]);
 }
 
-// The server-tests matrix's runs: every os and shard pair, less the pairs its exclude list names.
+// The test-shards matrix's runs: every os and shard pair, less the pairs its exclude list names.
 function matrixRuns(text) {
   const list = (name) => /^ {8}NAME: \[([^\]]*)\]$/m.source.replace("NAME", name);
   const oses = new RegExp(list("os"), "m").exec(text)?.[1].split(",").map((item) => item.trim()) ?? [];
@@ -56,20 +56,22 @@ function matrixRuns(text) {
   return oses.flatMap((os) => shards.map((shard) => ({ os, shard }))).filter((run) => !excluded.includes(`${run.os} ${run.shard}`));
 }
 
-// The validate check passes only once the server test shards passed, and each shard installs the browser before its tests.
+// The ci-gate check passes only once every required job passed, and each shard with browser tests installs the browser before its tests.
 test("clause 83: the validate job installs Playwright and Chromium before the tests and requires the browser while they run", async () => {
-  const validate = await workflowJob("validate");
-  assert.match(validate.text, /^ {4}needs: \[[^\]]*\bserver-tests\b[^\]]*\]$/m, "validate waits for the server test shards");
-  const { text, steps } = await workflowJob("server-tests");
-  const testing = steps.findIndex((step) => /node scripts\/test-shard\.mjs --shard \$\{\{ matrix\.shard \}\}\//.test(step.body));
+  const gate = await workflowJob("ci-gate");
+  assert.match(gate.text, /^ {4}needs: \[[^\]]*\bbuild-dist\b[^\]]*\btest-shards\b[^\]]*\]$/m, "ci-gate waits for build-dist and the test shards");
+  const { text, steps } = await workflowJob("test-shards");
+  const planning = steps.findIndex((step) => /node scripts\/test-shard\.mjs --shard \$\{\{ matrix\.shard \}\}\/.*--has-browser/.test(step.body));
+  assert.ok(planning >= 0, "a step checks whether this shard runs browser tests");
+  const testing = steps.findIndex((step) => /node scripts\/test-shard\.mjs --shard \$\{\{ matrix\.shard \}\}\//.test(step.body) && !/--has-browser/.test(step.body));
   assert.ok(testing >= 0, "a step runs this runner's shard of the server tests");
-  const installing = steps.findIndex((step) => /npm install -g playwright@1\.63\.0(\s|$)/m.test(step.body));
-  assert.ok(installing >= 0, "a step installs playwright@1.63.0 globally");
-  const linux = steps.findIndex((step) => /npx playwright install --with-deps chromium(\s|$)/m.test(step.body) && /if: runner\.os == 'Linux'/.test(step.body));
-  assert.ok(linux >= 0, "a step installs Chromium with its system dependencies on Linux");
-  const other = steps.findIndex((step) => /npx playwright install chromium(\s|$)/m.test(step.body) && /if: runner\.os != 'Linux'/.test(step.body));
-  assert.ok(other >= 0, "a step installs Chromium on the other systems");
-  assert.ok(installing < testing && linux < testing && other < testing, "Playwright and Chromium are installed before the tests run");
+  const installing = steps.findIndex((step) => /npm install -g playwright@1\.63\.0(\s|$)/m.test(step.body) && /steps\.plan\.outputs\.needs_browser == 'true'/.test(step.body));
+  assert.ok(installing >= 0, "a step installs playwright@1.63.0 globally when the shard runs browser tests");
+  const linux = steps.findIndex((step) => /npx playwright install --with-deps chromium(\s|$)/m.test(step.body) && /runner\.os == 'Linux'/.test(step.body) && /steps\.plan\.outputs\.needs_browser == 'true'/.test(step.body));
+  assert.ok(linux >= 0, "a step installs Chromium with its system dependencies on Linux when the shard runs browser tests");
+  const other = steps.findIndex((step) => /npx playwright install chromium(\s|$)/m.test(step.body) && /runner\.os != 'Linux'/.test(step.body) && /steps\.plan\.outputs\.needs_browser == 'true'/.test(step.body));
+  assert.ok(other >= 0, "a step installs Chromium on the other systems when the shard runs browser tests");
+  assert.ok(planning < installing && installing < testing && linux < testing && other < testing, "Playwright and Chromium are installed before the tests run");
   assert.ok(steps[testing].requireBrowser, "the step that runs the tests sets PRISM_REQUIRE_BROWSER to 1");
   assert.match(text, /^ {8}os: \[ubuntu-latest, windows-2025\]$/m, "the shards run on Linux and on Windows");
   // Each system runs every shard of the count that the test step names for it, and no other, so no part of the suite goes unrun.
@@ -80,18 +82,18 @@ test("clause 83: the validate job installs Playwright and Chromium before the te
   }
 });
 
-test("the validate and windows checks pass only when the test shards passed", async () => {
-  for (const name of ["validate", "windows"]) {
-    const { text, steps } = await workflowJob(name);
-    assert.match(text, /^ {4}needs: \[[^\]]*\bserver-tests\b[^\]]*\]$/m, `${name} waits for the test shards`);
-    assert.ok(steps.some((step) => /join\(needs\.\*\.result, ' '\)/.test(step.body) && /\[ "\$result" = success \] \|\| exit 1/.test(step.body)), `${name} fails unless every job it waits for succeeded`);
+test("the ci-gate check passes only when every required job passed", async () => {
+  const { text, steps } = await workflowJob("ci-gate");
+  for (const job of ["build-dist", "test-selection", "static-checks", "host-smoke", "test-shards", "timing-tests", "store-compat"]) {
+    assert.match(text, new RegExp(`^ {4}needs: \\[[^\\]]*\\b${job}\\b[^\\]]*\\]$`, "m"), `ci-gate waits for ${job}`);
   }
+  assert.ok(steps.some((step) => /join\(needs\.\*\.result, ' '\)/.test(step.body) && /\[ "\$result" = success \] \|\| exit 1/.test(step.body)), "ci-gate fails unless every job it waits for succeeded");
 });
 
 test("clause 83: with PRISM_REQUIRE_BROWSER set, a browser test without Playwright fails instead of skipping", async () => {
   // A copy of Node that finds no Playwright: no global modules and no local install named playwright.
   const probe = `process.env.PRISM_REQUIRE_BROWSER = "1"; const loaded = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, "test/server/fixtures/kit-browser.mjs")).href)}).then(() => "loaded", (error) => "refused: " + error.message); console.log(loaded);`;
-  const environment = { ...process.env, PRISM_REQUIRE_BROWSER: "1", NODE_PATH: "", npm_config_prefix: path.join(ROOT, "test", "no-such-global-prefix") };
+  const environment = { ...process.env, PRISM_REQUIRE_BROWSER: "1", PRISM_PLAYWRIGHT_PATH: "", NODE_PATH: "", npm_config_prefix: path.join(ROOT, "test", "no-such-global-prefix") };
   const { stdout } = await run(process.execPath, ["--input-type=module", "-e", probe], { env: environment, cwd: ROOT });
   const found = await run(process.execPath, ["--input-type=module", "-e", `import { playwright } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "test/server/fixtures/kit-browser.mjs")).href)}; console.log(playwright ? "found" : "missing");`], { env: { ...environment, PRISM_REQUIRE_BROWSER: "" }, cwd: ROOT });
   if (found.stdout.trim() === "found") assert.equal(stdout.trim(), "loaded", "with Playwright present the fixture loads");

@@ -12,6 +12,7 @@ export const MARK = {
   gap: 9, // gap between pieces, in units of a circumradius of 100
   lift: 0.55, // 0 centers the bounding box, 1 centers the centroid, which sits h/6 below it
   padding: 0.08, // space around the mark as a share of the canvas side
+  turn: 39, // clockwise rotation in degrees, matching the GitHub banner
 };
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
@@ -32,16 +33,23 @@ function inset(triangle, offsets) {
 }
 
 // The pieces as polygons fitted into a square canvas of the given side.
-export function markPolygons(side, { theta, gap, lift, padding } = MARK) {
-  const V = [0, 120, 240].map((a) => [100 * Math.sin(a * Math.PI / 180), -100 * Math.cos(a * Math.PI / 180)]);
+export function markPolygons(side, { theta, gap, lift, padding, turn = 0 } = MARK) {
+  const turnRad = turn * Math.PI / 180;
+  const V = [0, 120, 240].map((a) => rot([100 * Math.sin(a * Math.PI / 180), -100 * Math.cos(a * Math.PI / 180)], turnRad));
   const d = [0, 1, 2].map((i) => rot(norm(sub(V[(i + 1) % 3], V[i])), theta * Math.PI / 180));
   const P = [0, 1, 2].map((i) => intersect(V[i], d[i], V[(i + 1) % 3], d[(i + 1) % 3]));
   const pieces = [0, 1, 2].map((i) => inset([V[i], V[(i + 1) % 3], P[i]], [0, gap / 2, gap / 2]));
-  const xs = V.map((p) => p[0]), ys = V.map((p) => p[1]);
+  // A turned mark is framed by its circumscribed circle, centering its center of mass rather than its bounding box.
+  let F = V;
+  if (turn) {
+    const r = Math.max(...F.map((p) => Math.hypot(...p)));
+    F = [[-r, -r], [r, r], [-r, r]];
+  }
+  const xs = F.map((p) => p[0]), ys = F.map((p) => p[1]);
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
-  const k = side * (1 - 2 * padding) / w;
+  const k = side * (1 - 2 * padding) / Math.max(w, h);
   const ox = side / 2 - (Math.min(...xs) + w / 2) * k;
-  const oy = side / 2 - (Math.min(...ys) + h / 2 + lift * h / 6) * k;
+  const oy = side / 2 - (Math.min(...ys) + h / 2 + (turn ? 0 : lift) * h / 6) * k;
   return pieces.map((piece) => piece.map(([x, y]) => [x * k + ox, y * k + oy]));
 }
 

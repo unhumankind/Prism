@@ -82,7 +82,7 @@ test("§17 decide is checked as a decision ask: options need consequences, the c
   assert.equal((await attempt({ choice: "delete" })).code, "invalid_changes");
   assert.equal((await attempt({ reason: "" })).code, "invalid_changes");
   assert.equal((await attempt({ reason: "x".repeat(1001) })).code, "invalid_changes");
-  assert.equal((await attempt({ kind: "assistance" })).code, "invalid_changes", "decide takes no kind");
+  assert.equal((await attempt({ kind: "assistance" })).code, "policy_not_covering", "decide settles only the gate kinds that autonomy covers");
 });
 
 test("§18 the orchestrate skill decides undoable steps under full autonomy through decide, and the workflow defines an undoable step", async () => {

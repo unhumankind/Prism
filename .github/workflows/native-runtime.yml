@@ -1,4 +1,4 @@
-name: Native semantic runtime
+name: Native runtime
 
 on:
   workflow_call:
@@ -11,28 +11,34 @@ on:
         required: true
         type: string
   pull_request:
-    paths: ['src/**', 'dist/server/**', 'dist/native-runtime/**', 'dist/hooks/**', 'test/**', 'hooks/**', '.claude-mcp.json', '.codex-mcp.json', 'package.json', 'tsconfig.native.json', 'scripts/build-native-runtime.mjs', 'scripts/native-build/**', 'vendor/native-runtime/**', '.github/workflows/native-runtime.yml', '.github/workflows/release.yml']
+    paths: ['src/**', 'dist/server/**', 'dist/native-runtime/**', 'dist/hooks/**', 'test/**', 'hooks/**', 'hooks.json', '.claude-mcp.json', '.codex-mcp.json', '.antigravity-plugin/**', 'mcp_config.json', 'package.json', 'tsconfig.native.json', 'scripts/build-native-runtime.mjs', 'scripts/native-build/**', 'vendor/native-runtime/**', '.github/workflows/native-runtime.yml', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  runtime:
+  build-and-test:
+    name: Build & test (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
             platform: darwin-arm64
+            label: macOS arm64
           - os: macos-15-intel
             platform: darwin-x64
+            label: macOS x64
           - os: ubuntu-24.04
             platform: linux-x64
+            label: Linux x64
           - os: ubuntu-24.04-arm
             platform: linux-arm64
+            label: Linux arm64
           - os: windows-2025
             platform: win32-x64
+            label: Windows x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:

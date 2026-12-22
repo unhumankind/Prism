@@ -75,10 +75,10 @@ test("a proposal walks ** without node_modules or dot folders, reads Cargo subta
   });
   const proposal = await proposeComponents(root, { rootName: "root" });
   assert.deepEqual(proposal.components, [
-    { name: "a", folder: "crates/a", testCommand: null, dependsOn: ["b"] },
-    { name: "bad", folder: "crates/bad", testCommand: null, dependsOn: [] },
-    { name: "b", folder: "crates/nested/b", testCommand: null, dependsOn: [] },
-    { name: "svc", folder: "svc", testCommand: null, dependsOn: [] }
+    { name: "a", folder: "crates/a", testCommand: null },
+    { name: "bad", folder: "crates/bad", testCommand: null },
+    { name: "b", folder: "crates/nested/b", testCommand: null },
+    { name: "svc", folder: "svc", testCommand: null }
   ]);
   assert.deepEqual(proposal.skipped.map((item) => item.path), ["crates/bad/Cargo.toml"]);
   assert.deepEqual(proposal.sharedPaths, []);

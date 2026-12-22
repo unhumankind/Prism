@@ -22,8 +22,20 @@ export const THEMES = ["light", "dark"];
 // The checks launch Chromium without that feature, so a collision does not show as a broken page.
 export const CHROMIUM_OPTIONS = process.platform === "win32" ? { args: ["--disable-features=TcpPortRandomizationWin"] } : {};
 
-/** The installed Playwright, local or global, or null when there is none. */
-export function loadPlaywright() {
+/** Resolves the installed Playwright entry path, local or global, or null when there is none. */
+export function resolvePlaywrightPath() {
+  const configured = process.env.PRISM_PLAYWRIGHT_PATH?.trim();
+  if (configured) {
+    for (const resolveAttempt of [
+      () => createRequire(path.join(ROOT, "noop.js")).resolve(configured),
+      () => createRequire(path.join(configured, "noop.js")).resolve("playwright")
+    ]) {
+      try {
+        return resolveAttempt();
+      } catch {
+      }
+    }
+  }
   const bases = [ROOT];
   try {
     // npm is a .cmd shim on Windows, which starts only through the shell.
@@ -32,11 +44,17 @@ export function loadPlaywright() {
   }
   for (const base of bases) {
     try {
-      return createRequire(path.join(base, "noop.js"))("playwright");
+      return createRequire(path.join(base, "noop.js")).resolve("playwright");
     } catch {
     }
   }
   return null;
+}
+
+/** The installed Playwright, local or global, or null when there is none. */
+export function loadPlaywright() {
+  const resolved = resolvePlaywrightPath();
+  return resolved ? createRequire(path.join(ROOT, "noop.js"))(resolved) : null;
 }
 
 /** Throws for a viewport or theme the audit does not know. */
@@ -172,6 +190,26 @@ export function auditCatalog() {
   });
 }
 
+/** Waits until fonts, finite animations, and two painted frames have settled. */
+export function waitSettled(page) {
+  return page.evaluate(async () => {
+    await document.fonts.ready;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await frame();
+    const running = document.getAnimations().filter((animation) => animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime));
+    if (running.length) {
+      let timer;
+      await Promise.race([
+        Promise.all(running.map((animation) => animation.finished.catch(() => {}))),
+        new Promise((resolve) => { timer = setTimeout(resolve, 1500); })
+      ]);
+      clearTimeout(timer);
+    }
+    await frame();
+    await frame();
+  });
+}
+
 /**
  * Opens a catalog URL at each named viewport and theme, emulating the theme as the operating system's color scheme and setting it in the `theme` query,
  * and resolves to one `{ entry, viewport, width, theme, problem }` per problem of a catalog entry.
@@ -189,7 +227,7 @@ export async function checkCatalog({ url, viewports = ["phone", "laptop"], theme
     for (const viewport of viewports) {
       for (const theme of themes) {
         // The window is exactly the viewport's width, also for a page without a viewport meta element, so an entry is checked at the width it names.
-        const context = await (browser ?? owned).newContext({ viewport: VIEWPORTS[viewport], colorScheme: theme });
+        const context = await (browser ?? owned).newContext({ viewport: VIEWPORTS[viewport], colorScheme: theme, reducedMotion: "reduce" });
         try {
           const page = await context.newPage();
           const target = new URL(url);
@@ -198,7 +236,7 @@ export async function checkCatalog({ url, viewports = ["phone", "laptop"], theme
           await page.waitForLoadState("load");
           await page.evaluate(() => document.fonts.ready);
           await page.waitForFunction(() => document.querySelector("#catalog")?.getAttribute("aria-busy") !== "true", null, { timeout: 10000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitSettled(page);
           for (const { entry, problem } of await page.evaluate(auditCatalog)) problems.push({ entry, viewport, width: VIEWPORTS[viewport].width, theme, problem });
         } finally {
           await context.close();

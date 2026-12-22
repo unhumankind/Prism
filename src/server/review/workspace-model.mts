@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readInitiativeRecordRunTotals } from "../session/run-totals.mjs";
 import { storeLocation } from "../session/launch-records.mjs";
@@ -9,19 +9,21 @@ import { hostDefinition } from "../session/launch-hosts.mjs";
 import { readInitiative, readInitiativeWithClaims, sliceFolder } from "../workflow/initiative.mjs";
 import { isLive, parseClaim, shownClaimFacts } from "../workflow/slice-claims.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
-import { DISPLAY_BANDS, readRoadmap, withWorkItems } from "../workflow/roadmap.mjs";
+import { DISPLAY_BANDS, readRoadmap, SHIP_BLOCKER_CODES, withWorkItems } from "../workflow/roadmap.mjs";
 import { getWorkItemFacts } from "../workflow/work-items.mjs";
-import { historyOrder, readCoordinationState } from "../workflow/state.mjs";
+import { historyOrder, readCoordinationState, TAKEN_REASON } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
-import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
+import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, readStoreFileBytes, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
 import { declaredView, governingContract, readViews, VIEW_KINDS } from "../workflow/view-declarations.mjs";
 import { answeredApprovalGates, appliedArtifactActions, pendingApprovalGates, questionGates, readStoreArtifactAt, storeArtifactLocation, storeArtifactStatuses, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { servedWorkItem } from "../workflow/artifact-status.mjs";
+import { resolutionsOf } from "../workflow/gate-resolutions.mjs";
 import { readPublishedUnits } from "../repository-intelligence/index-status.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { waitsOnPerson } from "../workflow/gate-continuations.mjs";
 import { checkArtifacts } from "../workflow/artifact-check.mjs";
 import { ARTIFACT_FORMATS, requirementOutline } from "../workflow/artifact-formats.mjs";
 import { allRuns, followedRun, groupStates, questionPoints, takesAnswers } from "../workflow/migration-runs.mjs";
@@ -188,7 +190,14 @@ async function readText(root: string, relative: string) {
     }
     // An unavailable store or a refused repository name shows the artifact as missing, never the checkout's file in its place.
     if (await inArtifactStore(root, relative)) return await readArtifactText(root, relative);
-    return await readFile((await resolveRecordFile(root, relative)).target, "utf8");
+    const resolved = await resolveRecordFile(root, relative);
+    // A record of a record store, such as an initiative record, is read through the store read layer, so a sync that left it unchanged does not open it again,
+    // and one that the layer refuses, such as a symbolic link, shows as missing.
+    if (resolved.root !== root) {
+      const bytes = await readStoreFileBytes(resolved.target, Number.MAX_SAFE_INTEGER).catch((error) => { if (error?.code === "invalid_path") return null; throw error; });
+      return bytes === null ? null : textOf(bytes);
+    }
+    return await readArtifactText(root, relative);
   } catch (error) {
     // An unavailable store, or a store artifact that cannot be read, shows as missing.
     if (["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code) || recordsUnavailable(error) || error?.name === "ArtifactError") return null;
@@ -393,7 +402,9 @@ async function computeRoadmapView(projectRoot: string) {
         readyToShip: facts.readyToShip,
         progress: facts.progress,
         active: facts.active,
-        diagnostics: facts.diagnostics,
+        // Work that keeps an item from shipping, such as a question still open while it is shaped, is not a problem with its records.
+        diagnostics: facts.diagnostics.filter((diagnostic: any) => !SHIP_BLOCKER_CODES.has(diagnostic.code)),
+        shipBlockers: facts.diagnostics.filter((diagnostic: any) => SHIP_BLOCKER_CODES.has(diagnostic.code)),
         requirements: item.requirements,
         requires: item.requires,
         requiredBy: record.initiatives.filter((other: any) => other.requires.includes(item.id)).map((other: any) => other.id),
@@ -1013,24 +1024,38 @@ export async function loadAttention(projectRoot: string) {
   // A run's question waits on the person as a gate does, so it counts among the questions that the rail and a background tab's notification count.
   const questions = runs.needsYou.filter((item: any) => item.type === "migration-question").length;
   // Who asked each gate, and in what state that session is, is read again at each request, since a hold lapses and a session opens or ends at any time.
-  const [launched, listed] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered)]);
+  const [launched, listed, older] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered), withAskers(projectRoot, attention.olderAnswered ?? [])]);
   // The answers that this computer's target names and one of the person's computers sent are continued here, apart from the listing.
-  continueTargetedInBackground(projectRoot, listed);
+  continueTargetedInBackground(projectRoot, [...listed, ...older]);
   // An answered gate whose continuation failed waits on the person again, so it lists in Needs you with why, ahead of the other questions,
   // as does a teammate's answer to the person's own gate that waits with no target, which starts nothing until the person continues it;
   // a teammate's answer to a teammate's gate stays answered.
-  const failed = listed.filter((item: any) => item?.type === "gate" && needsPerson(item));
-  const answered = listed.filter((item: any) => !failed.includes(item));
-  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
+  const failed = [...listed, ...older].filter((item: any) => item?.type === "gate" && needsPerson(item));
+  // An answer more than 7 days old that no session took lists under Not taken, newest answer first; one a session took leaves Attention.
+  const stale = (item: any) => Date.now() - (Date.parse(item.answer?.answeredAt ?? "") || 0) > WEEK_MS;
+  const notTaken = [...listed.filter((item: any) => item?.type === "gate" && stale(item) && !item.taken), ...older.filter((item: any) => !item.taken)]
+    .filter((item: any) => !failed.includes(item))
+    .sort((left: any, right: any) => newestFirst(left.answer.answeredAt, right.answer.answeredAt));
+  const answered = listed.filter((item: any) => !failed.includes(item) && !notTaken.includes(item) && !(item?.type === "gate" && stale(item)));
+  const answeredThisWeek = await withTakes(projectRoot, attention.answeredThisWeek, [...listed, ...older]);
+  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, notTaken, answeredThisWeek, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
+}
+
+// The questions answered or closed in the last 7 days, each with who took its answer: as its listed item names it, or read from its asker record.
+async function withTakes(projectRoot: string, entries: any[], listed: any[]) {
+  const { takenOf } = await import("../workflow/gate-takes.mjs");
+  const known = new Map(listed.filter((item: any) => item?.type === "gate").map((item: any) => [`${item.initiative?.id ?? ""}/${item.target ?? ""}/${item.id}`, item.taken ?? null]));
+  return Promise.all(entries.map(async (entry: any) => {
+    const key = `${entry.initiative?.id ?? ""}/${entry.target ?? ""}/${entry.id}`;
+    if (known.has(key)) return { ...entry, taken: known.get(key) };
+    const target = typeof entry.target === "string" ? { gate: entry.id, target: entry.target } : typeof entry.initiative?.id === "string" ? { initiative: entry.initiative.id, gate: entry.id } : entry.kind === "approval" ? { gate: entry.id } : null;
+    return { ...entry, taken: target ? await takenOf(projectRoot, target as any, entry.closedAt ? { closedAt: entry.closedAt, reason: entry.reason } : null) : null };
+  }));
 }
 
 // Whether an answered gate waits on the person: its continuation failed, or a teammate answered the person's own gate and the answer waits with no target.
 function needsPerson(item: any) {
-  const continuation = item.continuation;
-  if (!continuation) return false;
-  if (continuation.teammate && item.deliver?.own === false) return false;
-  if (continuation.state === "failed") return true;
-  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+  return waitsOnPerson(item.continuation, item.deliver?.own !== false);
 }
 
 // Continues, apart from the request that listed them, each answered gate whose continuation waits for this computer; each gate runs
@@ -1105,6 +1130,7 @@ async function withAskers(projectRoot: string, items: any[]) {
   const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
   const { thisClaudeAccount } = await import("../session/claude-account.mjs");
   const { sessionLinkView } = await import("../session/session-links.mjs");
+  const { takenView } = await import("../workflow/gate-takes.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
   const machine = await thisMachine().then((own) => own.id, () => null);
   const account = await thisClaudeAccount().catch(() => null);
@@ -1115,7 +1141,7 @@ async function withAskers(projectRoot: string, items: any[]) {
     // A question at a block keeps its asker and continuation as an approval gate does, under its own note-gate target.
     const question = typeof item.target === "string" && item.target.startsWith("note-gate:");
     const key = question ? { gate: item.id, target: item.target } : item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null } };
+    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null }, taken: null };
     const target = question ? item.target : key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
@@ -1123,13 +1149,17 @@ async function withAskers(projectRoot: string, items: any[]) {
     const { state, reason } = await askerState(read, thisMachine ? own : null).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
     // When it asked, the link that opens its cloud session, and whether its record names the Claude account that started that session.
     const details = { askedAt: read.askedAt, session: sessionLinkView(read.cloudLink), accountKnown: read.cloud ? read.cloudAccount !== null : null };
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach: askerReach(state, read), wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
+    // Who took the answer, or, for a gate that a take closed while its record holds none, an unknown session at its closing time.
+    const taken = takenView(read.taken, item.reason === TAKEN_REASON ? { closedAt: item.closedAt, reason: item.reason } : null);
+    // A session that took the answer already has it, so the card tells the person no way to reach it.
+    const reach = taken === null ? askerReach(state, read) : null;
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach, wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
     const view = continuationView(await readContinuation(projectRoot, key as any), { machineId: machine, account });
     // The answer's author is named by its history entry, which the answer on the gate repeats.
     const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
     // Whose question it is is told by the machine id and Claude account of its asker, never by a Git name or email.
     const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
-    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null } };
+    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null }, taken };
   }));
 }
 
@@ -1292,6 +1322,9 @@ async function computeAttention(projectRoot: string) {
     if (state?.exists && !state.valid) {
       watch.push({ type: "record-problem", initiative, path: await recordFile(projectRoot, { kind: "state", initiative: id }), message: state.errors.join(" ") });
     }
+    // How each answered or closed gate ended, with the words its card shows under How it ended; an open gate has not ended and has none.
+    const ended = state?.valid ? [...(state.state?.pending ?? []).filter((gate: any) => gate && typeof gate === "object" && gate.answer), ...(state.state?.closed ?? [])] : [];
+    const resolutions: Record<string, any> = ended.length ? await resolutionsOf(projectRoot, id, ended, state?.state).catch(() => ({})) : {};
     for (const entry of state?.state?.pending ?? []) {
       if (entry && typeof entry === "object") {
         const artifacts = [];
@@ -1303,15 +1336,24 @@ async function computeAttention(projectRoot: string) {
           artifacts.push({ path: current, available, ...(available ? { record: await describeRecord(projectRoot, config, current, key, snapshot) } : {}) });
         }
         const gate: any = { type: "gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, answer: entry.answer ?? null, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null, phase: entry.slice && claimed && Object.hasOwn(claimed, entry.slice) ? slicePhase(claimed[entry.slice]) : null, claim: entry.slice ? holdingClaim(claimed, entry.slice) : null, artifacts, unavailable: shipped ? shippedActionReason(shipped) : null };
+        if (gate.answer) gate.resolution = resolutions[entry.id] ?? null;
         // A question whose every attached file is gone was likely overtaken by later work, so the page says it may no longer apply.
         if (!gate.answer && artifacts.length && artifacts.every((artifact) => !artifact.available)) gate.stale = true;
+        // An answered gate moves to Not taken once its answer is 7 days old.
+        if (gate.answer) validUntil((Date.parse(gate.answer.answeredAt ?? "") || 0) + WEEK_MS);
         (gate.answer ? answered : gate.unavailable ? shippedGates : needsYou).push(gate);
       } else if (typeof entry === "string") {
         needsYou.push({ type: "pending-note", text: entry, initiative });
       }
     }
     for (const entry of state?.valid ? state.state?.closed ?? [] : []) {
-      earlier.push({ type: "closed-gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, closedAt: entry.closedAt, answer: entry.answer ?? null, reason: entry.reason ?? null, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null });
+      // A gate that Prism closed as a session took its answer lists under Answered while its answer is at most 7 days old, with who took it.
+      if (entry?.reason === TAKEN_REASON && entry.answer && Date.now() - (Date.parse(entry.answer.answeredAt ?? "") || 0) <= WEEK_MS) {
+        validUntil((Date.parse(entry.answer.answeredAt) || 0) + WEEK_MS);
+        answered.push({ type: "gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, answer: entry.answer, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null, phase: null, claim: null, artifacts: [], unavailable: null, closedAt: entry.closedAt, reason: entry.reason, resolution: resolutions[entry.id] ?? null });
+        continue;
+      }
+      earlier.push({ type: "closed-gate", id: entry.id, kind: entry.kind, question: entry.question, context: entry.context ?? null, options: entry.options ?? null, recommended: entry.recommended ?? null, askedAt: entry.askedAt, closedAt: entry.closedAt, answer: entry.answer ?? null, reason: entry.reason ?? null, initiative, slice: entry.slice ? { slug: entry.slice, title: snapshot.sliceTitle(entry.slice) } : null, resolution: resolutions[entry.id] ?? null });
     }
     if (snapshot.record.exists && !snapshot.record.valid) {
       watch.push({ type: "record-problem", initiative, path: await recordFile(projectRoot, { kind: "initiative", initiative: id }), message: snapshot.record.errors.join(" ") });
@@ -1344,6 +1386,8 @@ async function computeAttention(projectRoot: string) {
   }
   needsYou.push(...await approvalGates(projectRoot), ...await questionGateItems(projectRoot));
   answered.push(...await answeredApprovals(projectRoot), ...await questionGateItems(projectRoot, { answered: true }));
+  // The approval and question gates answered more than 7 days ago, which list under Not taken while no session took their answers.
+  const olderAnswered = [...await answeredApprovals(projectRoot, { older: true }), ...await questionGateItems(projectRoot, { answered: true, older: true })];
   needsYou.sort((left, right) => (left.type === "gate") === (right.type === "gate") ? gateOrder(left, right) : left.type === "gate" ? -1 : 1);
   if (roadmap.error) needsYou.push({ type: "roadmap-problem", path: config.paths.roadmap, message: roadmap.error });
   else if (!roadmap.exists && config.paths.roadmap) needsYou.push({ type: "roadmap-missing", path: roadmap.recordPath });
@@ -1363,7 +1407,7 @@ async function computeAttention(projectRoot: string) {
   const ends = (claim: any) => Date.parse(claim.expiresAt ?? "") || 0;
   claims.sort((left, right) => Number(left.expired) - Number(right.expired) || (left.expired ? ends(right) - ends(left) : ends(left) - ends(right)));
   shippedGates.sort(gateOrder);
-  return { needsYou, shippedGates, answered, earlier: earlier.slice(0, 20), watch, claims, changes: recent, gateCount: needsYou.filter((item) => item.type === "gate").length, answeredThisWeek };
+  return { needsYou, shippedGates, answered, olderAnswered, earlier: earlier.slice(0, 20), watch, claims, changes: recent, gateCount: needsYou.filter((item) => item.type === "gate").length, answeredThisWeek };
 }
 
 /**
@@ -1390,10 +1434,10 @@ async function approvalGates(projectRoot: string) {
  * The answered approval gates whose asker Prism recorded or whose answer Prism continued, as Attention items of kind approval with their answer { choice, note, answeredAt },
  * kept until a newer approval of the same artifact is asked or 7 days after the answer, so the person can continue the work from the card.
  */
-async function answeredApprovals(projectRoot: string) {
+async function answeredApprovals(projectRoot: string, { older = false }: { older?: boolean } = {}) {
   const config = await readWorkflowConfig(projectRoot);
   if ((config.workspace?.store ?? null) === null) return [];
-  const gates = await answeredApprovalGates(projectRoot).catch(() => []);
+  const gates = await answeredApprovalGates(projectRoot, Date.now(), { older }).catch(() => []);
   if (!gates.length) return [];
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { readContinuation } = await import("../workflow/gate-continuations.mjs");
@@ -1403,7 +1447,7 @@ async function answeredApprovals(projectRoot: string) {
     return {
       type: "gate", id: gate.id, kind: "approval", status: gate.status, recorded: gate.recorded, question: gate.question, context: gate.context ?? null, options: null, recommended: null,
       askedAt: gate.askedAt, answer: { choice: gate.answer.choice, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt, by: gate.answer.by ?? null }, initiative: null, slice: null, artifacts: [], artifact: { path: gate.artifact.path, scope: gate.artifact.scope, kind: gate.artifact.kind ?? null, title: gate.artifact.title ?? null },
-      workItem: await workItem(servedWorkItem(gate))
+      workItem: await workItem(servedWorkItem(gate)), resolution: gate.resolution ?? null
     };
   }));
   return items.filter(Boolean);
@@ -1421,10 +1465,10 @@ const QUESTION_CONTINUATIONS = [
  * the text a reader sees of the block the question is about, and continuations, the ways the card offers to continue once it is answered:
  * pending ones, or with answered those answered in the last 7 days whose asker Prism recorded or whose answer Prism continued; none when the project names no store or the store cannot be read.
  */
-async function questionGateItems(projectRoot: string, { answered = false }: { answered?: boolean } = {}) {
+async function questionGateItems(projectRoot: string, { answered = false, older = false }: { answered?: boolean; older?: boolean } = {}) {
   const config = await readWorkflowConfig(projectRoot);
   if ((config.workspace?.store ?? null) === null) return [];
-  const gates = await questionGates(projectRoot, { answered }).catch(() => []);
+  const gates = await questionGates(projectRoot, { answered, older }).catch(() => []);
   if (!gates.length) return [];
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { readContinuation } = await import("../workflow/gate-continuations.mjs");
@@ -1492,7 +1536,15 @@ function recentlyAnswered(answered: any, closed: any) {
   // The list loses its oldest entry once that entry is a week old.
   for (const { at } of entries) validUntil(Date.parse(at) + WEEK_MS);
   entries.sort((left, right) => newestFirst(left.at, right.at));
-  return entries.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, at }));
+  // A gate that a take closed lists under Answered and among the closed gates, so each gate is listed once, at its newest time.
+  const seen = new Set<string>();
+  const once = entries.filter(({ gate }) => {
+    const key = `${gate.initiative?.id ?? ""}/${gate.target ?? ""}/${gate.kind === "approval" ? "approval" : ""}/${gate.id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}) }));
 }
 
 // Attention's kinds in the sidebar's order, each item of the page under one kind; a claim, an agent at work, and an answered question are none of them.
