@@ -424,8 +424,8 @@ jobs:
             if (fs.existsSync(".mcp.json")) fail("Root .mcp.json must not exist.");
             if (fs.existsSync("bin")) fail("Root bin/ directory must not exist.");
             const claudeEntries = fs.readdirSync(".claude-plugin").sort();
-            if (JSON.stringify(claudeEntries) !== JSON.stringify(["marketplace.json", "plugin.json"])) {
-              fail(".claude-plugin/ must contain only plugin.json and marketplace.json, found: " + claudeEntries.join(", "));
+            if (JSON.stringify(claudeEntries) !== JSON.stringify(["icon.png", "marketplace.json", "plugin.json"])) {
+              fail(".claude-plugin/ must contain only plugin.json, marketplace.json, and icon.png, found: " + claudeEntries.join(", "));
             }
             const agyEntries = fs.readdirSync(".antigravity-plugin").sort();
             if (JSON.stringify(agyEntries) !== JSON.stringify(["plugin.json"])) {
