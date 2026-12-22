@@ -171,7 +171,7 @@ export function createReviewServerPool({ start = startReviewServer, app }: any =
     if (!client || registered.has(projectRoot)) return;
     registered.add(projectRoot);
     const opener = app.openBrowser ?? openBrowser;
-    const started = open ? client.openAtStart(projectRoot).then((answer) => answer.open && answer.shown !== true && opener(withWriteGrant(answer.url, answer.writeGrant))) : client.register(projectRoot);
+    const started = open ? client.openAtStart(projectRoot).then((answer) => answer.open && opener(withWriteGrant(answer.url, answer.writeGrant))) : client.register(projectRoot);
     void started.catch(() => {});
   }
 

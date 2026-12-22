@@ -23,6 +23,10 @@ type Message = Record<string, unknown>;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A shell that has gone away leaves standard output closed, and a write to it fails with an error event, such as EPIPE, that would
+// otherwise end the entry before its server closed; such a line is dropped, and the entry still stops as the end of its input says.
+process.stdout.on("error", (error) => log.warn("desktop_output_failed", errorFields(error)));
+
 // Each message is one line, written before anything that follows it, so a line sent just before the process exits still reaches the shell.
 function send(message: Message) {
   return new Promise<void>((resolve) => {
@@ -115,31 +119,27 @@ export async function runDesktopEntry() {
   log.info("review_app_started", { port: app.port ?? null, startedBy: "desktop" });
   const root: string = app.viewerUrl;
 
+  // The entry stops once: the first stop, end of input, signal, or close of the server by itself sends the one `stopped` line and sets
+  // the exit code, and every later one waits for that stop.
   let stopping: Promise<void> | null = null;
-  const stop = (reason: string) => {
+  const stopOnce = (reason: string, code: number, closeServer: boolean) => {
     stopping ??= (async () => {
       log.info("desktop_stopping", { reason });
-      await app.close({ handoff: false });
+      if (closeServer) await app.close({ handoff: false });
       await app.closed;
       // A record that the server wrote in its last seconds is pushed by a detached process, since this one exits now.
       handOffRecordSyncs();
       await send({ type: "stopped", reason });
       log.info("process_stopping", { reason });
       await log.flush();
-      process.exit(0);
+      process.exit(code);
     })();
     return stopping;
   };
+  const stop = (reason: string) => stopOnce(reason, 0, true);
 
   // A server that closes by itself, as one that lost its lock does, ends the entry too.
-  void app.closed.then(async () => {
-    if (stopping) return;
-    handOffRecordSyncs();
-    await send({ type: "stopped", reason: "the server closed" });
-    log.info("process_stopping", { reason: "the server closed" });
-    await log.flush();
-    process.exit(1);
-  });
+  void app.closed.then(() => stopOnce("the server closed", 1, false));
 
   const opened = (place: unknown) => app.grantedUrl(placeUrl(root, place));
 

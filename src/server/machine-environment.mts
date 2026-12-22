@@ -1,21 +1,11 @@
 import { parseStoreJson } from "./workflow/store-json.mjs";
+import { CREDENTIAL_VARIABLE, GIT_SETTING } from "./environment-allowlist.mjs";
+
+export { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE, serverEnvironment } from "./environment-allowlist.mjs";
 
 // The environment variables that Prism's own processes pass on, as allowlists: the personal server inherits the environment of whichever
 // session started it, so anything it passes to the app, a session's context, a hook, or a launched run is chosen by name, never everything
 // but a denylist, and no credential, Node preload, or other session's variable can slip through under a name nobody listed.
-
-/**
- * The operating system's and the machine's variables: where programs, the home and temporary folders, the locale, the display, the
- * D-Bus session, the SSH agent, the network proxy, and the trusted certificates are. A proxy URL can carry a user and password; it is
- * the machine's network setting, so it is the one such value that passes.
- */
-export const MACHINE_VARIABLE = /^(?:PATH|PATHEXT|HOME|USER|USERNAME|LOGNAME|SHELL|TERM|LANG|LANGUAGE|LC_[A-Z]+|TZ|TMPDIR|TMP|TEMP|XDG_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|SSH_AUTH_SOCK|HTTPS?_PROXY|https?_proxy|ALL_PROXY|all_proxy|NO_PROXY|no_proxy|NODE_EXTRA_CA_CERTS|NODE_USE_ENV_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|GIT_SSL_CAINFO|GIT_SSL_CAPATH|GIT_TERMINAL_PROMPT|SYSTEMROOT|SystemRoot|SYSTEMDRIVE|SystemDrive|WINDIR|windir|COMSPEC|ComSpec|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|PROGRAMDATA|ProgramData|PROGRAMFILES|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|OS|Path)$/;
-
-/** Git's settings given in the environment, which can carry a credential or an SSH key, and which only the app's own store syncs use. */
-export const GIT_SETTING = /^(?:GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_NOSYSTEM|GIT_SSH|GIT_SSH_COMMAND|GIT_SSH_VARIANT|GIT_ASKPASS|SSH_ASKPASS)$/;
-
-/** The plugin's own data folder on this machine, which every session of the plugin shares and which places older store clones. */
-export const PLUGIN_DATA_VARIABLE = /^(?:PLUGIN_DATA|CLAUDE_PLUGIN_DATA)$/;
 
 /**
  * The variable in which the personal server hands a session's context its own Git settings, as JSON, for the server's store clones alone.
@@ -51,13 +41,6 @@ export function storeGitValue(env: NodeJS.ProcessEnv) {
  * that helloVariable refuses, and a session's context takes them from its hello alone.
  */
 export const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CLAUDE_CONFIG_DIR|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
-
-/**
- * A variable whose name says it holds a credential, in any letter case: a token, a key, a personal access token, a secret, a password,
- * or a passphrase, such as GITHUB_TOKEN, OPENAI_API_KEY, PRISM_GITHUB_PAT, MYSQL_PWD, or CLAUDE_CODE_CLIENT_KEY_PASSPHRASE. No such variable
- * reaches the personal server, a session's context, or anything they run, whatever list would otherwise pass it.
- */
-export const CREDENTIAL_VARIABLE = /(?:_TOKEN|_KEY|_PAT|_PWD|_PASSWD|_AUTH)$|SECRET|PASSWORD|PASSPHRASE|APIKEY|CREDENTIAL/i;
 
 /** Whether a session variable may travel in a hello: never one that places a relay's own state folders, and never a credential. */
 export function helloVariable(name: string) {

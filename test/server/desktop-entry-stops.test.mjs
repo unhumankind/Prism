@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { POSIX, control, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
+import { readyEntry, writeToken } from "./fixtures/desktop-entry.mjs";
+import { settled } from "./fixtures/wait.mjs";
+
+// How the server's desktop entry keeps its environment, its present answers, and its one stop when the shell or the server goes away
+// first. Clauses are those of the local-alpha contract.
+
+test("§15 a credential or unlisted variable of the entry's environment reaches neither the server nor a program it runs", { skip: POSIX ? false : "the fake harness program is a shell script" }, async (context) => {
+  const folder = await stateFolder(context);
+  const bin = path.join(folder.parent, "harness-bin");
+  const seen = path.join(folder.parent, "claude-saw.env");
+  await mkdir(bin, { recursive: true });
+  await writeFile(path.join(bin, "claude"), `#!/bin/sh\nenv > "${seen}"\necho '[]'\n`);
+  await chmod(path.join(bin, "claude"), 0o755);
+  const entry = await readyEntry(context, folder, { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`, GITHUB_TOKEN: "ghp_entry", MY_SECRET: "hunter2", NODE_OPTIONS: "--no-warnings", UNLISTED_ENTRY_VARIABLE: "1" });
+  entry.send({ type: "open", place: null });
+  const { url } = await entry.next("open");
+  const token = await writeToken(url);
+  const answer = await fetch(new URL("api/harnesses", entry.ready.url), { headers: { "X-Prism-Write": token } });
+  assert.equal(answer.status, 200, await answer.clone().text());
+  const text = await settled(() => readFile(seen, "utf8").catch(() => ""), (value) => value.includes("PATH="));
+  const names = new Set(text.split("\n").filter(Boolean).map((line) => line.slice(0, line.indexOf("="))));
+  assert.ok(names.has("PATH"), "the program ran with the machine's variables");
+  for (const name of ["GITHUB_TOKEN", "MY_SECRET", "NODE_OPTIONS", "UNLISTED_ENTRY_VARIABLE"]) assert.equal(names.has(name), false, `${name} did not reach the program`);
+});
+
+test("§12 a present that a plugin of this protocol makes on a desktop server is answered open false and shown, so a client that reads only open opens nothing", async (context) => {
+  const folder = await stateFolder(context);
+  const entry = await readyEntry(context, folder);
+  const discovery = await readDiscovery(folder.directory);
+  const answer = await control(discovery, "/control/present", { method: "POST", body: { open: true, acceptsGrant: true } });
+  assert.equal(answer.status, 200, answer.raw);
+  assert.equal(answer.body.open, false, "a client that reads only open opens no browser");
+  assert.equal(answer.body.shown, true);
+  assert.equal(Object.hasOwn(answer.body, "writeGrant"), false);
+  const shown = await entry.next("show");
+  assert.equal(shown.url.split("#")[0], entry.ready.url);
+  assert.ok(await writeToken(shown.url), "the shown URL carries its own write grant");
+});
+
+test("§11 a shell that closed the entry's output and then its input still gets a clean stop: the server closes and the entry exits 0", async (context) => {
+  const folder = await stateFolder(context);
+  const entry = await readyEntry(context, folder);
+  entry.child.stdout.destroy();
+  // The answer to this message is written to the closed output.
+  entry.send({ type: "sessions" });
+  entry.child.stdin.end();
+  assert.deepEqual(await entry.exited, { code: 0, signal: null }, entry.stderr());
+  assert.doesNotMatch(entry.stderr(), /EPIPE|Unhandled 'error'/);
+  assert.equal(await readDiscovery(folder.directory), null, "the server closed");
+});
+
+test("§11 a server that closes by itself sends one stopped and exits 1, whatever stop or end of input follows", async (context) => {
+  const folder = await stateFolder(context);
+  const entry = await readyEntry(context, folder);
+  const discovery = await readDiscovery(folder.directory);
+  const answer = await control(discovery, "/control/shutdown", { method: "POST", body: { handoff: false } });
+  assert.equal(answer.status, 200, answer.raw);
+  assert.deepEqual(await entry.next("stopped"), { type: "stopped", reason: "the server closed" });
+  // The entry may already have exited, so a write to its input can fail.
+  entry.child.stdin.on("error", () => {});
+  entry.send({ type: "stop" });
+  entry.child.stdin.end();
+  assert.deepEqual(await entry.exited, { code: 1, signal: null });
+  assert.deepEqual(entry.messages.filter((message) => message.type === "stopped"), [{ type: "stopped", reason: "the server closed" }]);
+});

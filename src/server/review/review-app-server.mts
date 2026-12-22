@@ -1013,11 +1013,13 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   }
 
   // A present answer that tells a presenting process that declared acceptsGrant to open a browser carries the one-time grant that process adds to the URL it opens.
-  // On a desktop server the app shows the window itself, with a grant of its own, and the answer says so, so the presenting process opens no browser.
+  // On a desktop server the app shows the window itself, with a grant of its own, and answers shown true. A presenting process that declared
+  // acceptsGrant, as every plugin release of this protocol does, opens a browser only when open is true, so it is answered open false too,
+  // and none of them opens a browser beside the window, also one of a release that does not know shown.
   function withGrant(answer: any, acceptsGrant: any) {
     if (answer.open && typeof show === "function") {
       show(withWriteGrant(answer.url, writeSessions.issueGrant()));
-      return { ...answer, shown: true };
+      return { ...answer, ...(acceptsGrant ? { open: false } : {}), shown: true };
     }
     return answer.open && acceptsGrant ? { ...answer, writeGrant: writeSessions.issueGrant() } : answer;
   }
