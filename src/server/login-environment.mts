@@ -64,7 +64,7 @@ function runLoginShell(shell: string, command: string, env: NodeJS.ProcessEnv, t
     try {
       // Its own process group without a terminal, so an interactive shell neither waits on nor takes over a terminal, and a shell that
       // runs too long ends with everything its profile started.
-      child = spawn(shell, ["-l", "-i", "-c", command], { env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+      child = spawn(shell, ["-l", "-i", "-c", command], { env, stdio: ["ignore", "pipe", "ignore"], detached: true, windowsHide: true });
     } catch {
       resolve(null);
       return;
