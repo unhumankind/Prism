@@ -67,8 +67,8 @@ for (const name of [
   "ANTIGRAVITY_CONVERSATION_ID"
 ]) delete process.env[name];
 
-// Nor does it take the tool list that Claude Code's and Antigravity's MCP definitions give the plugin's server, which a verification that
-// this server runs passes on: a server that a test starts lists every tool unless the test names a list.
+// Nor does it take the tool list that Claude Code's and Antigravity's MCP definitions give the plugin's server, which a verification of
+// a release before Prism left it out of test commands passes on: a server that a test starts lists every tool unless the test names a list.
 delete process.env.PRISM_MCP_TOOLS;
 
 const key = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
