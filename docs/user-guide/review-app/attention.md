@@ -37,6 +37,7 @@ See [Answering in the browser and tool timeouts](../reference/upgrading.md#answe
 
 While a question waits, the tab title starts with the number of waiting questions and the tab icon shows a dot, so a background tab shows it too.
 Choose "Notify me about new questions" under Settings › Appearance › Notifications to also get a desktop notification when a question arrives while the page is in the background.
+On a server that the Prism desktop app started, that row offers no button, because the desktop app notifies you when a question waits while no Prism window is in front.
 The browser keeps that permission per review app address, and a restarted review app uses a new address, so it can ask again.
 In Claude Code a waiting agent resumes on its own shortly after your answer.
 When you resume a session with open questions, Prism lists the ones that session asked for the agent with your first message, and the agent waits on them again, so later browser answers still resume it on its own.

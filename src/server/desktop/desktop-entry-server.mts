@@ -101,6 +101,15 @@ export async function runDesktopEntry() {
   setRunLauncher(launchRunSession);
   const directory = reviewAppDirectory();
 
+  // What the review app's page reads of the desktop app and asks of it: the start-at-login choice that the shell last sent, a change of it,
+  // which the shell applies and sends back, and the quit that the person confirmed on the page.
+  let openAtLogin: boolean | null = null;
+  const desktop = {
+    openAtLogin: () => openAtLogin,
+    setOpenAtLogin: (value: boolean) => send({ type: "set", openAtLogin: value }),
+    quit: () => stop("quit")
+  };
+
   let app: any;
   try {
     app = await startServer(directory, {
@@ -108,7 +117,8 @@ export async function runDesktopEntry() {
       startedBy: "desktop",
       // The desktop app keeps its server running until the person quits, so it never closes for idleness.
       idleMs: Infinity,
-      show: (url: string) => void send({ type: "show", url })
+      show: (url: string) => void send({ type: "show", url }),
+      desktop
     });
   } catch (error) {
     log.warn("desktop_start_failed", errorFields(error));
@@ -184,6 +194,12 @@ export async function runDesktopEntry() {
     if (type === "attention") return sendAttention(await app.attention());
     if (type === "sessions") return send({ type: "sessions", running: await runningLaunches() });
     if (type === "open") return send({ type: "open", url: opened((message as Message).place) });
+    if (type === "desktop") {
+      const value = (message as Message).openAtLogin;
+      if (typeof value !== "boolean") return send({ type: "error", message: "openAtLogin must be true or false" });
+      openAtLogin = value;
+      return;
+    }
     if (type === "quit") {
       const running = await runningLaunches();
       if (running.length) return send({ type: "confirm", url: opened(QUIT_PLACE), running });

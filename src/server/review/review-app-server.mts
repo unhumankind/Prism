@@ -46,6 +46,7 @@ import { codeFolder, createCodeClones, readRegistrations } from "./code-clones.m
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
+import { runningSessions } from "../session/launched-sessions.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs";
 import { PLUGIN_ROOT } from "../plugin-root.mjs";
@@ -129,8 +130,8 @@ export function startReviewApp(options: any) {
 
 // A server that the desktop app's entry starts passes `show`, which takes each browser open that this server would make, with the URL's
 // own write grant, and shows it in the desktop app's window instead, so a session's present and a read-only tab's request for a write tab
-// open no browser.
-async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+// open no browser. It also passes `desktop`, through which the page reads and changes the desktop app's start at login and quits it.
+async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, desktop = null, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
   const browserOpener = typeof show === "function" ? async (url: string) => { show(url); return true; } : systemOpener;
   let releaseLock: any;
@@ -597,6 +598,32 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     sendJson(response, 200, (await harnessListing()).answer);
   }
 
+  // What a page shows of the desktop app that started this server.
+  async function readDesktop(response: any) {
+    sendJson(response, 200, { openAtLogin: desktop.openAtLogin(), version: serverRelease(), running: await withRecordReads(() => runningSessions({ env: harnessEnv() })) });
+  }
+
+  // The desktop app applies the change and sends the choice it holds back, so this answers only that the change was passed on.
+  async function changeDesktop(request: any, response: any) {
+    if (refuseChange(request, response)) return;
+    let body: any;
+    try { body = await readJson(request); } catch { body = null; }
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 || typeof body.openAtLogin !== "boolean") {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of openAtLogin, true or false." });
+      return;
+    }
+    await desktop.setOpenAtLogin(body.openAtLogin);
+    sendJson(response, 202, {});
+  }
+
+  // The page asked the person before it sends this, so the server stops, once this answer has left it.
+  async function quitDesktop(request: any, response: any) {
+    if (refuseChange(request, response)) return;
+    await readBody(request);
+    response.once("close", () => void desktop.quit());
+    sendJson(response, 202, {});
+  }
+
   // The body of a change or a dismissal, or null after answering its refusal: a JSON object whose release is the server's.
   async function harnessBody(request: any, response: any, valid: (body: any) => boolean, shape: string) {
     if (refuseChange(request, response)) return null;
@@ -991,10 +1018,12 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   }
 
   // The app's root opens the live workspace used most recently, else the workspace used most recently, else the page without a workspace, which offers to add one.
-  async function serveRoot(request: any, response: any, prefix: string) {
+  // The desktop app's quit place is a place of the root, so its `desktop` parameter goes along.
+  async function serveRoot(request: any, response: any, prefix: string, query: URLSearchParams) {
     const chosen = await mostRecentWorkspace();
     if (chosen) {
-      response.writeHead(302, { Location: `${prefix}/w/${chosen.id}/`, "Cache-Control": "no-store" });
+      const place = query.get("desktop");
+      response.writeHead(302, { Location: `${prefix}/w/${chosen.id}/${place === null ? "" : `?${new URLSearchParams({ desktop: place })}`}`, "Cache-Control": "no-store" });
       response.end();
       return;
     }
@@ -1201,7 +1230,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
       }
       // The app's own address opens the project an agent used last, live or not, so the project menu is always one click away.
       if (url.pathname === prefix || url.pathname === `${prefix}/`) {
-        await serveRoot(request, response, prefix);
+        await serveRoot(request, response, prefix, url.searchParams);
         return;
       }
       if (!url.pathname.startsWith(`${prefix}/`)) {
@@ -1272,6 +1301,18 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
       }
       if (route === "/api/harnesses/dismiss" && request.method === "POST") {
         await dismissHarnessOffer(request, response);
+        return;
+      }
+      if (desktop && route === "/api/desktop" && request.method === "GET") {
+        await readDesktop(response);
+        return;
+      }
+      if (desktop && route === "/api/desktop" && request.method === "PUT") {
+        await changeDesktop(request, response);
+        return;
+      }
+      if (desktop && route === "/api/desktop/quit" && request.method === "POST") {
+        await quitDesktop(request, response);
         return;
       }
       // About Prism reads the server's release and starter and the sessions of another release, from any page of the app.

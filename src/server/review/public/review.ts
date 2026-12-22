@@ -24,6 +24,7 @@ import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePrefe
 import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { createHarnesses } from "./views/harnesses.js";
+import { createDesktopApp } from "./views/desktop-app.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
 import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
@@ -1620,6 +1621,15 @@ function showUpdateToast(listing: any) {
   (toast! as any).show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
 }
 
+// The desktop app that started this server, when one did: its Settings section, its sentence about notifications, and the quit dialog.
+const desktopApp = createDesktopApp({
+  request: (route: string, options: any) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  toast: showToast,
+  onFound: () => showNotifySetting()
+});
+
 let showSettingsSection: (name: string) => void = () => {};
 
 function startSettings() {
@@ -1632,6 +1642,7 @@ function startSettings() {
       : name === "agents" ? (chosen ? showCodingAgents(() => { if (current === "agents") showSection("agents"); }) : codingAgents?.ready() ?? false)
       : name === "harnesses" ? (chosen ? showHarnesses(() => { if (current === "harnesses") showSection("harnesses"); }) : harnesses.ready())
       : name === "about" ? (chosen ? showReleases(() => { if (current === "about") showSection("about"); }) : releasesRead)
+      : name === "desktop" ? desktopApp.found()
       : true;
     for (const section of settingsDialog!.querySelectorAll(".settings-section")) (section as any).hidden = (section as any).dataset.section !== name || !ready;
     for (const item of sections!.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
@@ -1713,6 +1724,7 @@ function openSettings(section: string | null = null) {
   if (settingsDialog!.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section) void harnesses.refresh();
   if (section) showSettingsSection(section);
   showNotifySetting();
+  void desktopApp.refresh();
   // On a phone Settings opens on its list of sections, or on the section it was opened at.
   settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = section ? "section" : "list";
   (settingsDialog! as any).show();
@@ -1720,12 +1732,13 @@ function openSettings(section: string | null = null) {
   loadPersonalSettings();
 }
 
-// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked;
+// on a desktop server the desktop app notifies instead, so the row offers no button.
 function showNotifySetting() {
   const permission = typeof Notification === "undefined" ? null : Notification.permission;
-  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  document.getElementById("settings-notify-row")!.hidden = permission === null && !desktopApp.found();
   const slot = document.getElementById("settings-notify")!;
-  slot.innerHTML = notifyControl(permission);
+  slot.innerHTML = notifyControl(permission, desktopApp.found());
   slot.querySelector("[data-notify]")?.addEventListener("click", () => {
     void Notification.requestPermission().finally(showNotifySetting);
   });
@@ -4068,6 +4081,7 @@ async function initialize() {
   showLeftNotice();
   // The harnesses are read as the page loads, so the Settings button can advise a change and the update toast can show.
   void harnesses.refresh();
+  void desktopApp.start();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index").catch(async (error) => {
     // The records of a workspace whose folder is gone cannot be read, so its page says that the folder is missing when the app lists it so.

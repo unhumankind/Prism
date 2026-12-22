@@ -49,6 +49,7 @@ export function shardedFiles(root = ROOT) {
 // They are the longest browser files, and a change outside the review app's code rarely moves what they check.
 export const UI_SWEEP_FILES = Object.freeze([
   "code-place-compare.test.mjs",
+  "desktop-mockup-compare.test.mjs",
   "review-kit-everywhere-browser.test.mjs",
   "review-layout-check.test.mjs",
   "review-places-compare-marks.test.mjs",
