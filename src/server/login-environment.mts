@@ -49,18 +49,30 @@ export function parseLoginOutput(output: string): NodeJS.ProcessEnv | null {
   }
 }
 
-/** Runs the login shell as `<shell> -l -i -c <command>` with no input, and answers its output, or null when it fails or runs too long. */
+/** How long the output that the shell printed before it exited may take to arrive, when something its profile started still holds the pipe. */
+const AFTER_EXIT_MS = 1_000;
+
+/**
+ * Runs the login shell as `<shell> -l -i -c <command>` with no input, and answers its output, or null when it fails or runs too long.
+ * The read ends when the shell exits, not when its output closes, since a job that the person's profile starts in the background may
+ * hold the output open long after; such a job is the person's own and is left running. Only a shell that has not exited within the
+ * bound is ended, with everything in its process group.
+ */
 function runLoginShell(shell: string, command: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
   return new Promise<string | null>((resolve) => {
     let output = "";
     let done = false;
+    let exited = false;
+    let child: ReturnType<typeof spawn>;
+    let grace: NodeJS.Timeout | undefined;
     const finish = (value: string | null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(grace);
+      child.stdout?.destroy();
       resolve(value);
     };
-    let child: ReturnType<typeof spawn>;
     try {
       // Its own process group without a terminal, so an interactive shell neither waits on nor takes over a terminal, and a shell that
       // runs too long ends with everything its profile started.
@@ -70,12 +82,22 @@ function runLoginShell(shell: string, command: string, env: NodeJS.ProcessEnv, t
       return;
     }
     const timer = setTimeout(() => {
-      try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch {}
+      if (!exited) try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch {}
       finish(null);
     }, timeoutMs);
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      if (exited && output.includes(END)) finish(output);
+    });
+    child.stdout?.once("close", () => { if (exited) finish(output); });
     child.once("error", () => finish(null));
-    child.once("close", (code) => finish(code === 0 ? output : null));
+    child.once("exit", (code) => {
+      exited = true;
+      if (code !== 0) return finish(null);
+      if (output.includes(END)) return finish(output);
+      // The output that the shell printed before it exited may still be on its way.
+      grace = setTimeout(() => finish(output), AFTER_EXIT_MS);
+    });
   });
 }
 
