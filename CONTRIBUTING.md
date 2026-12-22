@@ -49,6 +49,7 @@ The maintainer's own pull requests and bot pull requests are exempt, because the
 ```
 .claude-plugin/
   plugin.json        # Claude plugin manifest
+  icon.png           # Claude directory listing icon, a copy of assets/icon.png
   marketplace.json   # Claude marketplace
 .codex-plugin/
   plugin.json        # Codex plugin manifest
@@ -78,7 +79,8 @@ mcp_config.json      # Antigravity MCP server definition (scoped to wait_for_use
 hooks.json           # Antigravity protojson hooks configuration
 ```
 
-Only the Claude manifests live in `.claude-plugin/`.
+Only the Claude manifests and the Claude listing icon live in `.claude-plugin/`.
+The icon is a copy of `assets/icon.png`, because Claude's plugin directory reads it only from there, and `scripts/brand/prism-mark.mjs` writes both.
 Only the Codex manifest lives in `.codex-plugin/`.
 Only the Antigravity manifest lives in `.antigravity-plugin/`.
 Shared components such as `skills/`, `hooks/`, and assets stay at the repository root.

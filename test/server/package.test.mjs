@@ -44,8 +44,16 @@ test("exposes hybrid CLI and MCP entry points with wait/verify scoped on Claude 
 test("keeps the plugin MCP definition out of project MCP config", async () => {
   await assert.rejects(access(new URL("../../.mcp.json", import.meta.url)), { code: "ENOENT" });
   await assert.rejects(access(new URL("../../bin", import.meta.url)), { code: "ENOENT" });
-  assert.deepEqual((await readdir(new URL("../../.claude-plugin", import.meta.url))).sort(), ["marketplace.json", "plugin.json"]);
+  assert.deepEqual((await readdir(new URL("../../.claude-plugin", import.meta.url))).sort(), ["icon.png", "marketplace.json", "plugin.json"]);
   assert.deepEqual((await readdir(new URL("../../.antigravity-plugin", import.meta.url))).sort(), ["plugin.json"]);
+});
+
+test("gives Claude's plugin directory the shared icon and a privacy policy", async () => {
+  const claudeManifest = await json(".claude-plugin/plugin.json");
+  assert.equal(claudeManifest.icon, "./.claude-plugin/icon.png");
+  assert.deepEqual(await readFile(new URL("../../.claude-plugin/icon.png", import.meta.url)), await readFile(new URL("../../assets/icon.png", import.meta.url)));
+  assert.equal(claudeManifest.privacyPolicyUrl, "https://github.com/unhumankind/Prism/blob/main/PRIVACY.md");
+  await access(new URL("../../PRIVACY.md", import.meta.url));
 });
 
 test("describes frozen-contract design in all host manifests", async () => {

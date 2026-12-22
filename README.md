@@ -119,6 +119,17 @@ You watch, stop, and resume each run on the app's Agents page, and its questions
 
 The [install guide](docs/user-guide/getting-started/install.md) covers updates, pinning a release, and turning Prism on for a whole team.
 
+## Your data
+
+Prism runs on your computer, sends no telemetry, and its maintainer receives none of your data.
+
+- It stores your requirements, decisions, answers, run results, the end of test output, and a code index on your computer.
+- With a shared record store, it pushes those records, with your Git user name, host name, and Claude account id, to the Git repository you name.
+- Your coding agent sends what it reads to its own AI provider, and Prism can start agent sessions, including one that converts a file's format without asking.
+- It downloads its code intelligence runtime, over 100 MB, from GitHub when you open a project, and ACP agents when you install them.
+
+The [privacy policy](https://github.com/unhumankind/Prism/blob/main/PRIVACY.md) has the details.
+
 ## When Prism fits
 
 Prism is built for features that span many files in a large codebase or several repositories, where the **why** matters months later.
