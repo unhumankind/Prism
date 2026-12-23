@@ -2069,10 +2069,10 @@ function pageLabel(path: any) {
   return parsed.kind === "slice" ? parsed.slug : parsed.id;
 }
 
-// A filtered page of Attention is named by its filter: a kind, Answered in the last 7 days, the roadmap's questions, or an initiative's title.
+// A filtered page of Attention is named by its filter: a kind, Answered & closed, Activity log, the roadmap's questions, or an initiative's title.
 function attentionPageLabel(path: any, page: any) {
   if (currentContext?.ref === path) return currentContext.value.trail.at(-1)?.label ?? path;
-  const kind = [...ATTENTION_KINDS, ["answered", "Answered in the last 7 days"], ["roadmap-questions", "Roadmap questions"]].find(([name]) => name === page);
+  const kind = [...ATTENTION_KINDS, ["answered", "Answered & closed"], ["activity", "Activity log"], ["roadmap-questions", "Roadmap questions"]].find(([name]) => name === page);
   if (kind) return kind[1];
   const id = page.replace(/^work\//, "");
   return (navigation as any).places?.attention?.work?.find((entry: any) => entry.id === id)?.title ?? (navigation.initiatives?.find((item) => (item as any).id === id) as any)?.title ?? id;
@@ -2494,7 +2494,7 @@ const PLACE_NAVIGATION: Record<string, any> = {
 function attentionNavigation() {
   const place = (navigation as any).places?.attention ?? {};
   const kinds = place.kinds ?? {};
-  const count = (value: any) => [meta(String(value ?? 0))];
+  const count = (value: any) => value === null || value === undefined ? [] : [meta(String(value))];
   const row = (ref: any, label: string, icon: any, value: any, tip = null) => treeItem(ref, label, { selected: selectedPath === ref, start: [navIcon(icon)], end: count(value), tip });
   const parts = [tree("Everything", [row("attention", "Everything", "bell", place.everything)])];
   parts.push(section("By kind"), tree("By kind", ATTENTION_KINDS.map(([kind, label, icon]) => row(`attention:${kind}`, label, icon, kinds[kind]))));
@@ -2513,7 +2513,10 @@ function attentionNavigation() {
     }
     parts.push(section("By work"), tree("By work", rows));
   }
-  parts.push(section("Answered"), tree("Answered", [row("attention:answered", "Answered in the last 7 days", "check-circle", place.answered)]));
+  parts.push(section("Resolved & activity"), tree("Resolved & activity", [
+    row("attention:answered", "Answered & closed", "check-circle", place.answered ?? 0),
+    row("attention:activity", "Activity log", "clock", null)
+  ]));
   if (navigation.diagnostics?.length) {
     const warnings = document.createElement("prism-disclosure");
     warnings.className = "nav-diagnostics";

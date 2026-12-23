@@ -17,6 +17,7 @@ import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider }
 import { reviewAppReach } from "../session/review-app-reach.mjs";
 import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
 import { agentAutonomyEntry, appendAutonomyEntry, readAutonomyEntries, settingResolutionOf, undoAutonomyEntry } from "./setting-resolutions.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 
 const SCHEMA_VERSION = 1;
 
@@ -105,7 +106,7 @@ function keepPersonSettings(before: any, requested: any) {
 const ACTIVE_KEYS = new Set(["slice", "activity", "label", "workers", "workspace", "reviewLanes", "findingsPath", "reviewPath"]);
 const GATE_KINDS = new Set(["visual-review", "correctness", "decision", "assistance"]);
 const GATE_KEYS = new Set(["id", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "askedAt", "standing", "answer"]);
-const ASK_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended"];
+const ASK_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "addressedTo"];
 // A decision that a run makes by itself under autonomy is an ask with the run's own choice and reason: a decision under full autonomy,
 // or a design gate, kind visual-review, that broad or full autonomy accepts.
 const DECIDE_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "choice", "reason"];
@@ -638,6 +639,13 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       const unknown = Object.keys(operation).filter((key) => !ASK_KEYS.includes(key));
       if (unknown.length) {
         throw error("invalid_changes", `gateOperations[${index}] has unsupported fields: ${unknown.join(", ")}.`);
+      }
+      if (operation.addressedTo !== undefined) {
+        try {
+          parseAddressedTo(operation.addressedTo);
+        } catch (caught: any) {
+          throw error("invalid_changes", `gateOperations[${index}].addressedTo is invalid: ${caught.message}`);
+        }
       }
       const gate = {
         id: `gate-${randomBytes(6).toString("hex")}`,
@@ -1291,8 +1299,12 @@ export async function updateCoordinationState({ projectRoot, initiative, expecte
   // Each gate opened records its asker beside the gate, never as a field of it, since earlier releases refuse a gate field they do not know.
   const opened = (Array.isArray(result.openedGates) ? result.openedGates : []).map((gate: any) => gate?.id).filter((id: any) => typeof id === "string");
   if (opened.length) {
+    const askOps = (Array.isArray(changes.gateOperations) ? changes.gateOperations : []).filter((op: any) => isRecord(op) && op.op === "ask");
     const { recordGateAskers } = await import("./gate-askers.mjs");
-    await recordGateAskers(projectRoot, opened.map((gate: string) => ({ initiative, gate })));
+    await recordGateAskers(projectRoot, opened.map((gate: string, index: number) => {
+      const raw = askOps[index]?.addressedTo;
+      return { initiative, gate, ...(raw !== undefined ? { addressedTo: parseAddressedTo(raw) } : {}) };
+    }));
   }
   return result;
 }

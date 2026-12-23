@@ -92,7 +92,7 @@ test("a picked Goes to target that goes offline falls back to the preset, and Se
   const shown = await settled(() => pickerText(page), (text) => !/studio/.test(text));
   assert.doesNotMatch(shown, /Only recorded/, "a picker with an available target never says the answer is only recorded");
   assert.match(shown, /Claude Code · cloud/, "the preset is shown");
-  await page.locator("prism-menu-picker prism-button").click();
+  await sheet.locator(".gate-deliver prism-menu-picker prism-button").click();
   const studioItem = page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "studio" });
   assert.equal(await studioItem.getAttribute("disabled"), "", "studio cannot be chosen");
   assert.equal(await studioItem.getAttribute("checked"), null, "the stale pick is no longer checked");

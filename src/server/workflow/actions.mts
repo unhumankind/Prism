@@ -38,6 +38,7 @@ import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
 import { claudeAccountId, signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
 import { claimContinuation, continuationView, deliveryContinuationKey, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, thisParty, waitsOnPerson } from "./gate-continuations.mjs";
+import { parseAddressedTo, setGateAddressedTo } from "./gate-askers.mjs";
 import { answerTargets, gateOwner, presetTarget, REPLY_CONSEQUENCES, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason, withAnswerTarget } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
@@ -804,6 +805,24 @@ const QUESTION_WITHDRAW = {
   kinds: ["note-gate"],
   effect: "Closes the question without an answer and removes it from Attention; its note stays open and no session starts.",
   revision: (context: any) => context.revision,
+  change: undefined
+};
+
+const GATE_ADDRESS = {
+  id: "gate.address",
+  kinds: ["gate", "approval", "note-gate"],
+  label: "Address to",
+  group: "Question",
+  effect: "Changes who this question is addressed to on Attention.",
+  target: (context: any) => context.reference,
+  fields: () => [text("to", "For", 200, { required: true })],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: () => null,
+  unavailable: (context: any) => context.gateRecord.answer && !context.notTaken ? "The question already has an answer." : context.ambiguous ?? null,
+  after: (values: any) => values.to ?? null,
   change: undefined
 };
 
@@ -2528,7 +2547,7 @@ async function applyRepositoryChange({ definition, read, request, entryOf }: { d
 }
 
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, NOTE_CONTINUE, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, GATE_ADDRESS, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, NOTE_CONTINUE, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -2812,6 +2831,18 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   let stored: any = null;
   // How a person's note or reply continued each session it was sent to.
   let deliveries: any[] | null = null;
+  if (definition.id === "gate.address") {
+    const checked = await check(definition, read, request);
+    let addressedTo;
+    try {
+      addressedTo = parseAddressedTo(checked!.values.to);
+    } catch (caught: any) {
+      throw fail("invalid_input", caught.message);
+    }
+    if (addressedTo === null) throw fail("invalid_input", "Choose who this question is addressed to.");
+    await setGateAddressedTo(projectRoot, gateKey(parsed) as any, addressedTo);
+    return { applied: await entryOf(checked, read), actions: [], addressedTo };
+  }
   if (parsed.kind === "approval") {
     // An ambiguous id is refused before any other check, whatever revision and input the request holds.
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });

@@ -42,18 +42,20 @@ async function twoAnswers(t) {
 }
 
 // Attention at a width, in a tab that Prism opened when writable is true, so its cards offer the actions a person can apply.
-async function attentionPage(t, review, width, writable = null) {
-  const url = writable ? await writableReviewUrl(t, writable, "attention") : reviewUrl(review.base, "attention");
+async function attentionPage(t, review, width, ref = "attention", writable = null) {
+  const url = writable ? await writableReviewUrl(t, writable, ref) : reviewUrl(review.base, ref);
   const page = await openPage(await launch(t), url, { viewport: { width, height: 900 } });
   await waitForView(page);
-  await settled(() => page.locator("#attention-group-not-taken").count(), 1);
+  if (ref === "attention:answered") await settled(() => page.locator("#attention-group-not-taken").count(), 1);
   return page;
 }
 
-test("clause 11: a taken answer's row names the session with no spinner, and its card says who took it, when, and how", { skip, timeout: 150000 }, async (t) => {
+test("clause 11: a taken answer leaves Open attention and lists on Answered & closed with no spinner and a Taken by card", { skip, timeout: 150000 }, async (t) => {
   const { review, taken } = await twoAnswers(t);
   const item = (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((entry) => entry.id === taken);
-  const page = await attentionPage(t, review, 1440);
+  const openPageView = await attentionPage(t, review, 1440, "attention");
+  assert.equal(await openPageView.locator(`prism-inbox-item[value="gate:${taken}"]`).count(), 0, "the taken answer is removed from the Open inbox");
+  const page = await attentionPage(t, review, 1440, "attention:answered");
   const row = page.locator(`prism-inbox-item[value="answered:${taken}"]`);
   assert.equal(await row.locator("prism-spinner").count(), 0, "the row shows no spinner");
   assert.equal(await shownText(row.locator('[slot="description"]')), `Keep · taken by ${NAME}`);
@@ -70,10 +72,10 @@ test("clause 11: a taken answer's row names the session with no spinner, and its
   assert.deepEqual(page.errors, []);
 });
 
-test("clause 12: an answer no session took for 7 days lists in Not taken with no spinner, at a phone's width too", { skip, timeout: 150000 }, async (t) => {
+test("clause 12: an answer no session took for 7 days lists in Not taken on Answered & closed with no spinner, at a phone's width too", { skip, timeout: 150000 }, async (t) => {
   const { s, review, old } = await twoAnswers(t);
   for (const width of [1440, 390]) {
-    const page = await attentionPage(t, review, width, s.root);
+    const page = await attentionPage(t, review, width, "attention:answered", s.root);
     const group = page.locator("section.attention-group").filter({ has: page.locator("#attention-group-not-taken") });
     assert.equal(await shownText(group.locator("#attention-group-not-taken > span")), "Not taken");
     assert.equal(await shownText(group.locator(".attention-group-note")), "Answered more than 7 days ago, and no session is known to have taken the answer.");
@@ -102,7 +104,7 @@ test("clause 11: an answer that a resumed session read says Prism resumed the se
   const resumed = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION, PRISM_LAUNCH: answered.json.continuation.launch } });
   await resumed.call("get_coordination_state", { initiative: INITIATIVE });
   await settled(async () => (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((entry) => entry.id === id)?.taken?.continuation, "resume");
-  const page = await openPage(await launch(t), reviewUrl(review.base, "attention"), { viewport: { width: 1440, height: 900 } });
+  const page = await openPage(await launch(t), reviewUrl(review.base, "attention:answered"), { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
   const row = page.locator(`prism-inbox-item[value="answered:${id}"]`);
   await settled(() => row.count(), 1);
@@ -114,14 +116,14 @@ test("clause 11: an answer that a resumed session read says Prism resumed the se
   assert.deepEqual(page.errors, []);
 });
 
-test("clause 11: an untaken answer whose resume started keeps its spinner and does not say that the work continued", { skip, timeout: 150000 }, async (t) => {
+test("clause 11: an untaken answer whose resume started stays in place in Open attention with its spinner", { skip, timeout: 150000 }, async (t) => {
   const { id, review } = await askedGate(t);
   const answered = await answerNow(review, id);
   assert.deepEqual([answered.json.continuation.kind, answered.json.continuation.state], ["resume", "started"]);
   await settled(async () => (await get(review.base, "api/entity?ref=attention", review.headers)).json.data.answered.find((entry) => entry.id === id)?.continuation?.state, "started");
   const page = await openPage(await launch(t), reviewUrl(review.base, "attention"), { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
-  const row = page.locator(`prism-inbox-item[value="answered:${id}"]`);
+  const row = page.locator(`prism-inbox-item[value="gate:${id}"]`);
   await settled(() => row.count(), 1);
   assert.equal(await row.locator("prism-spinner").count(), 1, "the row keeps its spinner until the resumed session reads the answer");
   assert.doesNotMatch(await shownText(row.locator('[slot="description"]')), /the work continued|taken by/, "the row does not say the work continued before a session took the answer");

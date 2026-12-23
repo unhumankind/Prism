@@ -4,6 +4,7 @@ import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/work
 import { claudeAccountId, thisClaudeAccount } from "../session/claude-account.mjs";
 import { isSessionLink, type SessionLink } from "../session/session-links.mjs";
 import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { runGit } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 // The asker of a gate: who asked it, recorded at ask time in a shared record of its own beside the gate, never as a field of the gate,
@@ -15,15 +16,94 @@ export const ASKER_FIELDS = ["harness", "machine", "machineId", "account", "chec
 const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
+const PERSON_LIMIT = 200;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 const DEFAULT_HOLD_MS = 15 * 60 * 1000;
+
+/** The person who started a session, as Git names them (never a security boundary). */
+export type GatePerson = { name: string | null; email: string | null };
+/** Who a gate is addressed to: anyone on the team, or one named person. */
+export type GateAddressedTo = { kind: "anyone" } | { kind: "person"; name: string; email: string | null };
 
 /**
  * An initiative's gate, or an artifact's gate, which names the initiative it serves in named when it names one: an approval gate of a requirement or ADR,
  * or a question gate kept with an artifact's notes, which gives its note-gate target in target. Both keep their shared record beside the approval gates'.
  */
-export type GateTarget = { initiative: string; gate: string } | { initiative?: undefined; gate: string; named?: string | null; target?: string; holder?: string };
+export type GateTarget = { initiative: string; gate: string; addressedTo?: GateAddressedTo | null } | { initiative?: undefined; gate: string; named?: string | null; target?: string; holder?: string; addressedTo?: GateAddressedTo | null };
 /** What the asking tool call knows of its session: the harness label, the launch host, its session id, the cloud link, and the launch. */
 export type AskerContext = { harness: string | null; host: string | null; sessionId: string | null; cloud: SessionLink | null; launch: string | null };
+
+const cleanText = (value: unknown, max = PERSON_LIMIT) => {
+  if (typeof value !== "string") return null;
+  if (CONTROL_CHARS.test(value)) return null;
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized && normalized.length <= max ? normalized : null;
+};
+
+/**
+ * Validate and parse an addressedTo input (string or object).
+ * Returns null for null/undefined, or a GateAddressedTo object, or throws an Error with a readable reason for invalid values.
+ */
+export function parseAddressedTo(value: unknown): GateAddressedTo | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    if (CONTROL_CHARS.test(value)) throw new Error("addressedTo cannot contain control characters.");
+    const trimmed = value.replace(/\s+/g, " ").trim();
+    if (!trimmed) throw new Error("addressedTo cannot be blank.");
+    if (trimmed.length > PERSON_LIMIT) throw new Error(`addressedTo must be at most ${PERSON_LIMIT} characters.`);
+    if (trimmed.toLowerCase() === "anyone") return { kind: "anyone" };
+    const bracket = /^([^<>]+?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(trimmed);
+    if (bracket) {
+      const name = bracket[1].trim();
+      const email = bracket[2].trim();
+      if (!name || !email) throw new Error("addressedTo must name a person or 'Name <email>'.");
+      return { kind: "person", name, email };
+    }
+    if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(trimmed)) return { kind: "person", name: trimmed, email: trimmed };
+    return { kind: "person", name: trimmed, email: null };
+  }
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if (obj.kind === "anyone") return { kind: "anyone" };
+    if (obj.kind === "person") {
+      const name = cleanText(obj.name);
+      if (!name) throw new Error("addressedTo person must have a non-empty name of at most 200 characters.");
+      const email = obj.email === null || obj.email === undefined ? null : cleanText(obj.email);
+      if (obj.email !== null && obj.email !== undefined && !email) throw new Error("addressedTo email must be a non-empty string of at most 200 characters.");
+      return { kind: "person", name, email };
+    }
+  }
+  throw new Error('addressedTo must be "anyone", a person name, "Name <email>", or null.');
+}
+
+// Safely read a stored addressedTo from disk, returning null if absent or malformed.
+function readStoredAddressedTo(value: unknown): GateAddressedTo | null {
+  try {
+    return parseAddressedTo(value);
+  } catch {
+    return null;
+  }
+}
+
+// Safely read a stored startedBy from disk.
+function readStoredPerson(value: unknown): GatePerson | null {
+  if (!isRecord(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const name = cleanText(obj.name);
+  const email = cleanText(obj.email);
+  return name || email ? { name, email } : null;
+}
+
+/** Read the local checkout's Git user.name and user.email, or null when neither is set. */
+export async function readGitPerson(projectRoot: string): Promise<GatePerson | null> {
+  const [nameResult, emailResult] = await Promise.all([
+    runGit(projectRoot, ["config", "user.name"]).catch(() => ({ text: "" })),
+    runGit(projectRoot, ["config", "user.email"]).catch(() => ({ text: "" }))
+  ]);
+  const name = cleanText(nameResult.text);
+  const email = cleanText(emailResult.text);
+  return name || email ? { name, email } : null;
+}
 
 /** The shared asker record of a session that wrote notes, found by the holder id that its notes' author and mentions name. */
 export async function readSessionAsker(projectRoot: string, holder: string, now = Date.now()) {
@@ -117,6 +197,10 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
     held: Object.values(liveHolds(record, now)).length > 0,
     // The holder id of the session that wrote notes or asked the gate, which names it as a note's author or a mention does; null for a record that names none.
     holder: known ? text(record!.holder) : null,
+    // The Git user who started the asking session (never a security boundary).
+    startedBy: known ? readStoredPerson(record!.startedBy) : null,
+    // Who the gate is addressed to; read even when session metadata is unknown so reassignments always apply.
+    addressedTo: readStoredAddressedTo(record?.addressedTo),
     // Which session took the gate's answer first, as the record keeps it, or null before any take.
     taken: readTake(record?.taken)
   };
@@ -164,19 +248,44 @@ export async function takeGate(projectRoot: string, key: GateTarget, take: Omit<
 }
 
 /**
+ * Sets or clears who a gate is addressed to in its shared asker record under the record's lock, keeping every other field.
+ * Creates a skeleton asker record if none exists yet.
+ */
+export async function setGateAddressedTo(projectRoot: string, key: GateTarget, addressedTo: GateAddressedTo | null) {
+  await withRecordLock(projectRoot, recordKey(key), async () => {
+    const previous = await readShared(projectRoot, key);
+    const asker = previous ?? { ...Object.fromEntries(ASKER_FIELDS.map((field) => [field, field === "launched" ? false : null])), holds: {} };
+    const { schemaVersion: _, addressedTo: __, ...fields } = asker;
+    await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields, ...(addressedTo !== null ? { addressedTo } : {}) }, null, 2)}\n`);
+  });
+}
+
+/**
  * Records the current tool call's session as the asker of each gate: the shared record beside each gate, and the session id in this
- * machine's private file. A call outside a tool call, which names no session, records nothing, and a failure never fails the ask.
+ * machine's private file. A call outside a tool call, which names no session, records nothing, except explicit addressedTo values.
+ * A failure never fails the ask.
  */
 export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) {
+  if (!keys.length) return;
   const context = askerCall.getStore();
-  if (!context || !keys.length) return;
+  if (!context) {
+    try {
+      for (const key of keys) {
+        if (key.addressedTo !== undefined) await setGateAddressedTo(projectRoot, key, key.addressedTo);
+      }
+    } catch {
+      // A failure never fails the ask.
+    }
+    return;
+  }
   try {
     const checkout = workspaceLabel(await readWorkspaceIdentity(projectRoot));
     const askedAt = new Date().toISOString();
     const { thisMachine } = await import("./gate-continuations.mjs");
     const machineId = await thisMachine().then((own) => own.id, () => null);
     const account = await thisClaudeAccount(process.env);
-    const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt };
+    const startedBy = await readGitPerson(projectRoot);
+    const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt, ...(startedBy ? { startedBy } : {}) };
     const { claimHolder } = await import("./slice-claims.mjs");
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
@@ -184,7 +293,8 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
         // The record of a session that wrote notes names the session's holder id, by which a reply to it finds this record, and a gate's record names the holder id
         // of the session that asked it, by which a reply to that session is held for the gate's answer; earlier releases read it by schemaVersion alone.
         const holder = { holder: key.initiative === undefined && typeof key.holder === "string" ? key.holder : claimHolder() };
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, holds: liveHolds(previous), ...(previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {}) }, null, 2)}\n`);
+        const addressedTo = key.addressedTo !== undefined ? key.addressedTo : readStoredAddressedTo(previous?.addressedTo);
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, ...(addressedTo !== null ? { addressedTo } : {}), holds: liveHolds(previous), ...(previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {}) }, null, 2)}\n`);
       });
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
