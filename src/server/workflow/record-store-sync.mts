@@ -756,10 +756,17 @@ export async function syncRecordStoreNow(base: string, options = {}) {
   clearTimeout(scheduled.get(base));
   scheduled.delete(base);
   const deadline = Date.now() + SETTINGS.gitTimeoutMs;
+  let busyTries = 0;
   while (true) {
     // A running sync may have committed before the caller's write, so the caller's own sync starts after it.
     while (running.has(base)) await running.get(base).catch(() => {});
     const status = await syncRecordStore(base, options);
+    // A caller that waits for the outcome, such as the process that finishes an ended server's syncs, tries a busy lock again itself, since it may end before a later sync would run.
+    if (status.state === "git_failed" && BUSY_LOCK.test(String(status.message ?? "")) && ++busyTries <= SETTINGS.busyLockRetries && Date.now() < deadline) {
+      clearTimeout(busyLockRetries.get(base)?.timer);
+      await new Promise((resolve) => setTimeout(resolve, SETTINGS.busyLockRetryMs * busyTries));
+      continue;
+    }
     if (status.state !== "skipped" || Date.now() > deadline) return status;
     clearTimeout(scheduled.get(base));
     scheduled.delete(base);

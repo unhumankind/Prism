@@ -9,7 +9,7 @@ import { pause, settled } from "./fixtures/wait.mjs";
 
 // A sync that finds a Git lock file busy, as another Git process on the machine holds it for a moment, reports git_failed and syncs again by itself a few times, so the change reaches the remote once the lock is gone; a lock that stays is left as the status names it.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStore } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStore, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15, busyLockRetries: 3, busyLockRetryMs: 50 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -60,4 +60,17 @@ test("a lock that stays is tried only a bounded number of times and stays report
   assert.equal(later.state, "git_failed");
   assert.ok(seen.has(later.at), "no sync ran after the retries ran out");
   assert.equal(onRemote(remote), false);
+});
+
+test("a caller that waits for the sync gets its outcome after the busy lock is gone, as the process that finishes an ended server's syncs does", async (context) => {
+  const { a, remote } = await store(context);
+  const lock = path.join(a, ".git", "index.lock");
+  await writeFile(lock, "");
+  const outcome = syncRecordStoreNow(a);
+  // The first try fails on the lock; the next one waits 50 ms, so the lock goes while the caller waits.
+  await settled(async () => (await readSyncStatus(a))?.state, "git_failed");
+  await rm(lock);
+  const status = await outcome;
+  assert.equal(status.state, "ok", JSON.stringify(status));
+  assert.equal(onRemote(remote), true);
 });
