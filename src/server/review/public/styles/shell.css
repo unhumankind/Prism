@@ -634,6 +634,11 @@ body {
   margin: 0 0 var(--prism-space-5);
 }
 
+/* The note's text wraps beside Try again, whose caption stays whole. */
+#quit-dialog-retry {
+  flex: none;
+}
+
 /* Harnesses: the section's lead, then its rows, whose action column is wide enough for a whole Align to release button, and Set up every harness below them at their end edge. */
 .harnesses-lead {
   margin: 0 0 var(--prism-space-4);

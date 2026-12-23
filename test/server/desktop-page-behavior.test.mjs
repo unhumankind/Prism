@@ -119,3 +119,73 @@ test("the quit dialog's texts say how many sessions run and for how long", () =>
   assert.doesNotMatch(sessionRow({ title: "<img>", host: "<b>", project: path.join("/", "<i>") }), /<img>|<b>|<i>/);
   assert.doesNotMatch(notifyControl("default", true), /button/);
 });
+
+/** The page of a desktop server, with a write session, whose requests `prepare` can route. */
+async function quitPage(context, { place = null, prepare = null, sessions = false } = {}) {
+  const folder = await stateFolder(context);
+  const entry = await readyEntry(context, folder);
+  if (sessions) await titledSession(context, folder);
+  entry.send({ type: "open", place });
+  const { url } = await entry.next("open");
+  const page = await openPage(await launch(context), url, { prepare });
+  return { folder, page, dialog: page.getByRole("dialog", { name: "Quit Prism?" }) };
+}
+
+test("a quit dialog whose read of the sessions fails says so instead of repeating an earlier list, and lists them once Try again reads them", { skip, timeout: 120000 }, async (context) => {
+  const { folder, page, dialog } = await quitPage(context);
+  await page.locator("#settings-button").click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("treeitem", { name: "Desktop app" }).click();
+  // The page has read that no session runs, and one starts since.
+  await titledSession(context, folder);
+  await page.route("**/api/desktop", (route) => route.abort());
+  await settings.getByRole("button", { name: "Quit Prism…" }).click();
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /Prism could not read the running sessions just now\./);
+  assert.match(await dialog.innerText(), /Sessions may be running\./);
+  assert.doesNotMatch(await dialog.innerText(), /No session runs/);
+  assert.equal(await dialog.getByRole("button", { name: "Quit Prism" }).isEnabled(), true, "the person can still quit");
+  await page.unroute("**/api/desktop");
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await dialog.getByText("Retry failed exports").waitFor();
+  assert.match(await dialog.innerText(), /1 launched session runs\./);
+  assert.doesNotMatch(await dialog.innerText(), /could not read|may be running/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "quit-dialog-keep");
+  // A list that was read is not kept either when the next read fails.
+  await dialog.getByRole("button", { name: "Keep running" }).click();
+  await page.route("**/api/desktop", (route) => route.fulfill({ status: 500, json: {} }));
+  await settings.getByRole("button", { name: "Quit Prism…" }).click();
+  await dialog.waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /Retry failed exports|1 launched session/);
+  assert.match(await dialog.innerText(), /Sessions may be running\./);
+});
+
+for (const [name, answer] of [["an unanswered", (route) => route.abort()], ["a refused", (route) => route.fulfill({ status: 500, json: { message: "no" } })]]) {
+  test(`the quit place asks after ${name} first read of who started the server`, { skip, timeout: 120000 }, async (context) => {
+    let failed = 0;
+    const prepare = (browser) => browser.route("**/api/releases", (route) => failed++ === 0 ? answer(route) : route.continue());
+    const { dialog } = await quitPage(context, { place: "?desktop=quit", prepare, sessions: true });
+    await dialog.getByText("Retry failed exports").waitFor();
+    assert.ok(failed > 1);
+  });
+}
+
+test("the quit place asks when its first read of the desktop app fails, and says that the sessions could not be read", { skip, timeout: 120000 }, async (context) => {
+  const prepare = (browser) => browser.route("**/api/desktop", (route) => route.fulfill({ status: 500, json: {} }));
+  const { dialog } = await quitPage(context, { place: "?desktop=quit", prepare });
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /Prism could not read the running sessions just now\./);
+});
+
+test("the quit place says that it cannot ask while the server does not say who started it, and Try again asks", { skip, timeout: 120000 }, async (context) => {
+  let answers = false;
+  const prepare = (browser) => browser.route("**/api/releases", (route) => answers ? route.continue() : route.abort());
+  const { page, dialog } = await quitPage(context, { place: "?desktop=quit", prepare });
+  const toast = page.locator("prism-toast", { hasText: "Prism could not ask whether to quit" });
+  await toast.waitFor();
+  assert.equal(await dialog.isVisible(), false);
+  answers = true;
+  await toast.getByRole("button", { name: "Try again" }).click();
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /No session runs\./);
+});

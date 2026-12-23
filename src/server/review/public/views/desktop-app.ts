@@ -6,7 +6,11 @@ import { escapeHtml } from "./util.js";
 // The desktop app applies a changed start at login and sends back the choice it then holds, usually at once.
 const APPLIED_TRIES = 20;
 const APPLIED_RETRY_MS = 250;
+// The quit place asks this often who started the server before it says that it cannot ask whether to quit.
+const FIND_TRIES = 3;
+const FIND_RETRY_MS = 250;
 const NOTHING_STOPS = "Nothing stops until you choose Quit Prism.";
+const SESSIONS_UNREAD = "Sessions may be running. Quitting stops Prism's server, which they use for their gates and records, after its store syncs finish.";
 const READ_ONLY = "This tab can only read, so it cannot quit Prism.";
 
 /** How long a session has run, in whole minutes, such as `12 min` or `1 h 5 min`. */
@@ -45,10 +49,12 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
   const confirm = part("quit-dialog-confirm");
   let answer: any = null;
   let reads = 0;
-  let finding: Promise<boolean> | null = null;
+  let finding: Promise<boolean | null> | null = null;
   // The choice that the person made and the desktop app has not sent back yet.
   let asked: boolean | null = null;
   let quitting = false;
+  // The running sessions that the quit dialog's own read answered, or null when that read failed.
+  let running: any[] | null = null;
 
   function draw() {
     const shown = asked ?? answer.openAtLogin;
@@ -58,31 +64,34 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
   }
 
   function drawQuit() {
-    const running = answer.running ?? [];
-    part("quit-dialog-message").textContent = quitMessage(running.length);
+    part("quit-dialog-unread").hidden = running !== null;
+    part("quit-dialog-message").textContent = running === null ? SESSIONS_UNREAD : quitMessage(running.length);
     const sessions = part("quit-dialog-sessions");
-    sessions.hidden = running.length === 0;
-    sessions.innerHTML = running.map((session: any) => sessionRow(session)).join("");
+    sessions.hidden = !running?.length;
+    sessions.innerHTML = (running ?? []).map((session: any) => sessionRow(session)).join("");
     part("quit-dialog-note").textContent = canWrite() ? NOTHING_STOPS : READ_ONLY;
     confirm.toggleAttribute("disabled", quitting || !canWrite());
   }
 
-  // Every server names who started it, so the page asks for the desktop app's routes only where they exist.
-  async function isDesktop() {
-    finding ??= request("api/releases", { cache: "no-store" }).then(async (response: any) => (await response.json())?.startedBy === "desktop");
+  // Every server names who started it, so the page asks for the desktop app's routes only where they exist; null while the page cannot tell.
+  async function isDesktop(): Promise<boolean | null> {
+    finding ??= request("api/releases", { cache: "no-store" }).then(async (response: any) => {
+      if (!response.ok) throw new Error(`the review app answered ${response.status}.`);
+      return (await response.json())?.startedBy === "desktop";
+    });
     return finding!.catch(() => {
       finding = null;
-      return false;
+      return null;
     });
   }
 
-  /** Reads the desktop app's state again; a read that fails keeps what the page last showed. */
+  /** Reads the desktop app's state again and answers what this read found, or null; a read that fails keeps what the page last showed. */
   async function refresh() {
-    if (!(await isDesktop())) return;
+    if (!(await isDesktop())) return null;
     const read = ++reads;
     const next = await request("api/desktop", { cache: "no-store" }).then((response: any) => response.ok ? response.json() : null).catch(() => null);
     // An answer that a later read overtook still serves while the page has none.
-    if (!next || (read !== reads && answer !== null)) return;
+    if (!next || (read !== reads && answer !== null)) return next;
     const first = answer === null;
     answer = next;
     if (first) {
@@ -90,6 +99,7 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
       onFound();
     }
     draw();
+    return next;
   }
 
   // Sends a change, and answers null once the server took it, or else why it did not.
@@ -119,11 +129,28 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
     else if (answer.openAtLogin !== value) toast("The desktop app did not change Start at login.", { tone: "danger" });
   }
 
-  async function openQuit() {
-    await refresh();
-    if (answer === null) return;
+  // The dialog lists only what its own read found, never what an earlier read did.
+  async function readRunning() {
+    running = (await refresh())?.running ?? null;
     drawQuit();
+  }
+
+  async function openQuit() {
+    let desktop = await isDesktop();
+    for (let left = FIND_TRIES - 1; desktop === null && left > 0; left -= 1) {
+      await new Promise((resolve) => setTimeout(resolve, FIND_RETRY_MS));
+      desktop = await isDesktop();
+    }
+    if (desktop === null) toast("Prism could not ask whether to quit: the review app did not answer.", { tone: "danger", action: { text: "Try again", run: () => void openQuit() } });
+    if (!desktop) return;
+    await readRunning();
     dialog.show();
+  }
+
+  async function retryRunning() {
+    await readRunning();
+    // The note and its button are gone once the sessions are read, so the focus goes where the dialog first put it.
+    if (running !== null && dialog.isOpen) part("quit-dialog-keep").focus();
   }
 
   async function quit() {
@@ -146,6 +173,7 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
     if (value === "on" || value === "off") void chooseLogin(value === "on");
   });
   part("settings-desktop-quit").addEventListener("click", () => void openQuit());
+  part("quit-dialog-retry").addEventListener("click", () => void retryRunning());
   part("quit-dialog-keep").addEventListener("click", () => dialog.close());
   confirm.addEventListener("click", () => void quit());
   // However the dialog closes, the address stops asking for it, so a reload does not ask again.

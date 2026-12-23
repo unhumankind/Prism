@@ -277,6 +277,7 @@
     <prism-button slot="footer" id="action-dialog-confirm" variant="primary">Confirm</prism-button>
   </prism-dialog>
   <prism-dialog id="quit-dialog" heading="Quit Prism?">
+    <prism-inline-note id="quit-dialog-unread" class="quit-message" tone="warning" hidden><prism-icon slot="start" name="warning" size="xs" aria-hidden="true"></prism-icon><span>Prism could not read the running sessions just now.</span><prism-button id="quit-dialog-retry" size="sm" variant="ghost">Try again</prism-button></prism-inline-note>
     <p id="quit-dialog-message" class="settings-hint quit-message"></p>
     <div id="quit-dialog-sessions" class="prism-rows" role="list" aria-label="Running sessions" hidden></div>
     <span slot="footer-note" id="quit-dialog-note"></span>
