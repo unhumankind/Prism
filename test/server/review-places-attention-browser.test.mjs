@@ -83,10 +83,11 @@ test("clause 40: Answered & closed lists this week's answered and closed questio
   await item(sidebar(page), "Answered & closed").click();
   await settledOn(page, "attention:answered");
   const text = await page.locator("#artifact").innerText();
-  const order = ["Review the design and the total-deadline ADR", "Keep the old socket wrapper?", "Review the first draft of the design."].map((question) => text.indexOf(question));
-  assert.ok(order.every((index) => index >= 0), "each of this week's questions is listed");
+  const order = ["Keep the old socket wrapper?", "Review the first draft of the design."].map((question) => text.indexOf(question));
+  assert.ok(order.every((index) => index >= 0), "each closed question from this week is listed");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "newest first");
   assert.match(text, /The design changed, so the agent withdrew it\./, "a closing reason shows");
+  assert.equal(text.includes("Review the design and the total-deadline ADR"), false, "an untaken answer stays in Open until picked up");
   assert.equal(text.includes("Review the retry ADR draft."), false, "a question closed 10 days ago is left out");
   assert.deepEqual(page.errors, []);
 });

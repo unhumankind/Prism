@@ -236,15 +236,16 @@ test("a listing read while the page's own answer is on its way never shows the r
   await submitOf(answer).click();
   // The listing is read again on the server's announcement of the applied answer; a press whose answer never came back would fail here.
   await settled(() => listedAfter, (count) => count > 0, { timeout: 30000 });
-  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
-  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("gate:"));
+  assert.ok(picked.startsWith("gate:"), "the answered question stays picked in place while waiting for pickup");
+  await settled(() => page.locator(`${SHEET} prism-banner.gate-sent`).count(), 1);
   const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 180).then(() => page.evaluate(() => window.seen));
   assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
   assert.deepEqual(page.errors, []);
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question moves to Answered still picked, waiting for its agent", { skip, timeout: 90000 }, async (context) => {
+test("a sent answer confirms in the card at once, never showing the refusal of an answered question, and the question stays in place waiting for its agent", { skip, timeout: 90000 }, async (context) => {
   const page = await writableAttention(context, { width: 1440, height: 900 });
   await pick(page, "Should a report download");
   const answer = answerOf(page);
@@ -263,15 +264,14 @@ test("a sent answer confirms in the card at once, never showing the refusal of a
     requestAnimationFrame(record);
   });
   await submitOf(answer).click();
-  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("answered:"));
-  assert.ok(picked.startsWith("answered:"), "the answered question stays picked under Answered");
-  const banner = page.locator(`${SHEET} prism-banner.gate-sent`);
+  const banner = await settled(() => page.locator(`${SHEET} prism-banner.gate-sent`).count(), 1).then(() => page.locator(`${SHEET} prism-banner.gate-sent`));
+  const picked = await settled(() => page.evaluate(() => document.querySelector("prism-inbox-item[selected]")?.getAttribute("value") ?? ""), (value) => value.startsWith("gate:"));
+  assert.ok(picked.startsWith("gate:"), "the answered question stays picked in place while waiting for pickup");
   assert.equal(await banner.getAttribute("heading"), "Answer sent");
   assert.match(await shownText(banner), /^Answer sent Require a fresh login\. /, "the confirmation names the answer");
   const item = page.locator(`prism-inbox-item[value="${picked}"]`);
-  assert.equal(await item.getAttribute("icon"), "check");
-  assert.equal(await item.evaluate((element) => element.hasAttribute("fresh")), true, "the moved row glows once");
-  assert.equal(await item.locator("prism-spinner").count(), 1, "the row waits for its agent with a spinner");
+  assert.equal(await settled(() => item.getAttribute("icon"), "check"), "check");
+  assert.equal(await settled(() => item.locator("prism-spinner").count(), 1), 1, "the row waits for its agent with a spinner");
   const seen = await settled(() => page.evaluate(() => window.seen.length), (count) => count >= 120).then(() => page.evaluate(() => window.seen));
   assert.equal(seen.some((text) => text.includes("already has an answer")), false, "no frame shows the refusal of an answered question");
   assert.deepEqual(page.errors, []);

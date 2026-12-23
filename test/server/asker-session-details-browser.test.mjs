@@ -50,7 +50,7 @@ test("clauses 2, 3, 4: a cloud asker's chip opens a popover with its details and
   const dialog = page.getByRole("dialog", { name: NAME });
   await settled(() => dialog.isVisible(), true);
   assert.equal(await native.getAttribute("aria-expanded"), "true");
-  assert.deepEqual(await facts(dialog), { terms: ["Harness", "Computer", "Checkout", "Asked"], values: ["Claude Code", MACHINE, `${asker.checkout} · cloud session`, (await facts(dialog)).values[3]] });
+  assert.deepEqual(await facts(dialog), { terms: ["Harness", "Computer", "Checkout", "Asked", "Started by"], values: ["Claude Code", MACHINE, `${asker.checkout} · cloud session`, (await facts(dialog)).values[3], "Ada Reviewer (ada@example.invalid)"] });
   assert.equal(await dialog.locator(`prism-facts dd prism-time[datetime="${asker.askedAt}"]`).count(), 1, "Asked shows the time it asked, kept current");
   assert.notEqual((await facts(dialog)).values[3], "", "the time reads in words");
   const link = dialog.getByRole("link", { name: "Open session" });
@@ -111,7 +111,7 @@ test("clauses 3, 4: a local asker's popover has its details and no link", { skip
   const dialog = page.getByRole("dialog", { name: NAME });
   await settled(() => dialog.isVisible(), true);
   const shown = await facts(dialog);
-  assert.deepEqual([shown.terms, shown.values.slice(0, 3)], [["Harness", "Computer", "Checkout", "Asked"], ["Claude Code", MACHINE, asker.checkout]]);
+  assert.deepEqual([shown.terms, shown.values.slice(0, 3), shown.values[4]], [["Harness", "Computer", "Checkout", "Asked", "Started by"], ["Claude Code", MACHINE, asker.checkout], "Ada Reviewer (ada@example.invalid)"]);
   assert.equal(await dialog.getByRole("link").count(), 0);
   assert.equal(await dialog.locator("prism-chip").count(), 0);
 });

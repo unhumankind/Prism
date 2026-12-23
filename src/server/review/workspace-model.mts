@@ -1627,7 +1627,7 @@ function recentlyAnswered(answered: any, closed: any) {
     seen.add(key);
     return true;
   });
-  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}) }));
+  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, options: gate.options ?? null, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}) }));
 }
 
 // Attention's kinds in the sidebar's order, each item of the page under one kind; a claim, an agent at work, and an answered question are none of them.

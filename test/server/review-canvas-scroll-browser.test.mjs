@@ -28,7 +28,7 @@ test("Attention's list and detail scroll apart, so the picked item stays in view
   const { page } = await stressPage(context, "attention", { viewport: { width: 1440, height: 800 } });
   const shown = await page.evaluate(() => {
     const workspace = document.getElementById("workspace");
-    const list = document.querySelector(".attention-list");
+    const list = document.querySelector(".attention-list-body");
     list.scrollTop = list.scrollHeight;
     workspace.scrollTop = workspace.scrollHeight;
     const frame = workspace.getBoundingClientRect();
