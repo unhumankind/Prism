@@ -193,7 +193,7 @@ PRISM_REQUIRE_BROWSER=1 npm test
 Agents follow the [`ci-workflows`](.agents/skills/ci-workflows/SKILL.md) skill before renaming or changing workflows under `.github/workflows/`, and people follow the same conventions.
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, static-check, and smoke job passed.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, desktop, static-check, and smoke job passed.
 CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest `CI` run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
@@ -225,6 +225,20 @@ Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them loc
 
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
+```
+
+A test file that needs the desktop app's toolchain runs in no shard either.
+CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit and the Rust toolchain, and runs only those files, and `ci-gate` waits for it.
+One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux.
+Name such a file in `DESKTOP_FILES` in `scripts/test-shard.mjs`, in the same change as the code it tests.
+The job sets `PRISM_REQUIRE_DESKTOP=1`, under which a missing browser or toolchain fails the run instead of skipping its tests.
+Run the desktop files locally the way CI does; on macOS and Windows leave out `--with-deps`:
+
+```bash
+npm install -g playwright@1.63.0
+npx playwright install --with-deps webkit
+PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=1200000
+node scripts/test-shard.mjs --desktop --list
 ```
 
 The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
