@@ -552,7 +552,8 @@ export function scheduleRecordSync(base: string, carriesWrite = true) {
 
 // How many syncs in a row of each store found a Git lock file busy, and the timer of the next try.
 const busyLockRetries = new Map<string, { count: number; timer: ReturnType<typeof setTimeout> }>();
-const BUSY_LOCK = /Unable to create '[^']*\.lock': File exists/;
+// Windows can refuse a lock file that its holder is deleting at that moment with Permission denied rather than File exists.
+const BUSY_LOCK = /Unable to create '[^']*\.lock': (File exists|Permission denied)/;
 
 /** After a sync that a busy Git lock file stopped, sync again a few times, waiting longer each time; a lock that stays is left to the person, as the sync status names it. */
 function retryAfterBusyLock(base: string, message: string) {
@@ -560,9 +561,11 @@ function retryAfterBusyLock(base: string, message: string) {
   const count = (busyLockRetries.get(base)?.count ?? 0) + 1;
   clearTimeout(busyLockRetries.get(base)?.timer);
   if (count > SETTINGS.busyLockRetries) { busyLockRetries.delete(base); return; }
+  // The failed sync may still be writing its status when the timer fires; the retry starts once it ended, never after the write debounce that a rerun waits for.
   const timer = setTimeout(() => {
-    if (running.has(base)) rerun.add(base);
-    else syncRecordStore(base).catch(() => {});
+    const retry = () => { syncRecordStore(base).catch(() => {}); };
+    if (running.has(base)) running.get(base).then(retry, retry);
+    else retry();
   }, SETTINGS.busyLockRetryMs * count);
   timer.unref();
   busyLockRetries.set(base, { count, timer });
