@@ -93,6 +93,7 @@ test("a failed group's sheet ends with the rerun, lists by its time among the qu
   // Actionability puts Needs your answer above Problems & blockers; switch to Newest first to verify timestamp ordering.
   await page.locator('[data-attention-group] prism-button').click();
   await page.locator('prism-menu[open] prism-menu-item[value="none"]').click();
+  await page.locator('prism-inbox[label="Open items"]').waitFor();
   await repainted(page);
   const titles = await page.locator("prism-inbox-item").allInnerTexts();
   const failedAt = titles.findIndex((text) => text.includes("failed"));
