@@ -232,6 +232,8 @@ function isolatedEnvironment(work) {
     XDG_CONFIG_HOME: path.join(home, ".config"), XDG_STATE_HOME: path.join(home, ".local/state"), XDG_DATA_HOME: path.join(home, ".local/share"),
     CLAUDE_PLUGIN_DATA: path.join(work, "plugin-data"), PLUGIN_DATA: path.join(work, "plugin-data"),
     GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
+    // The check and the builds it runs read each clone's state with git status while Prism syncs it; without this, each such read takes the clone's index lock for a moment and can stop a sync.
+    GIT_OPTIONAL_LOCKS: "0",
     PRISM_REVIEW_APP: "off", PRISM_NATIVE_ASSET_MANIFEST: path.join(work, "native-assets.json")
   };
   for (const folder of [home, own.XDG_CONFIG_HOME, own.XDG_STATE_HOME, own.XDG_DATA_HOME, own.PLUGIN_DATA]) mkdirSync(folder, { recursive: true });
