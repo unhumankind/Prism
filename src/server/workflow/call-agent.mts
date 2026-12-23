@@ -453,7 +453,11 @@ export async function issueAntigravityCallTicket({
   return { digest, ticket };
 }
 
-/** Atomically claims and deletes the oldest live (<30s) FIFO ticket matching `(toolName, args)`, or returns null. */
+// The last claim of each bucket in this process. Two calls with the same tool and arguments claim from one bucket, and claims that race for its
+// files can swap the calls' conversations or leave the earlier call without a ticket, so each claim starts after the one before it ends.
+const lastClaims = new Map<string, Promise<unknown>>();
+
+/** Atomically claims and deletes the oldest live (<30s) FIFO ticket matching `(toolName, args)`, or returns null. Claims take tickets in the order they are made. */
 export async function claimAntigravityCallTicket({
   toolName,
   args,
@@ -462,8 +466,18 @@ export async function claimAntigravityCallTicket({
 }: { toolName: unknown; args: unknown; callDirectory?: string; now?: number }): Promise<AntigravityCallTicket | null> {
   const name = text(toolName);
   if (!name) return null;
-  const digest = antigravityCallDigest(name, args);
-  const bucket = path.join(callDirectory, digest);
+  const bucket = path.join(callDirectory, antigravityCallDigest(name, args));
+  const claim = (lastClaims.get(bucket) ?? Promise.resolve()).then(() => claimOldestTicket(bucket, now));
+  const settled = claim.catch(() => {});
+  lastClaims.set(bucket, settled);
+  try {
+    return await claim;
+  } finally {
+    if (lastClaims.get(bucket) === settled) lastClaims.delete(bucket);
+  }
+}
+
+async function claimOldestTicket(bucket: string, now: number): Promise<AntigravityCallTicket | null> {
   const names = (await readdir(bucket).catch(() => []))
     .filter((entry) => /^\d+-\d+-\d+-[0-9a-f]+\.json$/.test(entry))
     .sort();
