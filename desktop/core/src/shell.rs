@@ -31,6 +31,8 @@ pub enum Event {
     /// The platform asks the app to quit, as the macOS application menu does.
     PlatformQuit,
     WindowOpened,
+    /// The URL that the open window shows, told right before each of the entry's lines, because the page changes its address without a load.
+    WindowAt { url: String },
     WindowClosed { url: String },
     /// Whether any window of the app has focus.
     Focus(bool),
@@ -113,8 +115,12 @@ pub struct Shell {
     /// The URL of the last `ready` line, kept while the server is stopped, because its window can still close then.
     root: Option<String>,
     window_open: bool,
+    /// The place of the last [`Event::WindowAt`] since the window opened, read when it came, while `root` was still its server's.
+    window_place: Option<String>,
     focused: bool,
-    /// An open and a chosen notice's place that came before `ready`, sent once it comes.
+    /// A quit was sent to the entry that started last. Its dialog comes after `ready`, so `ready` then sends no open that would replace it.
+    quit_sent: bool,
+    /// An open and a chosen notice's place that came before `ready`, sent once it comes unless a quit was sent.
     held_open: bool,
     held_place: Option<String>,
     /// Entries that sent `stopped` and whose exit has not come: it says nothing new, also after another entry started.
@@ -130,7 +136,9 @@ impl Shell {
             server: Server::Unstarted,
             root: None,
             window_open: false,
+            window_place: None,
             focused: false,
+            quit_sent: false,
             held_open: false,
             held_place: None,
             exits_due: 0,
@@ -155,7 +163,10 @@ impl Shell {
             }
             Event::Menu(MenuItem::StartAtLogin) => vec![register_login(!self.settings.open_at_login)],
             Event::Menu(MenuItem::Quit) | Event::PlatformQuit => match self.server {
-                Server::Starting | Server::Ready => vec![Effect::Send(json!({ "type": "quit" }))],
+                Server::Starting | Server::Ready => {
+                    self.quit_sent = true;
+                    vec![Effect::Send(json!({ "type": "quit" }))]
+                }
                 Server::Unstarted | Server::Stopped { .. } => vec![Effect::Exit],
             },
             Event::Menu(MenuItem::StartServer) => match self.server {
@@ -164,6 +175,11 @@ impl Shell {
             },
             Event::WindowOpened => {
                 self.window_open = true;
+                self.window_place = None;
+                Vec::new()
+            }
+            Event::WindowAt { url } => {
+                self.window_place = self.place(&url);
                 Vec::new()
             }
             Event::WindowClosed { url } => self.window_closed(&url),
@@ -207,6 +223,7 @@ impl Shell {
 
     fn spawn(&mut self) -> Vec<Effect> {
         self.server = Server::Starting;
+        self.quit_sent = false;
         let Launch { node, entry, home, .. } = &self.launch;
         vec![Effect::Spawn { program: node.clone(), args: vec![entry.into()], cwd: home.clone() }, self.menu()]
     }
@@ -214,11 +231,17 @@ impl Shell {
     fn ready(&mut self, url: String) -> Vec<Effect> {
         self.server = Server::Ready;
         self.root = Some(url);
+        let (held_open, held_place) = (std::mem::take(&mut self.held_open), self.held_place.take());
         let mut effects = vec![self.desktop()];
-        if std::mem::take(&mut self.held_open) || !self.launch.hidden {
-            effects.push(open_at(self.settings.last_place.as_deref()));
+        if self.quit_sent {
+            return effects;
         }
-        if let Some(place) = self.held_place.take() {
+        // A window that is open already shows a page of the server before, so it moves to this one.
+        if self.window_open || held_open || !self.launch.hidden {
+            let shown = self.window_place.as_deref().filter(|_| self.window_open);
+            effects.push(open_at(shown.or(self.settings.last_place.as_deref())));
+        }
+        if let Some(place) = held_place {
             effects.push(open_at(Some(&place)));
         }
         effects
@@ -238,9 +261,13 @@ impl Shell {
         }
     }
 
+    fn place(&self, url: &str) -> Option<String> {
+        place_of(url, self.root.as_deref()?)
+    }
+
     fn window_closed(&mut self, url: &str) -> Vec<Effect> {
         self.window_open = false;
-        match self.root.as_deref().and_then(|root| place_of(url, root)) {
+        match self.place(url) {
             Some(place) => {
                 self.settings.last_place = Some(place);
                 vec![Effect::SaveSettings(self.settings.clone())]

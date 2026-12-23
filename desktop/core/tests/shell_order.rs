@@ -73,6 +73,37 @@ fn a_window_closed_after_the_server_stopped_is_still_remembered() {
 }
 
 #[test]
+fn a_window_moves_again_at_each_restart_to_the_place_it_shows_on_the_server_before() {
+    let mut shell = shell(true);
+    shell.handle(ready());
+    shell.handle(Event::WindowOpened);
+    shell.handle(Event::WindowAt { url: format!("{ROOT}w/a/") });
+    let mut place = "w/a/";
+    for (root, next) in [("http://127.0.0.1:50211/session/second/", "w/b/"), ("http://127.0.0.1:50212/session/third/", "w/c/")] {
+        shell.handle(Event::EntryExited);
+        shell.handle(Event::Menu(MenuItem::StartServer));
+        let desktop = Effect::Send(json!({ "type": "desktop", "openAtLogin": false }));
+        let moved = Effect::Send(json!({ "type": "open", "place": place }));
+        assert_eq!(shell.handle(line(json!({ "type": "ready", "url": root }))), vec![desktop, moved]);
+        shell.handle(Event::WindowAt { url: format!("{root}{next}") });
+        place = next;
+    }
+}
+
+#[test]
+fn a_quit_kept_running_does_not_hold_back_the_window_after_a_restart() {
+    let mut shell = shell(true);
+    shell.handle(Event::Menu(MenuItem::Quit));
+    shell.handle(ready());
+    shell.handle(Event::WindowOpened);
+    shell.handle(Event::WindowAt { url: format!("{ROOT}w/a/") });
+    shell.handle(stopped("the server closed"));
+    shell.handle(Event::Menu(MenuItem::StartServer));
+    let open = Effect::Send(json!({ "type": "open", "place": "w/a/" }));
+    assert_eq!(shell.handle(ready()).last(), Some(&open));
+}
+
+#[test]
 fn a_start_at_login_change_while_stopped_keeps_the_status_and_sends_nothing() {
     let mut shell = shell(true);
     shell.handle(stopped("the server closed"));
