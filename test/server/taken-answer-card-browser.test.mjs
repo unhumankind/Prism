@@ -36,6 +36,9 @@ test("clause 11: an answer sent from this page that a waiting session took drops
   await answer.locator(".gate-deliver > .action-submit > prism-button[data-apply]").click();
   assert.equal((await waiting.done).result.structuredContent.status, "answered", "the waiting session took the answer");
 
+  await settled(() => page.locator(`prism-inbox-item[value="gate:${id}"]`).count(), 0);
+  await page.locator("#sidebar").getByText("Answered & closed").click();
+  await waitForView(page);
   const row = page.locator(`prism-inbox-item[value="answered:${id}"]`);
   await settled(() => shownText(row.locator('[slot="description"]')).catch(() => ""), `Keep · taken by ${NAME}`);
   await row.click();
@@ -57,7 +60,9 @@ test("clause 11: an answer sent from this page that a waiting session took drops
   await settled(() => tipOf(page), (tip) => tip?.startsWith("Not running."));
   assert.equal(await tipOf(page), `Not running. ${TAKEN_TIP}`);
 
-  // An untaken question keeps the tooltip that says how its session reads the answer.
+  // An untaken question stays in the Open inbox and keeps the tooltip that says how its session reads the answer.
+  await page.locator("#sidebar").getByText("Everything").click();
+  await waitForView(page);
   await page.locator(`prism-inbox-item[value="gate:${other}"]`).click();
   await repainted(page);
   await settled(() => tipOf(page), (tip) => tip?.startsWith("Not running."));

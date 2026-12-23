@@ -966,7 +966,8 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
       const attention: any = await withRecordReads(() => loadAttention(view.root)).catch(() => null);
       for (const item of attention?.needsYou ?? []) {
         const key = item?.type === "gate" ? `gate:${item.id}` : item?.type === "migration-question" ? `run:${item.run}/${item.group}` : null;
-        if (!key) continue;
+        // A question addressed to a teammate waits on them, so this computer does not notify it, as the counts leave it out.
+        if (!key || item.forMe === false) continue;
         const files = item.files ?? [];
         const title = item.type === "gate" ? String(item.question ?? "") : `Format migration · ${files[0]?.path ?? item.label ?? ""}${files.length > 1 ? ` and ${files.length - 1} more` : ""}`;
         waiting.push({ id: `${entry.id}/${item.type === "gate" ? `gate:${item.initiative?.id ?? ""}/${item.id}` : key}`, title, project: entry.name, place: `w/${entry.id}/?artifact=attention&item=${encodeURIComponent(key)}` });

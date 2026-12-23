@@ -51,36 +51,38 @@ test("a shipped initiative's open question shows as unavailable with the shipped
   assert.doesNotMatch(open, /gate-unavailable/);
 });
 
-test("Attention lists a shipped initiative's questions under their own group and shows Needs you empty when nothing else waits", async (context) => {
+test("Attention keeps shipped questions out of the Open inbox and lists them under Shipped on Answered & closed", async (context) => {
   const { base } = await shippedProject(context);
   const attention = (await get(base, `api/entity?ref=attention`)).json.data;
   // Only the shipped questions remain: the unshipped initiative's question is left out to show the empty state.
   const data = { ...attention, needsYou: attention.needsYou.filter((item) => item.type !== "gate") };
   const previous = globalThis.document;
-  globalThis.document = { addEventListener: () => {} };
+  globalThis.document = { addEventListener: () => {}, createElement: () => ({ innerHTML: "", firstElementChild: { setAttribute: () => {}, addEventListener: () => {}, querySelectorAll: () => [], remove: () => {} } }) };
   context.after(() => {
     globalThis.document = previous;
   });
   const { render } = await import("../../dist/server/review/public/views/attention.js");
   // The page head takes the summary figures beside the title.
-  const head = { html: "", querySelector: () => null, insertAdjacentHTML(_, html) { this.html += html; } };
+  const head = { html: "", querySelector: () => null, insertAdjacentHTML(_, html) { this.html += html; }, append: () => {} };
   const container = { innerHTML: "", isConnected: true, addEventListener: () => {}, querySelectorAll: () => [], querySelector: () => null, parentElement: { querySelector: () => head } };
-  render(container, { data }, { state: {}, hasArtifact: () => true, renderMarkdown: null });
+  render(container, { ref: "attention", data }, { state: {}, hasArtifact: () => true, renderMarkdown: null });
   const html = container.innerHTML;
   const list = html.slice(html.indexOf('<div class="attention-list"'), html.indexOf('<div class="attention-detail">'));
-  const start = list.indexOf('id="attention-group-shipped"');
-  const group = list.slice(start, list.indexOf("</section>", start));
-  assert.ok(list.indexOf('id="attention-group-shipped"') >= 0, "the shipped questions have their own group");
-  assert.doesNotMatch(list, /attention-group-needs/, "Needs you lists nothing");
-  assert.match(list.slice(0, list.indexOf('id="attention-group-shipped"')), /Nothing is waiting on you/, "Needs you shows its empty state before the shipped group");
-  assert.match(group, /<span>Shipped history<\/span>/);
-  assert.match(group, /left open when their initiative shipped, so they can no longer be answered/);
-  assert.equal(group.split("<prism-inbox-item").length - 1, 4);
-  // Each shipped question's detail names the shipped reason in place of the answer form.
-  const details = html.slice(html.indexOf('<div class="attention-detail">'));
+  assert.doesNotMatch(list, /attention-group-shipped/, "shipped questions are no longer in the Open inbox");
+  assert.doesNotMatch(list, /attention-group-needs/, "Needs your answer lists nothing");
+  assert.match(list, /Nothing is waiting on you/);
+  assert.match(head.html, /label="questions wait on you" value="0"/);
+
+  const answeredData = (await get(base, `api/entity?ref=${encodeURIComponent("attention:answered")}`)).json.data;
+  const answeredContainer = { innerHTML: "", isConnected: true, addEventListener: () => {}, querySelectorAll: () => [], querySelector: () => null, parentElement: { querySelector: () => head } };
+  render(answeredContainer, { ref: "attention:answered", data: answeredData }, { state: {}, hasArtifact: () => true, renderMarkdown: null });
+  const answeredHtml = answeredContainer.innerHTML;
+  assert.match(answeredHtml, /class="attention-shipped" summary="Shipped · 4"/);
+  assert.match(answeredHtml, /left open when their initiative shipped, so they can no longer be answered/);
+  assert.equal(answeredHtml.split('value="shipped:').length - 1, 4);
+  const details = answeredHtml.slice(answeredHtml.indexOf('<div class="attention-detail">'));
   assert.equal(details.split(REASON).length - 1, 4);
   assert.doesNotMatch(details, /gate-answer-form|data-answer-target/);
-  assert.match(head.html, /label="questions wait on you" value="0"/);
 });
 
 test("a refused answer shows the server's reason instead of saying the question has an answer", async () => {
