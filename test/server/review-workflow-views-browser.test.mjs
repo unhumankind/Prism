@@ -77,7 +77,8 @@ test("clause 81: a gate is answered from the keyboard alone", { skip }, async (c
   const browser = await launch(context);
   const page = await openPage(browser, opened.at(-1));
   await waitForView(page);
-  const choice = page.locator("#artifact").getByRole("radiogroup").first();
+  // The list's Mine and Everyone switch is a radio group too, and shows only where Git names a person, so the question's own choice is found by its element.
+  const choice = page.locator("#artifact prism-choice").first();
   await choice.getByRole("radio").first().focus();
   await page.keyboard.press("Space");
   let sent = false;
