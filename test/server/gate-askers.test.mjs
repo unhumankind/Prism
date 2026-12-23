@@ -26,11 +26,11 @@ test("clauses 1, 2, 6: a gate that a Claude Code session asks names its harness,
   const { s, server, id, review } = await claudeAsked(t);
   const asker = await askerOf(review, id);
   const record = filesBelow(s.root).find((entry) => entry.file.endsWith(path.join("askers", `${id}.json`)));
-  const { askedAt } = JSON.parse(record.text);
+  const { askedAt, startedBy } = JSON.parse(record.text);
   assert.ok(!Number.isNaN(Date.parse(askedAt)), "the shared asker record names when it asked");
   assert.deepEqual({ ...asker, state: undefined, reason: undefined, reach: undefined, wake: undefined }, {
     known: true, harness: "Claude Code", machine: MACHINE, checkout: CHECKOUT(s.root), cloud: false, launched: false, thisMachine: true,
-    state: undefined, reason: undefined, reach: undefined, wake: undefined, askedAt, session: null, accountKnown: null
+    startedBy, state: undefined, reason: undefined, reach: undefined, wake: undefined, askedAt, session: null, accountKnown: null
   });
   const state = result(await server.call("get_coordination_state", { initiative: INITIATIVE }));
   const gate = state.state.pending.find((item) => item.id === id);
@@ -81,7 +81,7 @@ test("clauses 4, 6, 7: a gate with no recorded asker shows an unknown asker", as
   const { updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
   const created = await updateCoordinationState({ projectRoot: s.root, initiative: INITIATIVE, expectedRevision: null, changes: { gateOperations: [{ op: "ask", kind: "assistance", question: "Install the signing key.", context: "Signing needs a key that only you can add.", artifacts: [] }] } });
   const asker = await askerOf(await s.page(), created.openedGates[0].id);
-  assert.deepEqual(asker, { known: false, harness: null, machine: null, checkout: null, cloud: false, launched: false, thisMachine: false, state: "unknown", reason: "Prism has no record of the session that asked this question.", reach: null, wake: null, askedAt: null, session: null, accountKnown: null });
+  assert.deepEqual(asker, { known: false, harness: null, machine: null, checkout: null, cloud: false, launched: false, thisMachine: false, state: "unknown", reason: "Prism has no record of the session that asked this question.", reach: null, wake: null, startedBy: null, askedAt: null, session: null, accountKnown: null });
 });
 
 test("clauses 6, 7: a gate asked on another machine shows that Prism can tell its state only there", async (t) => {

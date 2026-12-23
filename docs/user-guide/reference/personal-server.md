@@ -8,7 +8,7 @@ description: "Shared personal server lifecycle, environment isolation, running a
 ## Shared personal server lifecycle
 
 The review app is also your personal Prism server, and its discovery file `review-app.json` names who started it as `startedBy`: `desktop` when it was started with `PRISM_STARTED_BY=desktop`, as the desktop app starts it, and `plugin` otherwise.
-The app starts with the MCP server or the first hook of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
+The app starts with the MCP server, the first CLI tool call, or the first hook of the first Prism session, outlives that session, and exits after 30 minutes with no session and no open viewer.
 A session never replaces a running app because its Prism release differs, so sessions of two installed releases share the app that runs, and the app answers each of their calls with its own release.
 A session whose plugin release differs from the app's is told so once, as the last note of its first tool result and as the last line of the context that the session-start hook adds, with both releases and how to align them.
 When the plugin is older, it says to update the plugin of that harness and start a new session.
@@ -138,6 +138,10 @@ When `prism review` serves a review itself, its page shows a banner with the rea
 `prism review --workspaces` opens the app's own address, from any folder, with a tab that can make changes when no such tab is open.
 It opens the system browser only when no review tab that can make changes is open, and such a tab shows the project or a notice with a link to it instead.
 When the shared app cannot start or `PRISM_REVIEW_APP=off` is set, `prism review` serves the review itself until you stop it with `Ctrl-C`.
+
+Every Prism workflow tool also runs through the `prism` CLI (`<plugin folder>/dist/server/bin/prism`, added to `PATH` by Claude Code's session-start hook), sharing the same personal server and tool handlers as MCP.
+Run `prism tools [filter]` to list tools by workflow domain, `prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]` to inspect parameters or narrow large schemas to a single field or operation variant, `prism <tool> [--flags] [--json '<object>'] [--input <file|->]` to call a tool directly, and `prism batch [--stop-on-error]` to execute a JSON array of calls in sequence.
+When an earlier personal server release without `/control/cli/call` is still running, CLI calls fall back to `/control/sessions` automatically so upgrades complete without breaking in-flight sessions.
 
 ## Logs
 

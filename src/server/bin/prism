@@ -1,0 +1,8 @@
+#!/bin/sh
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if command -v cygpath >/dev/null 2>&1; then
+  script=$(cygpath -w "$dir/../cli.mjs")
+else
+  script="$dir/../cli.mjs"
+fi
+exec node "$script" "$@"

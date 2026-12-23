@@ -61,7 +61,7 @@ export const CREDENTIAL_VARIABLE = /(?:_TOKEN|_KEY|_PAT|_PWD|_PASSWD|_AUTH)$|SEC
 
 /** Whether a session variable may travel in a hello: never one that places a relay's own state folders, and never a credential. */
 export function helloVariable(name: string) {
-  return SESSION_VARIABLE.test(name) && !/^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR)$/.test(name) && !CREDENTIAL_VARIABLE.test(name);
+  return SESSION_VARIABLE.test(name) && !/^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_MCP_TOOLS)$/.test(name) && !CREDENTIAL_VARIABLE.test(name);
 }
 
 /**

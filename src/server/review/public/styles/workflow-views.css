@@ -490,13 +490,34 @@
 .attention-list {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+}
+
+.attention-list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--prism-space-2) var(--prism-space-3);
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+}
+
+.attention-list-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: var(--prism-space-1);
   min-width: 0;
+  min-height: 0;
   padding: var(--prism-space-4);
   overflow: auto;
   overscroll-behavior: contain;
-  border-right: var(--prism-stroke) solid var(--prism-color-line);
-  background: var(--prism-color-sunken);
 }
 
 .attention-group {
@@ -525,7 +546,7 @@
 }
 
 /* The group's name shows in capitals as small capitals of a larger size, which match the label's capitals, so its text stays as written,
-   such as "Needs you", wherever the page's text is read or copied. */
+   such as "Needs your answer", wherever the page's text is read or copied. */
 .attention-group-label > span:first-child {
   min-width: 0;
   font-size: var(--prism-font-size-lg);
@@ -551,8 +572,28 @@
   margin-top: 0;
 }
 
-.attention-earlier {
+.attention-earlier,
+.attention-shipped {
   margin-top: var(--prism-space-3);
+}
+
+.attention-addressed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-1);
+  padding-bottom: var(--prism-space-3);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.attention-addressed-value {
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.attention-activity-page {
+  padding: var(--prism-space-4) 0;
 }
 
 .attention-nothing {

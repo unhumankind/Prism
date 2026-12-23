@@ -72,9 +72,9 @@ dist/                # generated runtime and browser assets, same layout as src/
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
 vendor/plantuml/     # pinned MIT PlantUML browser runtime
-.claude-mcp.json     # Claude MCP server definition
-.codex-mcp.json      # native Codex MCP server definition
-mcp_config.json      # Antigravity MCP server definition
+.claude-mcp.json     # Claude MCP server definition (scoped to wait_for_user_gate and verify_slice)
+.codex-mcp.json      # native Codex MCP server definition (full tool set)
+mcp_config.json      # Antigravity MCP server definition (scoped to wait_for_user_gate and verify_slice)
 hooks.json           # Antigravity protojson hooks configuration
 ```
 
@@ -162,7 +162,7 @@ CI then calls a Prism record tool through real Claude Code and Codex CLIs, with 
 node scripts/host-smoke.mjs            # every check; pass claude, codex, codex-turn, or antigravity
 ```
 
-Codex calls the tool through its app server, and Claude Code runs one print-mode turn against a scripted local Messages API.
+Codex calls the tool through its app server MCP tool, and Claude Code runs one print-mode turn against a scripted local Messages API that verifies its two-tool MCP exposure (`wait_for_user_gate` and `verify_slice`) and runs `prism get_roadmap` through Bash.
 The `codex-turn` check runs one `codex exec` turn of a code-mode model against a scripted local Responses API, after trusting Prism's hooks with the hashes that the app server's `hooks/list` reports.
 It proves that the hooks run, that the first Prism call in a session resolves capacity, and that a Prism call naming an initiative is linked to that initiative's run cost.
 It runs on the latest Codex, which CI installs beside the oldest supported one and passes as `CODEX_BIN`, so a Codex release that breaks Prism fails CI.

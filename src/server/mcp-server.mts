@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import os from "node:os";
 import { jsonLine, readJsonLines } from "./json-lines.mjs";
@@ -71,7 +72,7 @@ import { reportFormatFinding } from "./workflow/format-findings.mjs";
 import { ArtifactCitationError } from "./workflow/artifact-citations.mjs";
 import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
-import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
+import { listedMcpTools, migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
 import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
 import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries, withAnswerReader } from "./workflow/note-deliveries.mjs";
@@ -89,6 +90,10 @@ import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } f
 import { RUN_KINDS } from "./session/run-options.mjs";
 import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
 import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
+import { readActiveCliCallById, type ActiveCliCallRecord } from "./workflow/cli-call-context.mjs";
+
+const cliCallStorage = new AsyncLocalStorage<ActiveCliCallRecord | null>();
+const currentCliCall = () => cliCallStorage.getStore() ?? null;
 // A launched run's server learns its launch from PRISM_LAUNCH, which an ACP agent may drop when it starts the server with its own
 // environment; the launch in the server's arguments then names it, so the run's gates and its result still reach its launch.
 if (!process.env.PRISM_LAUNCH && acpLaunch()) process.env.PRISM_LAUNCH = acpLaunch()!;
@@ -268,11 +273,11 @@ async function requestedGroup(argumentsValue: any, projectRoot: string) {
  * The checked facts of one tool call, run inside the call's session: Prism's Claude Code hook recorded its tool use, Prism's session-facts hook
  * saw the Codex session its metadata names, and the launch that PRISM_LAUNCH names; harness gives the one harness they agree on, or null.
  */
-async function callFacts(meta: any, ticket: any = currentAntigravityCallTicket()) {
-  const claudeCode = (await toolUseRecorded(meta).catch(() => false)) ? "claude-code" : null;
+async function callFacts(meta: any, ticket: any = currentAntigravityCallTicket(), cliCall: ActiveCliCallRecord | null = currentCliCall()) {
+  const claudeCode = (await toolUseRecorded(meta).catch(() => false)) || cliCall?.harness === "claude-code" ? "claude-code" : null;
   const session = callSessionId(meta);
-  const codex = session && (await codexSessionSeen(holderOf(session)).catch(() => false)) ? "codex" : null;
-  const antigravity = ticket ? "antigravity" : null;
+  const codex = (session && (await codexSessionSeen(holderOf(session)).catch(() => false))) || cliCall?.harness === "codex" ? "codex" : null;
+  const antigravity = ticket || cliCall?.harness === "antigravity" ? "antigravity" : null;
   return { harness: async (root: string, initiative: string | null) => agreedHarness([claudeCode, codex, antigravity, await launchHost({ projectRoot: root, initiative })]) };
 }
 
@@ -558,7 +563,16 @@ function olderThan(version: any, minimum: any) {
 }
 
 // A wait only helps when the host moves it to the background before its own tool timeout cancels it.
-function waitUnsupportedReason() {
+function waitUnsupportedReason(metadata?: any) {
+  if (metadata?.["prism/cli"] === true) {
+    if (metadata?.["prism/cliWait"] === "defer") {
+      return "The CLI call disabled waiting (--no-wait).";
+    }
+    if (metadata?.["prism/cliWait"] === "block") {
+      return null;
+    }
+    return "Shell commands cannot auto-background long waits; use the MCP wait_for_user_gate or verify_slice tool, pass --wait to block in the shell, or let the Stop hook wait.";
+  }
   const own = Number(process.env.PRISM_TOOL_TIMEOUT_MS);
   if (/\bantigravity\b/i.test(clientName ?? "")) {
     if (!Number.isFinite(own) || own < 60000) {
@@ -606,8 +620,14 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
     throw new Error("Pass initiative, the initiative whose coordination state holds the gates, or artifact, the requirement or ADR whose approval gates to wait on.");
   }
   let value;
-  const unsupported = waitUnsupportedReason();
-  const hookSession = callSessionId(metadata);
+  const unsupported = waitUnsupportedReason(metadata);
+  const cli = currentCliCall();
+  const host = clientHost();
+  const hookSession = callSessionId(metadata)
+    ?? ((cli?.harness === "codex" || cli?.harness === "claude-code") ? cli.sessionId : null)
+    ?? ((host === "codex" || host === "claude-code") && typeof metadata?.["prism/cliSessionId"] === "string" && metadata["prism/cliSessionId"].trim()
+      ? metadata["prism/cliSessionId"].trim()
+      : null);
   // Only the initiative's coordinator when the wait starts has it end on the person's changes; one step of the session tells whether it coordinates and which entries it holds at its start.
   // Every wait that names an initiative holds its gates in the session's notice record while it runs, so their answers reach the agent once, in its result, whichever agent waited.
   // An artifact wait holds no gates there, since its gates live in the artifact's status record.
@@ -702,20 +722,28 @@ async function withRecordStore(projectRoot: string, value: any) {
  * host session id, which Claude Code gives in the server's environment and Codex in each call's metadata, the cloud session the
  * environment names, and the launch PRISM_LAUNCH names.
  */
-function gateAsker(metadata: any, ticket: any = currentAntigravityCallTicket()) {
+function gateAsker(metadata: any, ticket: any = currentAntigravityCallTicket(), cliCall: ActiveCliCallRecord | null = currentCliCall()) {
   const launch = typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
   if (ticket) {
     return { harness: "Antigravity", host: "antigravity", sessionId: ticket.rootConversationId, cloud: environmentSessionLink(), launch };
   }
   const host = clientHost();
   const label = HOSTS.find((entry) => entry.host === host)?.label ?? clientHarness;
-  const sessionId = host === "claude-code" ? (process.env.CLAUDE_CODE_SESSION_ID?.trim() || null) : host === "codex" ? callSessionId(metadata) : null;
+  const sessionId = host === "claude-code"
+    ? (process.env.CLAUDE_CODE_SESSION_ID?.trim() || cliCall?.sessionId || callSessionId(metadata))
+    : host === "codex"
+      ? (cliCall?.sessionId || callSessionId(metadata))
+      : host === "antigravity"
+        ? (cliCall?.rootConversationId || cliCall?.sessionId || callSessionId(metadata))
+        : null;
   return { harness: label, host, sessionId, cloud: environmentSessionLink(), launch };
 }
 
-// The calling client's host: a verified Antigravity call ticket, else the first supported host whose label's first word, such as Claude, Codex, or Antigravity, the client's name contains.
+// The calling client's host: a verified Antigravity call ticket, else a verified CLI call's harness, else the first supported host whose label's first word, such as Claude, Codex, or Antigravity, the client's name contains.
 function clientHost() {
   if (currentAntigravityCallTicket()) return "antigravity";
+  const cli = currentCliCall();
+  if (cli?.harness && HOSTS.some((entry) => entry.host === cli.harness)) return cli.harness;
   const name = (clientName ?? "").toLowerCase();
   const found = HOSTS.find(({ label }) => name.includes(label.split(" ")[0].toLowerCase()));
   return found?.host ?? null;
@@ -968,7 +996,7 @@ async function callVerifySlice(argumentsValue: any, metadata: any, requestId: an
       dataDirectory: undefined,
       signal: controller.signal,
       harness: { name: clientHarness, host: clientHost(), policy: harnessSandboxPolicy },
-      maxWaitMs: waitUnsupportedReason() ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
+      maxWaitMs: waitUnsupportedReason(metadata) ? Number(process.env.PRISM_VERIFY_EARLY_RETURN_MS) || VERIFY_EARLY_RETURN_MS : Infinity,
       onProgress: progressToken === undefined ? undefined : (seconds: any) => progress(progressToken, seconds, `Running the test command (${seconds} s)`)
     });
     const brief = verificationBrief(value);
@@ -1652,7 +1680,7 @@ input.on("line", async (line) => {
         serverInfo: { name: "prism-review", version: pluginManifest.version }
       });
     } else if (request.method === "tools/list") {
-      const listed = scopedTools(tools, MIGRATION_SCOPE);
+      const listed = MIGRATION_SCOPE !== null ? scopedTools(tools, MIGRATION_SCOPE) : (personalContext ? tools : listedMcpTools(tools, process.env));
       // A read of run options closes the agent once it finds the marker, so the marker follows the list onto the output.
       if (await result(request.id, { tools: listed })) markToolsListed(process.env, process.argv, listed.map((tool: any) => tool.name));
     } else if (request.method === "tools/call") {
@@ -1660,25 +1688,45 @@ input.on("line", async (line) => {
       const meta = request.params?._meta;
       const { name } = request.params ?? {};
       const rawArguments = request.params?.arguments && typeof request.params.arguments === "object" ? request.params.arguments : {};
-      const antigravityTicket = !meta?.["claudecode/toolUseId"] && !callSessionId(meta)
-        ? await claimAntigravityCallTicket({ toolName: name, args: rawArguments }).catch(() => null)
+      const cliCall = typeof meta?.["prism/cliCallId"] === "string"
+        ? await readActiveCliCallById({ id: meta["prism/cliCallId"] }).catch(() => null)
         : null;
+      const antigravityTicket = cliCall
+        ? (cliCall.harness === "antigravity" && cliCall.conversationId && cliCall.rootConversationId
+          ? {
+              conversationId: cliCall.conversationId,
+              rootConversationId: cliCall.rootConversationId,
+              isSubagent: cliCall.isSubagent === true,
+              modelName: cliCall.modelName ?? null,
+              cwd: cliCall.cwd ?? null,
+              issuedAt: cliCall.issuedAt
+            }
+          : null)
+        : (!meta?.["claudecode/toolUseId"] && !callSessionId(meta)
+          ? await claimAntigravityCallTicket({ toolName: name, args: rawArguments }).catch(() => null)
+          : null);
       // A run's scoped server takes every call's project from the launch, so the notes and person changes of the call name it too.
-      const argumentsValue = await withAntigravityCallTicket(antigravityTicket, () => scopedArguments(request.params?.arguments));
+      const argumentsValue = await cliCallStorage.run(cliCall, () => withAntigravityCallTicket(antigravityTicket, () => scopedArguments(request.params?.arguments)));
       callNames.set(request.id, name);
       const started = performance.now(), done = log.doing(`call:${request.id}`, String(name));
       const call = toolCallContext();
-      const value: any = await withToolCall(call, () => withAntigravityCallTicket(antigravityTicket, () => withGateAsker(gateAsker(meta, antigravityTicket), () => withCallSessionHolder(antigravityTicket?.rootConversationId, () => withCallSession(meta, async () => {
+      const value: any = await cliCallStorage.run(cliCall, () => withToolCall(call, () => withAntigravityCallTicket(antigravityTicket, () => withGateAsker(gateAsker(meta, antigravityTicket, cliCall), () => withCallSessionHolder(antigravityTicket?.rootConversationId ?? cliCall?.rootConversationId ?? cliCall?.sessionId, () => withCallSession(meta, async () => {
         if (antigravityTicket && !antigravityTicket.isSubagent && antigravityTicket.modelName) {
           await writeAgentModel({ holder: holderOf(antigravityTicket.rootConversationId), model: antigravityTicket.modelName }).catch(() => {});
         }
-        const agent = await callAgent(meta).catch(() => undefined);
+        let agent = await callAgent(meta).catch(() => undefined);
         // A claim records the session's main agent model only when the call is positively that agent's.
-        const role = await callAgentRole(meta).catch(() => "unknown");
-        const facts = await callFacts(meta, antigravityTicket);
+        let role = await callAgentRole(meta).catch(() => "unknown");
+        if (cliCall && cliCall.harness !== "antigravity" && role === "unknown") {
+          role = cliCall.isSubagent ? "subagent" : "main";
+          if (cliCall.isSubagent && agent === "main") {
+            agent = cliCall.agentId ? `agent:${cliCall.agentId}` : cliCall.threadId ? `thread:${cliCall.threadId}` : "subagent";
+          }
+        }
+        const facts = await callFacts(meta, antigravityTicket, cliCall);
         // The call reads gates' answers as its session, so a reply held for an answer reaches it only when the reply names this session.
         return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", () => withAnswerReader(claimHolder(), async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id)))))))));
-      }))))).finally(done);
+      })))))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // Notes delivered to the session are recorded delivered right before the result that carries them is written, once nothing but the write is left,
       // so whoever reads that result already finds them delivered; every way out before that leaves them for the session's next result.

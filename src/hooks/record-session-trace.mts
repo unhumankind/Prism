@@ -24,6 +24,7 @@ import {
 } from "../server/session/session-trace-store.mjs";
 import { recordFinishedRuns } from "../server/session/run-records.mjs";
 import { readWorkflowConfig, runStatisticsCollection } from "../server/workflow/workflow-config.mjs";
+import { clearActiveCliCall, cliCallsDirectory, cliTargetsDirectory, consumeCliCallTargets } from "../server/workflow/cli-call-context.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 
@@ -36,6 +37,7 @@ const AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const USAGE_READ_EVENTS = new Set(["PostToolUse", "PostToolUseFailure", "PreCompact", "SubagentStop", "SessionEnd"]);
 const TOOL_EVENTS = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure"]);
 const TOOL_RESULT_EVENTS = new Set(["PostToolUse", "PostToolUseFailure"]);
+const SHELL_TOOLS = new Set(["Bash", "bash", "shell", "exec_command", "exec", "run_command"]);
 const MAX_ESTIMATED_RESPONSE_BYTES = 1024 * 1024;
 const CUSTOM_EVENT_KEYS = [
   "event_id",
@@ -424,8 +426,9 @@ async function runStatisticsEvents({
   transcriptMetadata,
   deadline,
   readClaudeUsage,
-  readCallTarget
-}: { hookInput: any; hostEvent: any; occurredAt: any; collector: any; projectRoot: string; sessionId: string | null; transcriptMetadata: any; deadline: any; readClaudeUsage: any; readCallTarget: any }) {
+  readCallTarget,
+  environment = process.env
+}: { hookInput: any; hostEvent: any; occurredAt: any; collector: any; projectRoot: string; sessionId: string | null; transcriptMetadata: any; deadline: any; readClaudeUsage: any; readCallTarget: any; environment?: NodeJS.ProcessEnv }) {
   if (!sessionId || !["claude-code-hook", "codex-hook"].includes(collector)) return [];
   const rootKey = executionKeyFor(sessionId, "root");
   const callId = nonemptyString(hookInput.tool_use_id);
@@ -454,10 +457,11 @@ async function runStatisticsEvents({
   // A target whose project config cannot be read adds a prism_call without target facts, which lowers the following cost.
   const prismCall = async (options: any) => {
     if (!TOOL_RESULT_EVENTS.has(hostEvent) || !callId) return [];
+    const toolName = nonemptyString(hookInput.tool_name);
     let target = null;
     try {
       target = await readCallTarget({
-        toolName: nonemptyString(hookInput.tool_name),
+        toolName,
         toolInput: hookInput.tool_input,
         projectRoot,
         deadline
@@ -465,14 +469,58 @@ async function runStatisticsEvents({
     } catch {
       target = null;
     }
-    if (!isObject(target)) return [];
-    return [runStatisticsEvent({
-      ...options,
-      eventType: "prism_call",
-      eventId: `prism-call:${sha256(options.executionHash)}:${callId}`,
-      call: callId,
-      prismCall: target.collected === false ? null : target
-    })];
+    if (isObject(target)) {
+      return [runStatisticsEvent({
+        ...options,
+        eventType: "prism_call",
+        eventId: `prism-call:${sha256(options.executionHash)}:${callId}`,
+        call: callId,
+        prismCall: target.collected === false ? null : target
+      })];
+    }
+    if (toolName && SHELL_TOOLS.has(toolName)) {
+      const entries = await consumeCliCallTargets({
+        sessionId,
+        toolUseId: callId,
+        directory: cliTargetsDirectory(environment)
+      }).catch(() => []);
+      if (entries.length > 0) {
+        const events = [];
+        for (let index = 0; index < entries.length; index += 1) {
+          const entry = entries[index];
+          let cliTarget = null;
+          try {
+            cliTarget = await readCallTarget({
+              toolName: entry.toolName.startsWith("mcp__") ? entry.toolName : `mcp__prism-review__${entry.toolName}`,
+              toolInput: {
+                projectRoot: entry.projectRoot,
+                initiative: entry.initiative,
+                ...(entry.slice ? { slice: entry.slice } : {}),
+                ...(entry.activeSlice ? { activeSlice: entry.activeSlice } : {}),
+                ...(entry.actorRole ? { actor: { role: entry.actorRole } } : {})
+              },
+              projectRoot: entry.projectRoot || projectRoot,
+              deadline
+            });
+          } catch {
+            cliTarget = null;
+          }
+          if (isObject(cliTarget)) {
+            events.push(runStatisticsEvent({
+              ...options,
+              eventType: "prism_call",
+              eventId: index === 0
+                ? `prism-call:${sha256(options.executionHash)}:${callId}`
+                : `prism-call:${sha256(options.executionHash)}:${callId}:${index}`,
+              call: callId,
+              prismCall: cliTarget.collected === false ? null : cliTarget
+            }));
+          }
+        }
+        return events;
+      }
+    }
+    return [];
   };
 
   if (collector === "codex-hook") {
@@ -858,7 +906,8 @@ export function createSessionTraceNormalizer({
           transcriptMetadata,
           deadline: startedAt + usageReadBudgetMs,
           readClaudeUsage,
-          readCallTarget
+          readCallTarget,
+          environment
         });
       } catch {
         runEvents = [];
@@ -921,6 +970,12 @@ export async function recordSessionTrace({
     const inputText = await readHookInput(input);
     const parsedHookInput = JSON.parse(inputText);
     const hookInput = normalizeHookInput(parsedHookInput);
+    if (TOOL_RESULT_EVENTS.has(hookInput.hook_event_name) && nonemptyString(hookInput.tool_use_id)) {
+      await clearActiveCliCall({
+        toolUseId: hookInput.tool_use_id,
+        directory: cliCallsDirectory(environment)
+      }).catch(() => false);
+    }
     const normalize = typeof normalizer === "function"
       ? normalizer
       : normalizer?.normalize?.bind(normalizer);
