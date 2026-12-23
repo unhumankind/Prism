@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { demoProject, openPage, playwright, reviewUrl, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { readyEntry } from "./fixtures/desktop-entry.mjs";
+import { demoProject, openPage, playwright, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { control, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
 
 // The desktop app shows the review app in the operating system's web view, WebKit on macOS and Linux, while the other browser tests run
-// Chromium. This file opens the review app's places in Playwright's WebKit and fails on any page error or failed script, so a page that
-// breaks in WebKit fails before a person meets it in the desktop window. It runs in CI's desktop job, which installs WebKit and sets
+// Chromium. This file opens the review app's places in Playwright's WebKit, on the server and at the URLs that the desktop entry gives the
+// desktop window, and fails on any page error, console error, or failed script, so a page that breaks in WebKit fails before a person
+// meets it in the desktop window. A session's own server would not do: it answers 404 to the reads that only the personal server serves,
+// which the browser logs as console errors in every place. It runs in CI's desktop job, which installs WebKit and sets
 // PRISM_REQUIRE_DESKTOP; elsewhere it skips when Playwright's WebKit is not installed. Clauses are those of the local-alpha contract.
 
 let webkit = null;
@@ -23,12 +27,17 @@ const PLACES = ["attention", "roadmap", "requirements", "decisions", "glossary",
 test("§5 every place of the review app opens in WebKit without a page error", { skip, timeout: 300000 }, async (context) => {
   await useAppDirectory(context);
   const root = await demoProject(context);
-  const { base } = await serveProject(context, root);
+  const folder = await stateFolder(context);
+  const entry = await readyEntry(context, folder);
+  const leased = await control(await readDiscovery(folder.directory), "/control/projects/desktop-webkit-test", { method: "PUT", body: { projectRoot: root } });
+  assert.equal(leased.status, 200, leased.raw);
   const browser = await webkit.launch();
   context.after(() => browser.close());
   for (const place of PLACES) {
     const errors = [];
-    const page = await openPage(browser, reviewUrl(base, place), { prepare: (opened) => {
+    entry.send({ type: "open", place: `w/${leased.body.workspaceId}/?artifact=${encodeURIComponent(place)}` });
+    const { url } = await entry.next("open");
+    const page = await openPage(browser, url, { prepare: (opened) => {
       opened.on("console", (message) => { if (message.type() === "error") errors.push(`${place}: ${message.text()}`); });
       opened.on("requestfailed", (request) => { if (/\.(?:js|css)(?:\?|$)/.test(request.url())) errors.push(`${place}: ${request.url()} ${request.failure()?.errorText}`); });
     } });
