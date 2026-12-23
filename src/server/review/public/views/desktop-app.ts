@@ -11,6 +11,7 @@ const FIND_TRIES = 3;
 const FIND_RETRY_MS = 250;
 const NOTHING_STOPS = "Nothing stops until you choose Quit Prism.";
 const SESSIONS_UNREAD = "Sessions may be running. Quitting stops Prism's server, which they use for their gates and records, after its store syncs finish.";
+const UNREAD_NOTE = `<prism-inline-note class="quit-message" tone="warning"><prism-icon slot="start" name="warning" size="xs" aria-hidden="true"></prism-icon><span>Prism could not read the running sessions just now.</span><prism-button id="quit-dialog-retry" size="sm" variant="ghost">Try again</prism-button></prism-inline-note>`;
 const READ_ONLY = "This tab can only read, so it cannot quit Prism.";
 
 /** How long a session has run, in whole minutes, such as `12 min` or `1 h 5 min`. */
@@ -64,7 +65,11 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
   }
 
   function drawQuit() {
-    part("quit-dialog-unread").hidden = running !== null;
+    // The page holds the note only while it says something; a further failed read keeps its button, which may have the focus.
+    const unread = part("quit-dialog-unread");
+    unread.hidden = running !== null;
+    if (running !== null) unread.replaceChildren();
+    else if (!unread.firstElementChild) unread.innerHTML = UNREAD_NOTE;
     part("quit-dialog-message").textContent = running === null ? SESSIONS_UNREAD : quitMessage(running.length);
     const sessions = part("quit-dialog-sessions");
     sessions.hidden = !running?.length;
@@ -173,7 +178,9 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
     if (value === "on" || value === "off") void chooseLogin(value === "on");
   });
   part("settings-desktop-quit").addEventListener("click", () => void openQuit());
-  part("quit-dialog-retry").addEventListener("click", () => void retryRunning());
+  part("quit-dialog-unread").addEventListener("click", (event: any) => {
+    if (event.target.closest("#quit-dialog-retry")) void retryRunning();
+  });
   part("quit-dialog-keep").addEventListener("click", () => dialog.close());
   confirm.addEventListener("click", () => void quit());
   // However the dialog closes, the address stops asking for it, so a reload does not ask again.
