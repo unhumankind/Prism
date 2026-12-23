@@ -166,6 +166,9 @@ An answered requirement or ADR approval whose asking session Prism recorded, or 
 The main Attention inbox shows only open items that need attention, while active workers and slice claims live on **Agents**.
 Use the **Group by** control at the top of the list to switch between **Actionability** (default: **Needs your answer**, **Problems & blockers**, and **Ready & FYI**), **Work** (by initiative, plus **Workspace**), **Kind** (**Permissions**, **Approvals**, **Decisions & reviews**, **Action needed**, **Blockers & failures**, **Review findings**, and **Problems & formats**), **Person** (**For you**, **Anyone**, and one group per teammate), and **Newest first** (flat chronological list).
 Prism remembers your grouping choice in your preferences.
+Each initiative and slice page also opens the same inbox filtered to that work item in its **Inbox** tab, the first tab in the strip, with an accent count badge when questions or permissions wait on you or **Anyone**.
+A parent slice's **Inbox** tab includes items from its descendant slices and adds a **Slice** grouping option, and emerging, envisioned, closed, or invalid initiative pages offer **Inbox** beside **Overview**.
+An **Open** / **Answered & closed** switch inside the tab shows resolved history for that work item alongside its open items.
 
 Each question records who started the asking session from Git config (`user.name` and `user.email`) alongside the session metadata, without modifying older gate records inside `state.json`.
 An agent may also pass an optional `addressedTo` value (`anyone`, a person's name, or `Name <email>`) when asking a question or approval; when omitted, operational and slice questions default to the session starter, while requirement and ADR approvals default to **Anyone**.

@@ -451,13 +451,13 @@
 /* The page fills the workspace and the list and the detail scroll apart, so the picked item stays in view however far the list is scrolled. */
 /* The workspace itself never scrolls behind Attention: it lays the page out as a column and only the list and the detail scroll,
    since a percentage height alone leaves some browsers room to scroll the workspace as well. */
-.workspace:has(> .artifact-view .attention-inbox) {
+.workspace:has(> .artifact-view > .structured-view > .attention-inbox) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.artifact-view:has(.attention-inbox) {
+.artifact-view:has(> .structured-view > .attention-inbox) {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -466,16 +466,20 @@
   padding: 0;
 }
 
-.artifact-view:has(.attention-inbox) > .structured-view {
+.artifact-view:has(> .structured-view > .attention-inbox) > .structured-view {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
 }
 
-.artifact-view:has(.attention-inbox) > .artifact-header {
+.artifact-view:has(> .structured-view > .attention-inbox) > .artifact-header {
   margin: 0;
   padding: var(--prism-space-7) var(--prism-space-7) var(--prism-space-6);
+}
+
+.work-inbox-surface {
+  min-width: 0;
 }
 
 .attention-inbox {
@@ -485,6 +489,26 @@
   min-width: 0;
   min-height: 0;
   border-top: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.attention-inbox.is-embedded {
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-lg);
+  overflow: clip;
+}
+
+.attention-inbox.is-embedded .attention-list,
+.attention-inbox.is-embedded .attention-list-body {
+  overflow: visible;
+}
+
+.attention-inbox.is-embedded .attention-group-label {
+  position: static;
+}
+
+.attention-inbox.is-embedded .attention-detail {
+  container: attention-detail / inline-size;
+  overflow: visible;
 }
 
 .attention-list {
@@ -2208,7 +2232,7 @@
   }
 
   /* On a phone the list and the picked item take turns; the back link returns to the list. */
-  .artifact-view:has(.attention-inbox) > .artifact-header {
+  .artifact-view:has(> .structured-view > .attention-inbox) > .artifact-header {
     padding: var(--prism-space-6) var(--prism-space-5) var(--prism-space-5);
   }
 
