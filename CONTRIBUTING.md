@@ -517,11 +517,28 @@ A development-only dependency, used only by tests, build scripts, linters, or CI
 | No license, unknown, or custom terms | Not allowed until the maintainer approves it |
 
 A package with a choice of licenses, such as `(MIT OR GPL-3.0)`, is used under the allowed one.
-`npm run check:licenses` enforces this table on every package in the npm lockfiles, and CI runs it.
+`npm run check:licenses` enforces this table on every package in the npm lockfiles and every crate in the Cargo lockfiles, and CI runs it.
 It treats every package that is not development-only as shipped, including optional platform packages.
 [`scripts/dependency-licenses.json`](scripts/dependency-licenses.json) holds the exact lists the check uses, so change it together with this table.
-An exception the maintainer approves goes under `approved` in that file, keyed by package name with the reason as its value.
+Its `lockfiles` lists the npm lockfiles, and its `cargoLockfiles` lists the Cargo lockfiles, whose crates all count as shipped apart from the workspace's own.
+A Cargo lockfile names no licenses, so the check takes each crate's license from [`scripts/cargo-licenses.json`](scripts/cargo-licenses.json) and fails on a crate that the file does not name.
+After a change to a Cargo lockfile, record the licenses again, which needs `cargo`, and commit the file with the lockfile:
+
+```bash
+node scripts/check-dependency-licenses.mjs --record-cargo
+```
+
+An exception the maintainer approves goes under `approved` in `scripts/dependency-licenses.json`, keyed by package or crate name with the reason as its value.
+A license the maintainer approves for every crate goes under `approvedLicenses`, keyed by its SPDX identifier.
 Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build collects.
+
+### Approved exceptions
+
+The maintainer approved these exceptions for the desktop app on 2026-12-09:
+
+- The crates `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`, and `option-ext`, under MPL-2.0, which Tauri compiles into the app unmodified.
+- The license `Unicode-3.0`, a permissive data license, for any crate.
+- The GTK and WebKitGTK libraries that the Linux AppImage carries, under LGPL, as separate, unmodified shared libraries that users can replace.
 
 ## Writing skills
 

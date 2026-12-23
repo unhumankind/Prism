@@ -1,6 +1,16 @@
 {
   "lockfiles": ["src/native-runtime/package-lock.json", "scripts/native-build/package-lock.json"],
+  "cargoLockfiles": [],
   "allowed": ["MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Apache-2.0", "0BSD", "Unlicense", "CC0-1.0", "Zlib", "BlueOak-1.0.0", "Python-2.0", "OFL-1.1", "CC-BY-4.0"],
   "notAllowed": ["GPL-*", "AGPL-*", "SSPL-*", "EUPL-*", "CC-BY-SA-*", "CC-BY-NC-*", "BUSL-*", "Elastic-*", "Commons-Clause", "UNKNOWN", "UNLICENSED", "SEE LICENSE IN *"],
-  "approved": {}
+  "approvedLicenses": {
+    "Unicode-3.0": "Approved by the owner on 2026-12-09: a permissive data license that Tauri's crates carry into the desktop app."
+  },
+  "approved": {
+    "cssparser": "Approved by the owner on 2026-12-09: MPL-2.0, compiled unmodified into the desktop app through Tauri, with its license and source location shipped.",
+    "cssparser-macros": "Approved by the owner on 2026-12-09: MPL-2.0, compiled unmodified into the desktop app through Tauri, with its license and source location shipped.",
+    "dtoa-short": "Approved by the owner on 2026-12-09: MPL-2.0, compiled unmodified into the desktop app through Tauri, with its license and source location shipped.",
+    "selectors": "Approved by the owner on 2026-12-09: MPL-2.0, compiled unmodified into the desktop app through Tauri, with its license and source location shipped.",
+    "option-ext": "Approved by the owner on 2026-12-09: MPL-2.0, compiled unmodified into the desktop app through Tauri, with its license and source location shipped."
+  }
 }
