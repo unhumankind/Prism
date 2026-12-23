@@ -5,7 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { isolateGit } from "./fixtures/workspace-artifacts.mjs";
-import { CLAUDE_SESSION, INITIATIVE, LOCATION, PLAN, QUESTION, get, actionOf, apply, askQuestion, deliveryOf, listing, noteOf, noteTarget, posixOnly, questionTarget, reply, replyProject, result, sessionTargets } from "./fixtures/reply-continues.mjs";
+import { CLAUDE_SESSION, INITIATIVE, LOCATION, PLAN, QUESTION, get, actionOf, apply, askQuestion, deliveryOf, listing, noteOf, noteTarget, personNote, posixOnly, questionTarget, reply, replyProject, result, sessionTargets } from "./fixtures/reply-continues.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 import { thisMachine } from "../../dist/server/workflow/gate-continuations.mjs";
 import { sessionHolder } from "../../dist/server/workflow/slice-claims.mjs";
@@ -36,6 +36,52 @@ async function storedReply(store, note, { id, text, session, goesTo, machine, at
 }
 
 const deliveredTexts = (read) => (read.deliveredNotes ?? []).map((item) => item.text);
+
+// Every note file of the plan, by its path below the notes' folder.
+async function noteFiles(store) {
+  const root = path.join(store, "artifact-notes", ...LOCATION.split("/"));
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => path.join(entry.parentPath ?? entry.path, entry.name));
+}
+
+/**
+ * Applies a change to the plan's notes, takes back the files it stored, and brings them again one by one in the order Prism wrote them, with a read by the session after each:
+ * the texts that any of those reads gave the session, so a gap between two writes shows without a race. Answers them with the kinds of the files.
+ */
+async function readBetweenWrites(store, agent, change) {
+  const before = new Set(await noteFiles(store));
+  const applied = await change();
+  assert.equal(applied.status, 200, JSON.stringify(applied.json));
+  const written = [];
+  for (const file of (await noteFiles(store)).filter((file) => !before.has(file))) written.push({ file, bytes: await readFile(file) });
+  written.sort((left, right) => path.basename(left.file) < path.basename(right.file) ? -1 : 1);
+  for (const { file } of written) await rm(file);
+  const given = [];
+  for (const { file, bytes } of written) {
+    await writeFile(file, bytes);
+    given.push(...deliveredTexts(result(await agent.call("get_roadmap", {}))));
+  }
+  return { given, kinds: written.map(({ bytes }) => JSON.parse(bytes).kind) };
+}
+
+test("a held reply, note, or edit reaches its session in no read between the writes that store it", { skip: posixOnly }, async (context) => {
+  const { store, review, agent, note, holder, version } = await replyProject(context, { plans: HOLD });
+  await askQuestion(agent, version);
+  const mentions = [{ kind: "session", id: holder }];
+
+  const replied = await readBetweenWrites(store, agent, () => reply(review, note, "Two days."));
+  assert.deepEqual(replied.given, [], `the reply waits for the answer at every point of ${replied.kinds.join(", ")}`);
+  assert.deepEqual(replied.kinds, ["reply", "route", "delivery", "delivery"], "the route is stored once, ahead of the first delivery");
+
+  const noted = await readBetweenWrites(store, agent, () => personNote(review, version, 3, `See @session:${holder}.`, { mentions }));
+  assert.deepEqual(noted.given, [], `the note waits for the answer at every point of ${noted.kinds.join(", ")}`);
+
+  assert.equal((await personNote(review, version, 1, "Nobody yet.")).status, 200);
+  const own = result(await agent.call("get_artifact", { path: PLAN })).notes.find((item) => item.text === "Nobody yet.").id;
+  const edit = actionOf(await listing(review.base, noteTarget(own), review.headers), "note.edit");
+  const edited = await readBetweenWrites(store, agent, () => apply(review.base, { action: "note.edit", target: noteTarget(own), input: { reply: "", text: `Now @session:${holder}.`, mentions: JSON.stringify(mentions) }, revision: edit.revision }, review.headers));
+  assert.deepEqual(edited.given, [], `the edited note waits for the answer at every point of ${edited.kinds.join(", ")}`);
+});
 
 test("listing a note's actions starts nothing for a stored held reply, and a held reply whose gate is gone reaches its session's next result", { skip: posixOnly }, async (context) => {
   const { s, store, review, agent, note, holder } = await replyProject(context, { plans: HOLD });

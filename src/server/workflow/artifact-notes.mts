@@ -1112,12 +1112,16 @@ async function checkMentions(mentions: any[] | undefined, author: any, itemExist
   return kept;
 }
 
+/** Where a delivery to a session goes: its Goes to value or null, the computer and account that send it, and why the delivery only waits, or null. */
+export interface DeliveryRoute { goesTo: string | null; by: { account: string | null; machine: { id: string; host: string } }; reason: string | null }
+
 /**
  * Apply update_notes operations to an artifact while the caller holds the store's artifact lock: every operation is checked against the artifact as the earlier ones leave it before any file is written,
  * so a refused call stores nothing. author is the caller's author record, and itemExists tells whether the roadmap holds an entry.
+ * routes holds, by holder id, where the review app decided that a delivery to a session goes, stored ahead of that delivery, so no read finds the delivery without it.
  * Returns { results, notes }: for each operation { note, reply? } with the ids it touched, and each touched note as get_artifact returns it.
  */
-export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false, initiative = null }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean; initiative?: string | null }) {
+export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false, initiative = null, routes = new Map() }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean; initiative?: string | null; routes?: Map<string, DeliveryRoute> }) {
   checkShape(operations, places);
   const model = await readModel(seen, scope, address, artifact);
   const byId = new Map(model.notes.map((entry) => [entry.note.id, { ...entry, open: entry.note.state === "open", index: entry.note.placement.status === "gone" ? null : entry.note.placement.index }]));
@@ -1151,15 +1155,19 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
     for (const delivery of entry.note.deliveries ?? []) if (delivery.session !== undefined) sentTo.add(sentKey(entry.note.id, null, delivery.session));
     for (const reply of entry.note.replies ?? []) for (const delivery of reply.deliveries ?? []) if (delivery.session !== undefined) sentTo.add(sentKey(entry.note.id, reply.id, delivery.session));
   }
-  // A delivery to a session starts pending in a file of its own; a mention of a work item reads as kept from the mention itself until a session reads it.
+  // A delivery to a session starts pending in a file of its own, after its route's when the call names one; a mention of a work item reads as kept from the mention itself until a session reads it.
   const send = (id: string, reply: string | null, targets: any[]) => {
     for (const to of targets) {
       if (to.kind !== "session") continue;
       sentTo.add(sentKey(id, reply, to.id));
-      add(id, { kind: "delivery", reply, to, state: "pending", reason: null });
+      const route = routes.get(to.id);
+      if (route) add(id, { kind: "route", reply, to, goesTo: route.goesTo, by: route.by });
+      add(id, { kind: "delivery", reply, to, state: "pending", reason: route?.reason ?? null });
       sent.push({ note: id, reply, session: to.id });
     }
   };
+  // The files that sending a text to these sessions stores.
+  const sendFiles = (targets: { id: string }[]) => targets.reduce((count, target) => count + (routes.has(target.id) ? 2 : 1), 0);
   const fits = (note: any, count: number) => {
     if (note.files + count > FILES_PER_NOTE_MAX) throw fail("note_limit", `The note ${note.note.id} would hold more than the ${FILES_PER_NOTE_MAX} changes that a note may hold, so nothing was stored.`);
   };
@@ -1218,7 +1226,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       const reply = `r-${randomBytes(8).toString("hex")}`;
       const targets = sendsOf(mentions, note.author).filter((target) => target.kind === "session");
-      fits(note, 1 + targets.length);
+      fits(note, 1 + sendFiles(targets));
       add(operation.note, { kind: "reply", reply, text: operation.text, author, mentions });
       send(operation.note, reply, targets);
       note.replies.set(reply, author);
@@ -1232,7 +1240,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       // A session that the edit mentions and that the text was never sent to is sent the edited text, as a new mention is.
       const targets = mentions.filter((mention) => mention.kind === "session" && !sentTo.has(sentKey(operation.note, reply, mention.id))).map((mention) => ({ kind: "session", id: mention.id }));
-      fits(note, 1 + targets.length);
+      fits(note, 1 + sendFiles(targets));
       add(operation.note, { kind: "edit", reply, text: operation.text, mentions, author });
       send(operation.note, reply, targets);
       results.push({ note: operation.note, ...(reply === null ? {} : { reply }) });

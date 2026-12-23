@@ -21,7 +21,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, heldGate, pendingApprovalGates, pendingGateAsked, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { locationArtifact, NOTE_ID, scopeFolder } from "./artifact-paths.mjs";
-import { continueSent, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
+import { continueSent, goalRoutes, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
@@ -2920,22 +2920,23 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     const { artifact } = read;
     const author = { type: "person", name: applied.by.name, host: personHost() };
     // Where the note or reply goes is decided before it is stored, from the targets of each session it reaches, so a Goes to that names no target it offers stores and starts nothing.
+    // An edit takes no Goes to, so each session it mentions is reached on its preset.
     const entries = new Map<string, any>();
     const goals = new Map<string, ReplyGoal>();
-    if (definition.id === "note.reply" || definition.id === "note.write") {
-      const chosen: Record<string, string> = goesToInput(goesToRaw);
-      const reached = reachedSessions(definition, read, checked!.after);
-      for (const holder of Object.keys(chosen)) if (!reached.some((item) => item.holder === holder)) throw notOfferedReply(holder, "The note does not reach that session.");
-      for (const { holder, workItem } of reached) {
-        const entry = await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
-        entries.set(holder, entry);
-        goals.set(holder, replyGoal(entry, chosen[holder] ?? null));
-      }
+    const chosen: Record<string, string> = takesGoesTo ? goesToInput(goesToRaw) : {};
+    const reached = reachedSessions(definition, read, checked!.after);
+    for (const holder of Object.keys(chosen)) if (!reached.some((item) => item.holder === holder)) throw notOfferedReply(holder, "The note does not reach that session.");
+    for (const { holder, workItem } of reached) {
+      const entry = await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
+      entries.set(holder, entry);
+      goals.set(holder, replyGoal(entry, chosen[holder] ?? null));
     }
+    // Only a change that reaches a session names this computer, so any other needs no party.
+    const by = goals.size ? await thisParty(env) : null;
     // The store write repeats the artifact's version or the note's newest change under the artifact lock, so a change that lands after the read above is refused as stale.
     const written = await applyPersonNote(projectRoot, {
       location: artifact.location, label: artifact.scope.label, version: parsed.kind === "artifact" ? checked!.after.version : null, revision: parsed.kind === "note" ? artifact.revision : null,
-      operation: definition.operation(checked!.after, read), author, itemExists: roadmapHolds(projectRoot)
+      operation: definition.operation(checked!.after, read), author, itemExists: roadmapHolds(projectRoot), routes: by ? goalRoutes(goals, by) : new Map()
     }).catch((error) => {
       if (error?.code === "artifact_not_found" || error?.code === "note_unknown") throw unknownTarget(target);
       if (error?.code === "version_conflict" || error?.code === "note_changed") throw fail("stale_revision", parsed.kind === "artifact" ? "The file changed since the page read it." : "The note changed since the page read it.");
@@ -2944,17 +2945,11 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     stored = written.results[0];
-    // A person's own note or reply that was sent to sessions continues each in the same press on its goal, and a session it reached that no goal was decided for, such as one an edit mentions, on its preset;
+    // A person's own note or reply that was sent to sessions continues each in the same press on its goal, whose route the store already keeps with it;
     // a change that a store sync brings starts nothing.
-    if (written.deliveries?.sent.length) {
-      for (const { session } of written.deliveries.sent) {
-        if (goals.has(session)) continue;
-        const entry = await sessionTargetsOf(projectRoot, session, { env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
-        entries.set(session, entry);
-        goals.set(session, replyGoal(entry, null));
-      }
+    if (by && written.deliveries?.sent.length) {
       deliveries = await continueSent({
-        projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, goals, by: await thisParty(env),
+        projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, goals, by, routed: false,
         startNewSession: (session: string) => startReplySession(projectRoot, entries.get(session), env), env
       });
       await recordContinued(projectRoot, artifact.scope, written.deliveries.location, deliveries, goals, env);

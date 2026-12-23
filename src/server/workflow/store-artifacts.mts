@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { answerNotesOn, answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
+import { answerNotesOn, answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange, type DeliveryRoute } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -1849,9 +1849,10 @@ export async function storeNoteTarget(projectRoot: string, label: string, below:
  * Apply one person's note change from the review app to the artifact at a location below artifacts/ under the store's artifact lock, as update_notes applies an agent's, as author:
  * a place operation against version, refused with version_conflict and data.version when the artifact is another version now,
  * or a reply, edit, or set_state against revision, the newest change file of its note that the page read, refused with note_changed and data.revision when the note changed since.
+ * routes says where the change goes for each session it reaches, stored with the change under the same lock.
  * Returns { results, notes } as update_notes does.
  */
-export async function applyPersonNote(projectRoot: string, { location, label, version = null, revision = null, operation, author, itemExists }: { location: string; label: string; version?: string | null; revision?: string | null; operation: any; author: any; itemExists: (id: string) => Promise<boolean> }) {
+export async function applyPersonNote(projectRoot: string, { location, label, version = null, revision = null, operation, author, itemExists, routes }: { location: string; label: string; version?: string | null; revision?: string | null; operation: any; author: any; itemExists: (id: string) => Promise<boolean>; routes: Map<string, DeliveryRoute> }) {
   return refusing(async () => {
     const seen = await seenScopes(projectRoot);
     return withArtifactStoreLock(seen, async () => {
@@ -1868,7 +1869,7 @@ export async function applyPersonNote(projectRoot: string, { location, label, ve
         if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
         if (current.revision !== revision) throw fail("note_changed", `The note ${operation.note} changed since the page read it.`, { revision: current.revision });
       }
-      const { results, notes, changes, sent } = await applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true });
+      const { results, notes, changes, sent } = await applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true, routes });
       const [change] = changes!;
       const file = checkoutPath(seen.kinds, held.address);
       // The sessions that the change was sent to, for the review app that applied it to continue.
