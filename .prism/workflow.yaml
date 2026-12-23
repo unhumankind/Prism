@@ -25,3 +25,9 @@ notes:
   - section: "Product (this repository's value before conversion)"
     text: |-
       - Name: prism
+sharedPaths: [desktop]
+components:
+  desktop:
+    folder: desktop
+  desktop-core:
+    folder: desktop/core
