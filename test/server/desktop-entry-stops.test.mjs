@@ -87,9 +87,11 @@ test("§21 a quit that a tab sends while the entry still starts closes the serve
   await rm(projects, { force: true });
   await link(gate, projects);
   const go = async () => {
+    // The entry can answer the quit before it reads the list, and until it has the pipe open, opening it to write fails with ENXIO.
+    const pipe = await settled(() => open(gate, constants.O_WRONLY | constants.O_NONBLOCK));
+    // The entry's later reads of the list find a file, not the pipe.
     await writeFile(`${projects}.next`, "{}\n", { mode: 0o600 });
     await rename(`${projects}.next`, projects);
-    const pipe = await open(gate, constants.O_WRONLY | constants.O_NONBLOCK);
     await pipe.writeFile("{}\n");
     await pipe.close();
   };
