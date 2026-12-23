@@ -101,6 +101,84 @@ fn open_30_an_open_chosen_before_ready_is_sent_once_ready() {
 }
 
 #[test]
+fn quit_30_a_quit_sent_before_ready_is_not_replaced_by_an_open_at_ready() {
+    let place = "w/0123456789abcdef/?artifact=attention&item=a";
+    // What the person chose before or after the quit does not matter: no open may follow the entry's confirmation.
+    let chosen: [&[Event]; 5] = [
+        &[Event::Menu(MenuItem::Quit)],
+        &[Event::PlatformQuit],
+        &[Event::Menu(MenuItem::Open), Event::Menu(MenuItem::Quit)],
+        &[Event::NoticeChosen { place: place.into() }, Event::Menu(MenuItem::Quit)],
+        &[Event::Menu(MenuItem::Quit), Event::Menu(MenuItem::Open), Event::NoticeChosen { place: place.into() }],
+    ];
+    for hidden in [false, true] {
+        for events in chosen {
+            let mut shell = Shell::new(settings(false, Some("w/0123456789abcdef/")), launch(hidden));
+            shell.handle(Event::Start);
+            let asked: Vec<Value> = events.iter().flat_map(|event| sent(&shell.handle(event.clone()))).collect();
+            assert_eq!(asked, vec![json!({ "type": "quit" })], "{events:?}");
+            assert_eq!(shell.handle(ready()), vec![Effect::Send(json!({ "type": "desktop", "openAtLogin": false }))], "hidden {hidden}, {events:?}");
+            let url = format!("{ROOT}?desktop=quit#write=grant");
+            let confirm = shell.handle(line(json!({ "type": "confirm", "url": url, "running": [{ "id": "launch-0123456789abcdef", "title": "export-retries", "project": "/work/exports" }] })));
+            assert_eq!(shown(&confirm), vec![url], "the quit dialog is the last page shown");
+            // The person kept Prism running: the answered quit holds back no later choice.
+            assert_eq!(sent(&shell.handle(Event::Menu(MenuItem::Open))), vec![json!({ "type": "open", "place": "w/0123456789abcdef/" })]);
+        }
+    }
+}
+
+#[test]
+fn quit_30_a_quit_lost_with_an_entry_that_stopped_does_not_hold_back_the_next_start() {
+    let mut shell = Shell::new(settings(false, None), launch(false));
+    shell.handle(Event::Start);
+    shell.handle(Event::Menu(MenuItem::Quit));
+    shell.handle(Event::EntryExited);
+    shell.handle(Event::Menu(MenuItem::StartServer));
+    assert_eq!(sent(&shell.handle(ready())), vec![json!({ "type": "desktop", "openAtLogin": false }), json!({ "type": "open", "place": null })]);
+}
+
+#[test]
+fn notify_30_a_notice_chosen_before_ready_is_the_last_open_sent_at_ready() {
+    let first = "w/0123456789abcdef/?artifact=attention&item=a";
+    let last = "w/0123456789abcdef/?artifact=attention&item=b";
+    for hidden in [false, true] {
+        let mut shell = Shell::new(settings(false, Some("w/0123456789abcdef/")), launch(hidden));
+        shell.handle(Event::Start);
+        for place in [first, last] {
+            assert!(sent(&shell.handle(Event::NoticeChosen { place: place.into() })).is_empty(), "nothing is sent before ready");
+        }
+        assert_eq!(sent(&shell.handle(ready())).last(), Some(&json!({ "type": "open", "place": last })), "hidden {hidden}");
+    }
+}
+
+#[test]
+fn restart_30_a_window_open_when_the_server_starts_again_moves_to_the_new_server() {
+    for hidden in [true, false] {
+        let (mut shell, _) = started(hidden, settings(false, Some("w/0123456789abcdef/")));
+        shell.handle(Event::Menu(MenuItem::Open));
+        shell.handle(line(json!({ "type": "open", "url": format!("{ROOT}w/0123456789abcdef/#write=grant") })));
+        shell.handle(Event::WindowOpened);
+        shell.handle(Event::EntryExited);
+        shell.handle(Event::Menu(MenuItem::StartServer));
+        let root = "http://127.0.0.1:50211/session/zyxwvutsrqponmlkjihgfedcba9876543210ZYXWVUTS/";
+        let again = shell.handle(line(json!({ "type": "ready", "url": root, "release": "0.42.0" })));
+        assert_eq!(sent(&again), vec![json!({ "type": "desktop", "openAtLogin": false }), json!({ "type": "open", "place": "w/0123456789abcdef/" })], "hidden {hidden}");
+        let url = format!("{root}w/0123456789abcdef/#write=grant");
+        assert_eq!(shown(&shell.handle(line(json!({ "type": "open", "url": url })))), vec![url]);
+    }
+}
+
+#[test]
+fn restart_30_a_hidden_start_whose_window_closed_opens_none_when_the_server_starts_again() {
+    let (mut shell, _) = started(true, settings(false, None));
+    shell.handle(Event::WindowOpened);
+    shell.handle(Event::EntryExited);
+    shell.handle(Event::WindowClosed { url: format!("{ROOT}w/0123456789abcdef/") });
+    shell.handle(Event::Menu(MenuItem::StartServer));
+    assert_eq!(sent(&shell.handle(ready())), vec![json!({ "type": "desktop", "openAtLogin": false })]);
+}
+
+#[test]
 fn close_30_closing_the_last_window_remembers_its_place_and_keeps_running() {
     let (mut shell, _) = started(false, settings(false, None));
     shell.handle(Event::WindowOpened);

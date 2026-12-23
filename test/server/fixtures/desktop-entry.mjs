@@ -59,6 +59,8 @@ export function startEntry(context, folder, extra = {}) {
   const send = (message) => child.stdin.write(`${typeof message === "string" ? message : JSON.stringify(message)}\n`);
   defer(context, async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
+    // The entry may already be closing, as after a quit on the page, and then its input is a broken pipe; before teardown that still fails.
+    child.stdin.on("error", (error) => { if (error.code !== "EPIPE") throw error; });
     try { send({ type: "stop" }); } catch {}
     child.stdin.end();
     await exited;
