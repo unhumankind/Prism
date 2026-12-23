@@ -184,9 +184,12 @@ test("a quoted chat answer answers only this initiative's ask of its gate id", a
   assert.equal(asked.chatApproval, true);
   // Gate ids are unique only within an initiative, so the same id kept for another initiative's ask is not this one.
   const asksFile = path.join(reviewAppDirectory(), "sandbox-asks.json");
-  const stored = JSON.parse(await readFile(asksFile, "utf8"));
-  stored.asks = stored.asks.map((ask) => ask.gate === asked.gateId && ask.root === root ? { ...ask, initiative: "invoices" } : ask);
-  await writeFile(asksFile, `${JSON.stringify(stored, null, 2)}\n`);
+  // Every test process shares this file, so the edit holds its lock, or another test's write would undo it.
+  await withFileLock(asksFile, async () => {
+    const stored = JSON.parse(await readFile(asksFile, "utf8"));
+    stored.asks = stored.asks.map((ask) => ask.gate === asked.gateId && ask.root === root ? { ...ask, initiative: "invoices" } : ask);
+    await writeFile(asksFile, `${JSON.stringify(stored, null, 2)}\n`);
+  });
   await assert.rejects(verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: "download", approvalGate: asked.gateId, chatApproval: { quote: "Yes, run it." } }), (error) => error.code === "validation_failed" && /answers only an ask that this machine's verification made/.test(error.message));
   assert.ok((await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.some((item) => item.id === asked.gateId), "this initiative's ask stays open");
 });
