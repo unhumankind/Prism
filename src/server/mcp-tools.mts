@@ -667,7 +667,8 @@ export const tools = [
                         additionalProperties: false,
                         description: "Required for decision gates: the answer you recommend, as one of the options when the gate has options, and why.",
                         properties: { option: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }, reason: { type: "string", minLength: 1, maxLength: 500 } }
-                      }
+                      },
+                      addressedTo: { type: "string", minLength: 1, maxLength: 200, description: "Who this question is addressed to: a person's name (or 'Name <email>'), or 'anyone' for anyone on the team. Defaults to the person who started this session (or 'anyone' for requirement/ADR approvals)." }
                     }
                   },
                   {

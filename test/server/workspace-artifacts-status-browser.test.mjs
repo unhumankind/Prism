@@ -97,8 +97,7 @@ test("clause 34: a tab that watches Attention keeps an approval under Recent cha
   const gate = ok(await prism.call("update_artifact", { operations: [{ op: "ask_approval", path: FILE, question: "Approve billing?", context: "Billing." }] })).artifacts[0].gate;
   const review = await reviewBrowser(context, api);
   const browser = await launch(context);
-  const watcher = await openPage(browser, pageUrl(review, "attention"), { viewport: { width: 1440, height: 900 } });
-  await watcher.waitForFunction((file) => document.body.textContent.includes(file) || [...document.querySelectorAll("*")].some((node) => node.shadowRoot?.textContent.includes(file)), FILE, { timeout: 10000 }).catch(() => {});
+  const watcher = await openPage(browser, pageUrl(review, "attention:activity"), { viewport: { width: 1440, height: 900 } });
   const recent = () => watcher.evaluate(() => document.querySelector("[data-recent-changes]")?.textContent ?? "");
   // Another tab of the same page answers the gate, as the person does on the card.
   assert.equal((await answer(review, { id: gate, choice: "approve", note: null })).status, 200);

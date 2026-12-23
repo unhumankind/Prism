@@ -64,8 +64,8 @@ test("a review gate's answer is the shared renderer's row of its gate.answer lis
 
   const question = await shownText(page.locator(`${SHEET} .gate-question`));
   await submitOf(answer).click();
-  await settled(() => page.locator(".attention-group[aria-labelledby='attention-group-answered'] prism-inbox-item").filter({ hasText: question.slice(0, 40) }).count(), 1);
-  assert.equal(await page.locator(".attention-group[aria-labelledby='attention-group-answered'] prism-inbox-item").filter({ hasText: question.slice(0, 40) }).count(), 1, "the answered question moves to Answered");
+  await settled(() => page.locator(".attention-group[aria-labelledby='attention-group-needs'] prism-inbox-item prism-spinner").filter({ has: page.locator(":scope") }).count(), (n) => n >= 1);
+  assert.equal(await page.locator(".attention-group[aria-labelledby='attention-group-needs'] prism-inbox-item").filter({ hasText: question.slice(0, 40) }).count(), 1, "the answered question stays in place with a spinner until taken");
   assert.deepEqual(page.errors, []);
 });
 
@@ -134,7 +134,7 @@ test("an answer being written survives another answer of the same initiative: th
     return { status: applied.status, question: gate.question };
   }, target);
   assert.equal(other.status, 200);
-  await settled(() => page.locator(".attention-group[aria-labelledby='attention-group-answered'] prism-inbox-item").count(), (count) => count > 0);
+  await settled(() => page.locator(".attention-group[aria-labelledby='attention-group-needs'] prism-inbox-item prism-spinner").count(), (count) => count > 0);
   await repainted(page);
   const kept = await page.evaluate(() => {
     const active = document.activeElement;

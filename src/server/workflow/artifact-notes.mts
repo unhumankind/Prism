@@ -11,6 +11,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
 import type { Block, BlockKind, Placement, WrittenBlock, Words } from "../review/public/views/document-blocks.js";
 import { storeFileOf, storeReads } from "./store-reads.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 
 // Notes on a store artifact: each change to a note is one file of its own below artifact-notes/<the artifact's location>/<note id>/,
 // so changes that two machines make never change the same file and a store sync brings each one as it is.
@@ -1022,7 +1023,7 @@ export async function personNotesSince(seen: any, scope: any, address: any, arti
 
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
   write: { required: ["version", "line", "text"], optional: ["words", "occurrence", "mentions"] },
-  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options"] },
+  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options", "addressedTo"] },
   reply: { required: ["note", "text"], optional: ["mentions"] },
   edit: { required: ["note", "text"], optional: ["reply", "mentions"] },
   set_state: { required: ["note", "state"], optional: [] }
@@ -1083,6 +1084,13 @@ function checkQuestion(operation: any, index: number) {
   }
   if (options !== null && !options.some((option: any) => option.id === recommended.option)) throw invalid(index, "needs recommended.option naming one of the question's options");
   if (options === null && recommended.option !== undefined) throw invalid(index, "has recommended.option, but a question without options takes only recommended.reason");
+  if (Object.hasOwn(operation, "addressedTo")) {
+    try {
+      parseAddressedTo(operation.addressedTo);
+    } catch (caught: any) {
+      throw invalid(index, `has invalid addressedTo: ${caught.message}`);
+    }
+  }
 }
 
 function checkText(text: string) {

@@ -48,8 +48,8 @@ export function parseEntityRef(ref: any) {
   if (ref === "launches") return { kind: "agents" };
   const group = /^agents:(needs-you|this-computer|other|expired|archived)$/.exec(ref ?? "");
   if (group) return { kind: "agents", page: group[1] };
-  // Attention's filtered pages: one kind, one initiative's items, the roadmap's open questions, or the questions answered this week.
-  let match = /^attention:(questions|findings|failed|blocked|ready|problems|formats|answered|roadmap-questions|work\/[A-Za-z0-9_-]+)$/.exec(ref ?? "");
+  // Attention's filtered pages: one kind, one initiative's items, the roadmap's open questions, answered & closed, or the activity log.
+  let match = /^attention:(questions|findings|failed|blocked|ready|problems|formats|answered|activity|roadmap-questions|work\/[A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "attention", page: match[1] };
   // Knowledge's own pages: the diagrams, the records behind the open slice, and this week's record changes.
   match = /^knowledge:(diagrams|touched|changed)$/.exec(ref ?? "");

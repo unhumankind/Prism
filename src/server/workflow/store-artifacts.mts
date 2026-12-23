@@ -16,6 +16,7 @@ import { checkArtifactFolders, noteToolCallWrite, recordStoreOf, repositoryScope
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { StoreReadError, storeFileOf, storePathsWritten, storeReads } from "./store-reads.mjs";
 import { declaredView } from "./view-declarations.mjs";
@@ -78,7 +79,7 @@ export const UPDATE_ARTIFACT_SCHEMA = object({
     object({ op: { const: "remove" }, path: text, expectedVersion: version, ...scopeFields }, ["op", "path", "expectedVersion"]),
     object({ op: { const: "move_scope" }, path: text, expectedVersion: version, ...scopeFields }, ["op", "path", "expectedVersion", "scope"]),
     object({ op: { const: "decide" }, path: text, expectedVersion: { type: "string", minLength: 1, maxLength: 200 }, option: { type: "string", minLength: 1, maxLength: 500 }, rationale: decisionText, consequences: decisionText, mechanism: decisionText, ...scopeFields }, ["op", "path", "expectedVersion", "option", "rationale", "consequences", "mechanism"]),
-    object({ op: { const: "ask_approval" }, path: text, status: { type: "string", minLength: 1, maxLength: 200 }, shipped: { type: "string", minLength: 1, maxLength: 200 }, question: text, context: { type: "string", maxLength: 8000 }, initiative: workItemId, slice: workItemId, ...scopeFields }, ["op", "path", "context"])
+    object({ op: { const: "ask_approval" }, path: text, status: { type: "string", minLength: 1, maxLength: 200 }, shipped: { type: "string", minLength: 1, maxLength: 200 }, question: text, context: { type: "string", maxLength: 8000 }, initiative: workItemId, slice: workItemId, addressedTo: { type: "string", minLength: 1, maxLength: 200 }, ...scopeFields }, ["op", "path", "context"])
   ] } }
 }, ["projectRoot", "operations"]);
 
@@ -97,7 +98,8 @@ export const UPDATE_NOTES_SCHEMA = object({
       op: { const: "ask" }, version: { type: "string", minLength: 1, maxLength: 200 }, line: { type: "integer", minimum: 1, maximum: 9007199254740991 }, words: noteText, occurrence: { type: "integer", minimum: 1, maximum: 9007199254740991 },
       question: noteText, context: { type: "string", maxLength: 8000 },
       options: { type: "array", minItems: 1, maxItems: 8, items: object({ id: { type: "string", minLength: 1, maxLength: 40 }, label: { type: "string", minLength: 1, maxLength: 200 }, consequence: { type: "string", minLength: 1, maxLength: 300 } }) },
-      recommended: object({ option: { type: "string", minLength: 1, maxLength: 40 }, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["reason"])
+      recommended: object({ option: { type: "string", minLength: 1, maxLength: 40 }, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["reason"]),
+      addressedTo: { type: "string", minLength: 1, maxLength: 200 }
     }, ["op", "version", "line", "question", "context", "recommended"]),
     object({ op: { const: "reply" }, note: noteId, text: noteText, mentions }, ["op", "note", "text"]),
     object({ op: { const: "edit" }, note: noteId, reply: noteId, text: noteText, mentions }, ["op", "note", "text"]),
@@ -646,7 +648,16 @@ function checkOperation(config: any, kinds: any, operation: any) {
   checkName(operation.path, address);
   if (address.rest === "") throw fail("invalid_path", `${file} is the configured folder itself; name a file inside it.`);
   if (STATUS_OPERATIONS.has(operation.op) && !hasStatus(address.kind)) throw notAStatusArtifact(file);
-  if (operation.op === "ask_approval") checkWorkItem(file, operation);
+  if (operation.op === "ask_approval") {
+    checkWorkItem(file, operation);
+    if (operation.addressedTo !== undefined) {
+      try {
+        parseAddressedTo(operation.addressedTo);
+      } catch (caught: any) {
+        throw fail("validation_failed", `The addressedTo of the approval of ${file} is invalid: ${caught.message}`);
+      }
+    }
+  }
   if (operation.op === "decide" && address.kind !== "adrs") throw fail("not_draft", `${file} is no ADR, and decide decides only a Draft ADR; nothing changed.`);
   if (operation.op === "decide") {
     for (const field of ["option", "rationale", "consequences", "mechanism"]) if (!operation[field].trim()) throw fail("validation_failed", `The ${field} of the decision of ${file} is blank; write it out; nothing changed.`);
@@ -824,9 +835,16 @@ export async function updateArtifact(input: any) {
     const asked = (result?.artifacts ?? []).map((entry: any) => entry?.gate).filter((gate: any) => typeof gate === "string");
     if (asked.length) {
       // The operations apply in order and each ask_approval adds one asked gate, so the nth asked gate serves the nth ask's initiative.
-      const named = checked.filter((item: any) => item.operation.op === "ask_approval").map((item: any) => typeof item.operation.initiative === "string" ? item.operation.initiative : null);
+      const asks = checked.filter((item: any) => item.operation.op === "ask_approval");
       const { recordGateAskers } = await import("./gate-askers.mjs");
-      await recordGateAskers(input.projectRoot, asked.map((gate: string, index: number) => ({ gate, named: named[index] ?? null })));
+      await recordGateAskers(input.projectRoot, asked.map((gate: string, index: number) => {
+        const op = asks[index]?.operation;
+        return {
+          gate,
+          named: typeof op?.initiative === "string" ? op.initiative : null,
+          ...(op?.addressedTo !== undefined ? { addressedTo: parseAddressedTo(op.addressedTo) } : {})
+        };
+      }));
     }
     return result;
   });
@@ -1936,9 +1954,18 @@ export async function updateNotes(input: any, { author, itemExists }: { author: 
       // Each question's gate records the calling session as its asker, as every gate does, under the note-gate target that its answer and continuations name.
       const asked = applied.results.filter((result: any) => typeof result.gate === "string");
       if (asked.length) {
+        const askOps = input.operations.filter((op: any) => op?.op === "ask");
         const { recordGateAskers } = await import("./gate-askers.mjs");
         const location = artifactLocation(scope, address);
-        await recordGateAskers(input.projectRoot, asked.map((result: any) => ({ gate: result.gate, named: initiative, target: noteGateTarget(scope, location, result.gate) })));
+        await recordGateAskers(input.projectRoot, asked.map((result: any, index: number) => {
+          const raw = askOps[index]?.addressedTo;
+          return {
+            gate: result.gate,
+            named: initiative,
+            target: noteGateTarget(scope, location, result.gate),
+            ...(raw !== undefined ? { addressedTo: parseAddressedTo(raw) } : {})
+          };
+        }));
       }
       return applied;
     });

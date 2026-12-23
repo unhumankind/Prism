@@ -57,7 +57,7 @@ test("clause 59: Attention lists the request as a Permission under Needs you wit
   for (const part of ["Write probe.txt", "Permission", "Export reports", "Gemini CLI"]) assert.match(row, new RegExp(part.replace(".", "\\.")));
   assert.equal(await item(page).getAttribute("icon"), "lock");
   const group = page.locator(".attention-group").filter({ has: item(page) });
-  assert.match(await text(group.locator(".attention-group-label")), /^Needs you/);
+  assert.match(await text(group.locator(".attention-group-label")), /^Needs your answer/);
   await item(page).click();
   const sheet = page.locator(".attention-sheet:not([hidden])");
   assert.match(await text(sheet.locator(".gate-question")), /^Gemini CLI asks you to allow: Write probe\.txt$/);
