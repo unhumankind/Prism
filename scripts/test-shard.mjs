@@ -44,7 +44,7 @@ export function testFiles(root = ROOT) {
 export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-reads.test.mjs", "code-place-file-view-browser.test.mjs", "component-index-preparation-timing.test.mjs", "note-records-bounds.test.mjs", "personal-server-relay-timing.test.mjs", "taken-revision-timing.test.mjs"]);
 
 // The test files that need the desktop app's toolchain, which --desktop runs in CI's desktop-tests job alone; a file listed here that is gone fails that run.
-export const DESKTOP_FILES = Object.freeze(["desktop-webkit-browser.test.mjs"]);
+export const DESKTOP_FILES = Object.freeze(["desktop-shell-core.test.mjs", "desktop-webkit-browser.test.mjs"]);
 
 /** The test files that the shards split: every test file but the timing files and the desktop files. */
 export function shardedFiles(root = ROOT) {

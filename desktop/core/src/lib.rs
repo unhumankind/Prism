@@ -1,0 +1,145 @@
+//! The desktop shell's policy and behavior, which need no window and no process: the shell's own settings file, where a URL opens, the
+//! place a window shows, which waiting items notify, and in [`Shell`] what each platform event asks of the platform.
+
+mod shell;
+
+pub use shell::{Effect, Event, Launch, MenuItem, MenuState, Shell};
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+use url::Url;
+
+const OPEN_AT_LOGIN: &str = "openAtLogin";
+const LAST_PLACE: &str = "lastPlace";
+
+/// What `desktop.json` holds: the keys that this version knows, and every other key as it was read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings {
+    pub open_at_login: bool,
+    pub last_place: Option<String>,
+    others: Map<String, Value>,
+}
+
+impl Settings {
+    /// Reads the file; one that is missing, unreadable, or no JSON object, and a field of the wrong type, read as the default.
+    pub fn load(file: &Path) -> Settings {
+        let read = fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let Some(Value::Object(mut others)) = read else { return Settings::default() };
+        let open_at_login = others.remove(OPEN_AT_LOGIN).and_then(|value| value.as_bool()).unwrap_or_default();
+        let last_place = others.remove(LAST_PLACE).and_then(|value| value.as_str().map(String::from));
+        Settings { open_at_login, last_place, others }
+    }
+
+    /// Writes the whole object, creating the folder. The file is replaced in one step, so a write that fails leaves the earlier one whole.
+    pub fn save(&self, file: &Path) -> io::Result<()> {
+        let mut object = self.others.clone();
+        object.insert(OPEN_AT_LOGIN.into(), self.open_at_login.into());
+        object.insert(LAST_PLACE.into(), self.last_place.clone().into());
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let mut name = OsString::from(file);
+        name.push(".tmp");
+        let written = PathBuf::from(name);
+        fs::write(&written, format!("{:#}\n", Value::Object(object)))?;
+        fs::rename(&written, file)
+    }
+}
+
+/// Where a URL that the window is asked to show opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// In the window, because it is a page of the server that the shell runs.
+    Window,
+    /// In the person's default browser.
+    Browser,
+    /// Nowhere.
+    Refuse,
+}
+
+/// Routes a URL, given the URL of the entry's `ready` line.
+pub fn route(url: &str, root: &str) -> Route {
+    let Ok(url) = Url::parse(url) else { return Route::Refuse };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Route::Refuse;
+    }
+    match Url::parse(root) {
+        Ok(root) if inside(&url, &root) => Route::Window,
+        _ => Route::Browser,
+    }
+}
+
+/// The place that a window's URL shows: what follows the `ready` URL, without the fragment, which can hold a write grant.
+/// A URL outside the server and the quit dialog's have none, so the shell never opens a window at them again.
+pub fn place_of(url: &str, root: &str) -> Option<String> {
+    let (url, root) = (Url::parse(url).ok()?, Url::parse(root).ok()?);
+    // The server moves `?desktop=quit` below the workspace it opens, so the quit place is known by its query and not by its path.
+    if !inside(&url, &root) || url.query_pairs().any(|(name, value)| name == "desktop" && value == "quit") {
+        return None;
+    }
+    let path = &url.path()[root.path().len()..];
+    Some(match url.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.into(),
+    })
+}
+
+// Parsing has resolved the dot segments of both paths, also percent-encoded ones, so a path cannot leave the root it starts with.
+fn inside(url: &Url, root: &Url) -> bool {
+    url.scheme() == root.scheme()
+        && url.host() == root.host()
+        && url.port_or_known_default() == root.port_or_known_default()
+        && url.path().starts_with(root.path())
+}
+
+/// A gate or run question that waits on the person, as the entry's `attention` line lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Waiting {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub place: String,
+}
+
+/// An operating-system notification, which opens a window at its place when the person chooses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub place: String,
+}
+
+/// Decides which waiting items notify: each one once for as long as it waits, and none that the person saw waiting in a focused window.
+#[derive(Debug, Clone, Default)]
+pub struct Notifier {
+    listed: HashSet<String>,
+}
+
+impl Notifier {
+    pub fn new() -> Notifier {
+        Notifier::default()
+    }
+
+    /// Takes the items that wait now, and answers a notice for each one that the update before did not list while no window has focus.
+    pub fn update(&mut self, waiting: &[Waiting], focused: bool) -> Vec<Notice> {
+        let before = std::mem::replace(&mut self.listed, waiting.iter().map(|item| item.id.clone()).collect());
+        if focused {
+            return Vec::new();
+        }
+        waiting
+            .iter()
+            .filter(|item| !before.contains(&item.id))
+            .map(|item| Notice {
+                id: item.id.clone(),
+                title: "A question waits for you".into(),
+                body: format!("{} · {}", item.title, item.project),
+                place: item.place.clone(),
+            })
+            .collect()
+    }
+}

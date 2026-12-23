@@ -68,6 +68,8 @@ src/                 # editable server, native helper, and hook sources
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
   hooks/             # session hook entry points
+desktop/             # the desktop app's Cargo workspace
+  core/              # the shell's policy and behavior, a crate with no window and no process
 dist/                # generated runtime and browser assets, same layout as src/; built, not committed
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
@@ -240,6 +242,8 @@ npx playwright install --with-deps webkit
 PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=1200000
 node scripts/test-shard.mjs --desktop --list
 ```
+
+While you change the desktop shell's crate, `cargo test --manifest-path desktop/Cargo.toml` runs its own tests, which need only the Rust toolchain.
 
 The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
 The run writes the table of the system it runs on: run the first command on Linux, and the second on Windows, with the concurrency that CI uses there.
