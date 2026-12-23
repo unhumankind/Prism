@@ -4,7 +4,7 @@ import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
-import { addDeliveryChanges, deliveryKey, goesToParts, noteFolderChanges, noteFolderEntries, sameAuthor, withAnswerGate } from "./artifact-notes.mjs";
+import { addDeliveryChanges, deliveryKey, goesToParts, noteFolderChanges, noteFolderEntries, sameAuthor, withAnswerGate, type DeliveryRoute } from "./artifact-notes.mjs";
 import { ARTIFACT_NOTES, NOTE_ID, wellFormedName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
@@ -436,6 +436,13 @@ const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
 };
 
 /**
+ * The route of each session that a person's change reaches on its goal, for the store to keep with the change itself: a read that found the delivery first
+ * would take a reply that is held for an answer, or only recorded for a teammate, as one to give now.
+ */
+export const goalRoutes = (goals: Map<string, ReplyGoal>, by: DeliveryRoute["by"]) => new Map<string, DeliveryRoute>([...goals].map(([session, goal]) =>
+  [session, { goesTo: goalValue(goal), by, reason: goal.mode === "held" ? HELD_REPLY : goal.mode === "teammate" ? TEAMMATE_REPLY : null }]));
+
+/**
  * Continues each session that a person's own note or reply, applied in this review app, was sent to, in the same press and with no
  * confirmation outside the page, on the goal the review app chose for that session from the targets it listed for it, and answers
  * each delivery as the action's result names it. Before it continues a session it writes one route record per delivery in its note's
@@ -443,7 +450,7 @@ const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
  * A session reaches only its own asker record, found by the holder id that the delivery names, never another session of its harness.
  * sent lists { note, reply, session } as the store applied them, at the artifact's location, whose checkout path is path or null;
  * startNewSession starts the new orchestration session of the note's work item that a new-session target on this computer names;
- * routed false writes no route, for a reply that another computer sent here with its own.
+ * routed false writes no route, for a change that the store already keeps with its routes.
  */
 export async function continueSent({ projectRoot, location, path: file, sent, goals, by, startNewSession, routed = true, env = process.env }: {
   projectRoot: string; location: string; path: string | null; sent: { note: string; reply: string | null; session: string }[]; goals: Map<string, ReplyGoal>;
@@ -465,8 +472,7 @@ export async function continueSent({ projectRoot, location, path: file, sent, go
     const own = sent.filter((item) => item.session === session);
     const goal = goals.get(session) ?? { mode: "none", reason: NO_RECORD };
     const to = { kind: "session", id: session };
-    // The route is written before the session is continued, so it reaches every computer with the reply or ahead of its delivery;
-    // a reply that another computer routed here keeps that computer's route.
+    // The route is written before the session is continued, so it reaches every computer ahead of what became of its delivery.
     if (routed) await write(grouped(own, (item) => ({ kind: "route", reply: item.reply, to, goesTo: goalValue(goal), by })));
     let outcome: { state: string; reason: string; launch?: string | null };
     try {
