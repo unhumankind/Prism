@@ -89,6 +89,8 @@ impl Glue {
                 let _ = chosen.send(Input::Event(Event::NoticeChosen { place: place.into() }));
             }
         });
+        // Those of a process that ended without its exit effect.
+        clear_notifications();
         self.handle(Event::Start);
         while !self.exiting {
             let Some(input) = self.waiting.pop_front().or_else(|| self.receiver.recv().ok()) else { return };
@@ -147,6 +149,7 @@ impl Glue {
             Effect::Notify(notice) => self.notify(notice),
             Effect::Exit => {
                 self.exiting = true;
+                clear_notifications();
                 // The platform that asked ends the app itself once it hears the answer, and then goes on with what it asked for.
                 if answer == Some(QuitAnswer::Go) {
                     answer_platform(true);
@@ -299,6 +302,12 @@ impl Glue {
         self.app.notification().builder().title(notice.title).body(notice.body).extra(PLACE, notice.place).show()?;
         Ok(())
     }
+}
+
+/// Removes the notifications whose choice nobody would hear, on macOS, where they outlive the app that showed them.
+fn clear_notifications() {
+    #[cfg(target_os = "macos")]
+    crate::macos::clear_notifications();
 }
 
 /// Answers the platform's request to quit. Only macOS waits for an answer.

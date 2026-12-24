@@ -59,6 +59,18 @@ pub fn hand_over_termination(sender: Sender<Input>) {
     }
 }
 
+/// Removes the app's notifications from Notification Center. Only the process that showed one hears that it was chosen, so one that
+/// outlives its process would do nothing.
+pub fn clear_notifications() {
+    // SAFETY: the plugin that shows the notifications uses the same center, which any thread may message. It is null outside a bundle.
+    unsafe {
+        let center: *mut AnyObject = msg_send![class!(NSUserNotificationCenter), defaultUserNotificationCenter];
+        if !center.is_null() {
+            let () = msg_send![center, removeAllDeliveredNotifications];
+        }
+    }
+}
+
 /// Answers the request that waits. The main thread does it outside Tauri's event handler, which AppKit calls again while it ends the app.
 pub fn answer_termination(quits: bool) {
     let delegate = DELEGATE.load(Ordering::Acquire);
