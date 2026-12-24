@@ -63,6 +63,19 @@ fn an_open_and_a_notice_chosen_before_ready_are_sent_once_after_it() {
 }
 
 #[test]
+fn a_stop_drops_a_held_open_and_a_held_notice() {
+    let desktop = Effect::Send(json!({ "type": "desktop", "openAtLogin": false }));
+    for stop in [stopped("the server closed"), Event::EntryExited] {
+        let mut shell = shell(true);
+        shell.handle(Event::Menu(MenuItem::Open));
+        shell.handle(Event::NoticeChosen { place: "w/a/".into() });
+        shell.handle(stop);
+        shell.handle(Event::Menu(MenuItem::StartServer));
+        assert_eq!(shell.handle(ready()), vec![desktop.clone()]);
+    }
+}
+
+#[test]
 fn a_window_closed_after_the_server_stopped_is_still_remembered() {
     let mut shell = shell(false);
     shell.handle(ready());

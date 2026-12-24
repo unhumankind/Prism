@@ -145,6 +145,11 @@ impl Shell {
         }
     }
 
+    /// The URL of the last `ready` line, against which the app gives each URL that its window is asked to show to [`crate::route`].
+    pub fn root(&self) -> Option<&str> {
+        self.root.as_deref()
+    }
+
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Start => {

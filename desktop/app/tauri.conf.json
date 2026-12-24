@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Prism",
+  "mainBinaryName": "prism-desktop",
+  "identifier": "local.prism.desktop-alpha",
+  "app": {
+    "windows": [],
+    "security": { "csp": null, "capabilities": ["default"] }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "appimage", "deb", "nsis"],
+    "publisher": "Prism",
+    "category": "DeveloperTool",
+    "copyright": "Licensed under Apache 2.0",
+    "license": "Apache-2.0",
+    "shortDescription": "Requirements and decisions, linked to the code that implements them",
+    "icon": ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "linux": {
+      "deb": { "section": "devel" }
+    },
+    "macOS": { "minimumSystemVersion": "13.5" },
+    "windows": {
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
+}

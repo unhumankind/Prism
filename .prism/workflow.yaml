@@ -31,3 +31,5 @@ components:
     folder: desktop
   desktop-core:
     folder: desktop/core
+  desktop-app:
+    folder: desktop/app
