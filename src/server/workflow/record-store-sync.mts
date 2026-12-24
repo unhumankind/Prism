@@ -2309,7 +2309,8 @@ const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /**
  * The push of the branch to one branch of a remote that every sync runs: the refspec names the branch on both sides, and the push sends no tag, as push.followTags would, and no submodule, as push.recurseSubmodules would,
  * so it sends only the objects of the branch's history, which the push check walked; remote.<name>.push is never read when a refspec is given.
- * A push that names a local repository by its path leaves the remote-tracking branch and the upstream as they were, so they are set as a push to the remote sets them.
+ * A push that names a local repository by its path leaves the remote-tracking branch as it was, so it is set as a push to the remote sets it.
+ * A push of a commit id sets no upstream, whatever the remote, so setUpstream names the branch whose upstream is written by hand after every first-publish push, to a remote reached by name or by path.
  * The push sends commit, the one that the take-off and the push checks passed, by its id, and only while the branch still points at it, since a commit made by hand meanwhile takes no lock:
  * a branch that moved is pushed nowhere further and the result has moved true, so the sync starts its attempt over.
  * Returns Git's result for the first push that failed, or for the last one.
