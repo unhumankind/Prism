@@ -115,6 +115,7 @@ The item in the menu bar on macOS, or in the system tray on Windows and Linux, s
 
 While no Prism window is in front, a system notification tells you when a question waits for you, and choosing it opens that question.
 Questions that arrive together, or that already wait when Prism starts, share one notification, which opens the first of them.
+A question that two of your workspaces share, because both use the same record store, notifies you once.
 On macOS, quitting Prism removes its notifications, and the next start tells you again what still waits.
 
 The window shows only Prism; a link to anywhere else opens in your default browser.

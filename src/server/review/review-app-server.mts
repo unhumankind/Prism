@@ -958,7 +958,10 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   // What waits on the person in every workspace the app lists, as the desktop app's shell notifies it: each question of a gate, and each format
   // migration run's question, with its workspace's name and the place that opens Attention with it selected. The item key is the one
   // Attention's list gives the item, `gate:<gate id>` or `run:<run id>/<group id>`; a workspace whose records cannot be read lists none.
+  // Two listed workspaces can hold the records of one store, as checkouts that still name the store's address from before it moved do. A gate's id is
+  // drawn at random, so one gate in both is one question: it is listed once, under an id that names no workspace, for the workspace listed first.
   async function waitingItems() {
+    const listed = new Set<string>();
     const waiting: { id: string; title: string; project: string; place: string }[] = [];
     for (const entry of await workspaceList()) {
       const view = await viewOf(entry.id).catch(() => null);
@@ -968,9 +971,12 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
         const key = item?.type === "gate" ? `gate:${item.id}` : item?.type === "migration-question" ? `run:${item.run}/${item.group}` : null;
         // A question addressed to a teammate waits on them, so this computer does not notify it, as the counts leave it out.
         if (!key || item.forMe === false) continue;
+        const id = item.type === "gate" ? `gate:${item.initiative?.id ?? ""}/${item.id}` : `${entry.id}/${key}`;
+        if (listed.has(id)) continue;
+        listed.add(id);
         const files = item.files ?? [];
         const title = item.type === "gate" ? String(item.question ?? "") : `Format migration · ${files[0]?.path ?? item.label ?? ""}${files.length > 1 ? ` and ${files.length - 1} more` : ""}`;
-        waiting.push({ id: `${entry.id}/${item.type === "gate" ? `gate:${item.initiative?.id ?? ""}/${item.id}` : key}`, title, project: entry.name, place: `w/${entry.id}/?artifact=attention&item=${encodeURIComponent(key)}` });
+        waiting.push({ id, title, project: entry.name, place: `w/${entry.id}/?artifact=attention&item=${encodeURIComponent(key)}` });
       }
     }
     return waiting;
