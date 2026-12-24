@@ -268,9 +268,9 @@ While you change the desktop shell's crate, `cargo test --manifest-path desktop/
 ### Checks on a real Mac
 
 Most of CI runs on Linux and Windows, because GitHub is often short of Apple silicon Macs and cancels a job that gets none within about 15 minutes.
-`Mac checks` (`mac-checks.yml`) tests the native runtime on a Mac, builds the desktop app there, opens it from its `.dmg`, waits for its window, and asks it to quit.
+`Mac checks` (`mac-checks.yml`) tests the native runtime on a Mac, builds the desktop app there, opens it from its `.dmg`, reads the review app's first page in its window, and asks it to quit.
 It runs on an Intel Mac for a pull request that changes the desktop app or the native runtime, and on an Apple silicon Mac every night on `main`.
-Its `desktop-mac-screenshot` artifact shows the window it opened.
+Its `desktop-mac-screenshot` artifact shows that window.
 A release adds one Apple silicon and one Intel job, which [Cutting a release](#cutting-a-release) describes.
 No check clicks the app's menu bar item or its notifications, or logs out of the Mac, so try those by hand when you change them.
 
