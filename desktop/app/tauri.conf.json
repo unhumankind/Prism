@@ -9,7 +9,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["dmg", "appimage", "deb", "nsis"],
+    "targets": ["dmg", "deb", "nsis"],
     "publisher": "Prism",
     "category": "DeveloperTool",
     "copyright": "Licensed under Apache 2.0",

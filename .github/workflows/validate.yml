@@ -363,11 +363,11 @@ jobs:
           rustup default stable
           cargo --version
 
-      # The app's own build needs the development files of its web view, tray item, and icons, and the Tauri CLI packs the downloads.
+      # The app's own build needs the development files that Tauri lists for Linux, and the Tauri CLI and dpkg-deb pack the .deb.
       - name: Install the desktop build's packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev file
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev
           npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
 
       - name: Install Playwright for the browser tests

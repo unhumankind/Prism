@@ -1,7 +1,7 @@
-// Builds the desktop app's downloads of the machine it runs on: `npm run build:desktop [-- --out <dir>]`.
-// Each download carries the shell from desktop/, the release package's entries, and the native runtime's Node.js, and
-// downloads.json beside them lists each one that this run wrote. A build that cannot finish writes no download and no entry.
-// Tauri fetches the tools that pack an AppImage or a Windows installer the first time it needs them.
+// Builds the desktop app's download of the machine it runs on: `npm run build:desktop [-- --out <dir>]`.
+// The download carries the shell from desktop/, the release package's entries, and the native runtime's Node.js, and
+// downloads.json beside it lists it. A build that cannot finish writes no download and no entry.
+// Tauri fetches the tools that pack a Windows installer the first time it needs them.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, chmod, copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -19,17 +19,13 @@ const NODE_VERSION = "24.16.0";
 const PLATFORM = `${process.platform}-${process.arch}`;
 const TAURI = path.join(DESKTOP, "node_modules/@tauri-apps/cli/tauri.js");
 
-// The formats of each platform, each with Tauri's name of the bundle, whose files it writes to target/release/bundle/<bundle>.
-const LINUX = [{ format: "AppImage", bundle: "appimage" }, { format: "deb", bundle: "deb" }];
-const MACOS = [{ format: "dmg", bundle: "dmg" }];
-const DOWNLOADS = { "darwin-arm64": MACOS, "darwin-x64": MACOS, "linux-x64": LINUX, "linux-arm64": LINUX, "win32-x64": [{ format: "exe", bundle: "nsis" }] };
+// The format of each platform's download, with Tauri's name of the bundle, which it writes to target/release/bundle/<bundle>.
+const DEB = { format: "deb", bundle: "deb" };
+const DMG = { format: "dmg", bundle: "dmg" };
+const DOWNLOADS = { "darwin-arm64": DMG, "darwin-x64": DMG, "linux-x64": DEB, "linux-arm64": DEB, "win32-x64": { format: "exe", bundle: "nsis" } };
 
 const LICENSE_FILE = /^(?:(?:un)?licen[cs]e|copying|copyright|notice)/i;
-const LINUX_LIBRARIES = ["webkit2gtk-4.1", "ayatana-appindicator3-0.1", "librsvg-2.0"];
-
-// What linuxdeploy, which packs the AppImage, leaves to the system it runs on: these libraries are GPL or serve only one that is, which
-// the dependency policy keeps out of a download. NO_STRIP keeps the system's libraries as their packages ship them.
-const APPIMAGE = { LINUXDEPLOY_EXCLUDED_LIBRARIES: "libjbig.so*;libayatana-*.so*;libdbusmenu-*.so*", NO_STRIP: "true" };
+const LINUX_LIBRARIES = ["webkit2gtk-4.1", "ayatana-appindicator3-0.1"];
 
 const exists = file => access(file).then(() => true, () => false);
 
@@ -125,40 +121,35 @@ async function repack(deb) {
 }
 
 async function build(out) {
-  // A listing of an earlier build would name downloads that this one did not write.
+  // A listing of an earlier build would name a download that this one did not write.
   await rm(path.join(out, "downloads.json"), { force: true });
   const tools = await toolchain();
   const { version } = JSON.parse(await readFile(path.join(ROOT, ".claude-plugin/plugin.json"), "utf8"));
   await run(process.execPath, [path.join(ROOT, "scripts/check-dist-fresh.mjs")], { stdio: ["ignore", "inherit", "inherit"] });
   const bundles = path.join(TARGET, "release/bundle");
-  const formats = DOWNLOADS[PLATFORM];
+  const { format, bundle } = DOWNLOADS[PLATFORM];
   try {
     await stage(tools);
     await rm(bundles, { recursive: true, force: true });
     const config = { version, bundle: { resources: { "resources/": "./" } } };
-    const args = ["build", "--ci", "--bundles", formats.map(({ bundle }) => bundle).join(","), "--config", JSON.stringify(config), "--", "--locked"];
-    await run(process.execPath, [TAURI, ...args], { cwd: APP, env: { ...process.env, ...APPIMAGE, CARGO_TARGET_DIR: TARGET } });
+    const args = ["build", "--ci", "--bundles", bundle, "--config", JSON.stringify(config), "--", "--locked"];
+    await run(process.execPath, [TAURI, ...args], { cwd: APP, env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
   } finally {
     await rm(RESOURCES, { recursive: true, force: true });
   }
 
-  const built = [];
-  for (const { format, bundle } of formats) {
-    const folder = path.join(bundles, bundle);
-    const files = (await readdir(folder)).filter(name => name.endsWith(`.${format}`));
-    if (files.length !== 1) throw new Error(`Tauri wrote ${files.length} files of the format ${format}, not one.`);
-    if (format === "deb") await repack(path.join(folder, files[0]));
-    built.push({ format, from: path.join(folder, files[0]), file: `Prism-${version}-${PLATFORM}.${format}` });
-  }
+  const folder = path.join(bundles, bundle);
+  const built = (await readdir(folder)).filter(name => name.endsWith(`.${format}`));
+  if (built.length !== 1) throw new Error(`Tauri wrote ${built.length} files of the format ${format}, not one.`);
+  const from = path.join(folder, built[0]);
+  if (format === "deb") await repack(from);
   await mkdir(out, { recursive: true });
-  const downloads = [];
-  for (const { format, from, file } of built) {
-    const bytes = await readFile(from);
-    await copyFile(from, path.join(out, file));
-    downloads.push({ file, platform: PLATFORM, format, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), signed: false });
-  }
-  await writeFile(path.join(out, "downloads.json"), `${JSON.stringify({ schemaVersion: 1, version, downloads }, null, 2)}\n`);
-  for (const { file, bytes } of downloads) console.log(`${path.join(out, file)} (${Math.round(bytes / 1024 / 1024)} MB)`);
+  const file = `Prism-${version}-${PLATFORM}.${format}`;
+  const bytes = await readFile(from);
+  await copyFile(from, path.join(out, file));
+  const download = { file, platform: PLATFORM, format, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), signed: false };
+  await writeFile(path.join(out, "downloads.json"), `${JSON.stringify({ schemaVersion: 1, version, downloads: [download] }, null, 2)}\n`);
+  console.log(`${path.join(out, file)} (${Math.round(bytes.length / 1024 / 1024)} MB)`);
 }
 
 try {

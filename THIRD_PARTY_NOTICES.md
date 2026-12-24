@@ -40,19 +40,14 @@ These crates are under the Mozilla Public License 2.0, are compiled into the app
 - [`selectors`](https://crates.io/crates/selectors)
 - [`option-ext`](https://crates.io/crates/option-ext)
 
-The Linux downloads also carry Tauri's GStreamer plugin, `libgsttauriasset.so`, from [tauri-gstreamer-plugin](https://github.com/tauri-apps/tauri-gstreamer-plugin) under the MIT License or the Apache License 2.0.
+The `.deb` also carries Tauri's GStreamer plugin, `libgsttauriasset.so`, from [tauri-gstreamer-plugin](https://github.com/tauri-apps/tauri-gstreamer-plugin) under the MIT License or the Apache License 2.0.
 The Windows download also links Microsoft's WebView2 loader, whose license is in `licenses/crates.txt` with the crate that carries it.
 
 ### Node.js
 
 Each download carries the Node.js program of Prism's native runtime, whose license is in `licenses/node.txt`.
 
-### GTK, WebKitGTK, and the libraries they use
+### GTK and WebKitGTK
 
-The `.deb` carries none of these libraries and depends on the system's packages.
-
-The AppImage carries [GTK](https://www.gtk.org) and [WebKitGTK](https://webkitgtk.org), which are under the GNU Lesser General Public License, and the libraries they use, under that license or permissive ones.
-They come from the packages of the system that built the AppImage, as separate shared libraries under `usr/lib/`, with only the path where they look for each other set, and each package's copyright file is under `usr/share/doc/`.
-To replace one, unpack the AppImage with `--appimage-extract`, put your library in its place under `squashfs-root/usr/lib/`, and run `squashfs-root/AppRun`.
-
-The AppImage starts with the [AppImage runtime](https://github.com/AppImage/type2-runtime), under the MIT License, which links [libfuse](https://github.com/libfuse/libfuse) under the GNU Lesser General Public License 2.1, squashfuse, musl, zlib, and zstd; its repository holds their licenses, its source, and how to build it.
+The `.deb` carries neither [GTK](https://www.gtk.org) nor [WebKitGTK](https://webkitgtk.org), nor a library that they use.
+It depends on the system's packages of them.

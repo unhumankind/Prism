@@ -18,7 +18,7 @@ Every platform needs [Git](https://git-scm.com), [Node.js](https://nodejs.org) 2
 The sections below name what else each platform needs.
 
 A build takes a few minutes and about 5 GB of disk space, and the first one downloads the packages and tools it uses.
-It writes the installers and their list, `downloads.json`, to `dist/desktop/`.
+It writes the platform's download and `downloads.json`, which lists it, to `dist/desktop/`.
 A build that cannot finish says why on a line that starts with `desktop build:`.
 
 ## macOS
@@ -70,7 +70,7 @@ The app needs macOS 13.5 or later.
 1. Install the build tools and libraries, on Debian 13, Ubuntu 24.04, or later:
 
    ```bash
-   sudo apt-get install build-essential pkg-config dpkg-dev file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+   sudo apt-get install build-essential pkg-config dpkg-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
    ```
 
 2. Build the app:
@@ -86,19 +86,13 @@ The app needs macOS 13.5 or later.
    ```
 
 3. Install the `.deb` with `sudo apt-get install ./dist/desktop/Prism-<version>-linux-x64.deb`, or `linux-arm64` on an ARM machine.
-   To run Prism without installing it, keep `dist/desktop/Prism-<version>-linux-x64.AppImage` in a folder of your choice, make it executable with `chmod +x`, and run it.
+   The `.deb` is the only Linux download, so the app needs a distribution that installs `.deb` packages.
 4. Open **Prism** from your applications menu, or run `prism-desktop`.
-5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, choose **Quit Prism** in the tray item, and install the new `.deb` the same way, or put the new AppImage in place of the old one.
-6. To remove it, turn off **Start at login**, choose **Quit Prism**, and run `sudo apt-get remove prism`, or delete the AppImage.
+5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, choose **Quit Prism** in the tray item, and install the new `.deb` the same way.
+6. To remove it, turn off **Start at login**, choose **Quit Prism**, and run `sudo apt-get remove prism`.
 
 On GNOME, the tray item shows only with an extension such as [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/), which Ubuntu includes.
 Without the tray item, open the window by starting Prism again, and quit with **Quit Prism…** in Settings under **Desktop app**.
-
-The AppImage carries GTK and WebKitGTK, and takes a few other libraries from your system, so run it on the kind of system you built it on.
-On a system that has only the AppImage, install `libayatana-appindicator3-1` and `libjbig0` first.
-
-Prefer the `.deb` when you launch sessions from the app.
-The AppImage's files are there only while the app runs, so a launched session that is still running when you quit loses them and can fail; let your sessions finish before you quit the AppImage.
 
 ## Use the app
 
@@ -116,7 +110,7 @@ While no Prism window is in front, a system notification tells you when a questi
 The window shows only Prism; a link to anywhere else opens in your default browser.
 When Prism opens a page of its own that a browser would show in a new tab, such as the component catalog, the same window shows it, and **Back** in its right-click menu returns.
 
-On Linux with the `.deb`, `prism-desktop --check` prints the app's version, the versions and paths of what it carries, and the path of its settings file, without opening a window.
+On Linux, `prism-desktop --check` prints the app's version, the versions and paths of what it carries, and the path of its settings file, without opening a window.
 On macOS, run `/Applications/Prism.app/Contents/MacOS/prism-desktop --check`.
 
 ## What stays on disk

@@ -151,7 +151,7 @@ Run `agy plugin install` again after changing `dist/`, `skills/`, `mcp_config.js
 ### The desktop app
 
 The desktop app is a Tauri shell in `desktop/` that runs the built server on the native runtime's Node.js, and [its user guide](docs/user-guide/desktop-app.md) lists what each platform needs to build it.
-Besides the packages above, install the pinned Tauri CLI, then build the downloads of the machine you are on into `dist/desktop/`:
+Besides the packages above, install the pinned Tauri CLI, then build the download of the machine you are on into `dist/desktop/`, a `.dmg` on macOS, an installer on Windows, and the `.deb` alone on Linux:
 
 ```bash
 npm ci --prefix desktop --ignore-scripts
@@ -250,7 +250,7 @@ PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1
 
 A test file that needs the desktop app's toolchain runs in no shard either.
 CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit, the Rust toolchain, the Tauri CLI, and the GTK and WebKitGTK development packages, and runs only those files, and `ci-gate` waits for it.
-One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux, and another builds the AppImage and the `.deb` and runs the server inside.
+One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux, and another builds the `.deb` and checks the server inside.
 Name such a file in `DESKTOP_FILES` in `scripts/test-shard.mjs`, in the same change as the code it tests.
 The job sets `PRISM_REQUIRE_DESKTOP=1`, under which a missing browser or toolchain fails the run instead of skipping its tests.
 Run the desktop files locally the way CI does; on macOS and Windows leave out `--with-deps`:
@@ -577,8 +577,8 @@ The maintainer approved these exceptions for the desktop app on 2026-12-09:
 
 - The crates `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`, and `option-ext`, under MPL-2.0, which Tauri compiles into the app unmodified.
 - The license `Unicode-3.0`, a permissive data license, for any crate.
-- The GTK and WebKitGTK libraries that the Linux AppImage carries, under LGPL, as separate, unmodified shared libraries that users can replace.
-  The libraries they need that are GPL, `libjbig` and `libayatana-indicator3`, are not approved, so `scripts/build-desktop.mjs` leaves them to the user's system.
+- The GTK and WebKitGTK libraries, under LGPL, as separate, unmodified shared libraries that users can replace.
+  The maintainer approved this one for an AppImage, and no download uses it while Linux ships the `.deb` alone.
 
 ## Writing skills
 
