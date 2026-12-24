@@ -357,7 +357,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (closing) throw stopping();
     const key = JSON.stringify(value.id);
     // The call is the session's from its arrival, so a cancel or an end while its context still starts stops it before it runs.
-    const call: any = { id: value.id, tool: value.params?.name, gateIds: waitedGates(value.params?.arguments), internal: null, resolve: null, cancelled: false, answered: null };
+    const call: any = { id: value.id, tool: value.params?.name, gateIds: waitedGates(value.params?.arguments), internal: null, resolve: null, cancelled: false, moved: false, answered: null };
     const answered = new Promise<any>((resolve) => {
       call.resolve = (answer: any) => {
         if (answer === null) call.cancelled = true;
@@ -403,7 +403,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     if (session.calls.get(key) === call) session.calls.delete(key);
     if (token !== undefined && context.tokens.get(JSON.stringify(token)) === id) context.tokens.delete(JSON.stringify(token));
     // The first tool result of each other release in a context tells its session both releases and how to align them.
-    if (releases && answer?.result !== undefined && answer.error === undefined) {
+    if (releases && !call.moved && answer?.result !== undefined && answer.error === undefined) {
       const releasesTold = told.get(session.contextKey) ?? new Set<string>();
       if (!releasesTold.has(releases.plugin)) {
         releasesTold.add(releases.plugin);
@@ -412,7 +412,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       }
     }
     // A context's first tool result after a move, or after the server found a release it does not run, says so last.
-    if (answer?.result !== undefined && answer.error === undefined) {
+    if (!call.moved && answer?.result !== undefined && answer.error === undefined) {
       const notes = pendingNotes.get(session.contextKey) ?? [];
       pendingNotes.delete(session.contextKey);
       const heardHere = heard.get(session.contextKey) ?? new Set<string>();
@@ -589,6 +589,8 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
           context?.pending.delete(call.internal);
           context?.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: call.internal, reason: "The personal server is restarting." } });
         }
+        // A moved result is exactly the wait-again sentence, so the notices of the call's answer leave it alone.
+        call.moved = move !== null;
         call.resolve(move ? moved(call.id, call.gateIds, move) : restarted(call.id));
       }
     }
