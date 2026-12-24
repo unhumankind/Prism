@@ -44,7 +44,6 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
     Open,
-    StartAtLogin,
     Quit,
     StartServer,
     /// The line that says how many questions wait.
@@ -206,7 +205,6 @@ impl Shell {
                 }
                 self.stopped("it exited unexpectedly".into())
             }
-            Event::Menu(MenuItem::StartAtLogin) => vec![register_login(!self.settings.open_at_login)],
             Event::Menu(MenuItem::Quit) | Event::PlatformQuit => match self.server {
                 Server::Starting | Server::Ready => {
                     self.quit_sent = true;
