@@ -117,6 +117,8 @@ You don't need a terminal session to keep work going.
 On a work item's page, **Launch** starts the agent you choose, Claude Code, Codex, Antigravity, or an ACP agent you install from the app's settings, and it runs the work item the same way it would in a terminal.
 You watch, stop, and resume each run on the app's Agents page, and its questions wait for you on Attention.
 
+You can also build Prism as a [desktop app](docs/user-guide/desktop-app.md) on your own machine, a local alpha that needs no harness.
+
 The [install guide](docs/user-guide/getting-started/install.md) covers updates, pinning a release, and turning Prism on for a whole team.
 
 ## When Prism fits
@@ -130,6 +132,7 @@ For a change that fits in one session, plain Claude Code, Codex, or Antigravity 
 - [User guide](docs/user-guide/index.md): full guide index and [getting started](docs/user-guide/getting-started/index.md).
 - [Workflow](docs/user-guide/workflow/index.md): stages, shaping, verification, components, shipping, defects, refactoring, and autonomy.
 - [Review app](docs/user-guide/review-app/index.md): Attention, launched sessions, ACP agents, workspaces, and settings.
+- [Desktop app](docs/user-guide/desktop-app.md): build and run the local alpha of Prism in a window of its own.
 - [Shared records](docs/user-guide/shared-records/index.md): one record store for every checkout, machine, and teammate.
 - [Code intelligence](docs/user-guide/code-intelligence/index.md): providers, indexing, structural analysis, session fit, and run statistics.
 - [Reference](docs/user-guide/reference/index.md): format migrations, Git sync internals, personal server behavior, APIs, environment variables, and upgrading.

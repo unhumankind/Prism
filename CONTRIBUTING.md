@@ -70,6 +70,9 @@ src/                 # editable server, native helper, and hook sources
   hooks/             # session hook entry points
 desktop/             # the desktop app's Cargo workspace
   core/              # the shell's policy and behavior, a crate with no window and no process
+  app/               # the Tauri app, glue around core that draws the window, tray item, and notifications
+  licenses/          # license texts of crates whose packages carry none
+  package.json       # the pinned Tauri CLI
 dist/                # generated runtime and browser assets, same layout as src/; built, not committed
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
@@ -144,6 +147,22 @@ agy plugin install path/to/prism
 ```
 
 Run `agy plugin install` again after changing `dist/`, `skills/`, `mcp_config.json`, or `hooks.json` so Antigravity picks up the updated copy.
+
+### The desktop app
+
+The desktop app is a Tauri shell in `desktop/` that runs the built server on the native runtime's Node.js, and [its user guide](docs/user-guide/desktop-app.md) lists what each platform needs to build it.
+Besides the packages above, install the pinned Tauri CLI, then build the downloads of the machine you are on into `dist/desktop/`:
+
+```bash
+npm ci --prefix desktop --ignore-scripts
+npm run build:desktop                       # or: npm run build:desktop -- --out <dir>
+```
+
+`scripts/build-desktop.mjs` checks the toolchain and that `dist/` is fresh, stages the release package's entries, Node.js, and the license texts under `desktop/app/resources/`, runs Tauri, and lists what it wrote in `downloads.json`.
+The app's version is the one in the plugin manifests, so nothing under `desktop/` carries a version of its own.
+Keep every decision in `desktop/core`, where `cargo test` reaches it without a window system, and keep `desktop/app` to turning platform events into its events and its effects into Tauri calls.
+Start a test build with its own `HOME`, because the app asks the Prism server of your sessions to close and takes its place.
+A server with a harness on its `PATH` can also start a real session by itself, such as a format migration of a project it lists, so keep harnesses out of that `PATH`.
 
 ## Validation
 
@@ -230,8 +249,8 @@ PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1
 ```
 
 A test file that needs the desktop app's toolchain runs in no shard either.
-CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit and the Rust toolchain, and runs only those files, and `ci-gate` waits for it.
-One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux.
+CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit, the Rust toolchain, the Tauri CLI, and the GTK and WebKitGTK development packages, and runs only those files, and `ci-gate` waits for it.
+One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux, and another builds the AppImage and the `.deb` and runs the server inside.
 Name such a file in `DESKTOP_FILES` in `scripts/test-shard.mjs`, in the same change as the code it tests.
 The job sets `PRISM_REQUIRE_DESKTOP=1`, under which a missing browser or toolchain fails the run instead of skipping its tests.
 Run the desktop files locally the way CI does; on macOS and Windows leave out `--with-deps`:
@@ -239,7 +258,8 @@ Run the desktop files locally the way CI does; on macOS and Windows leave out `-
 ```bash
 npm install -g playwright@1.63.0
 npx playwright install --with-deps webkit
-PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=1200000
+npm ci --prefix desktop --ignore-scripts
+PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=2400000
 node scripts/test-shard.mjs --desktop --list
 ```
 
@@ -548,7 +568,8 @@ node scripts/check-dependency-licenses.mjs --record-cargo
 
 An exception the maintainer approves goes under `approved` in `scripts/dependency-licenses.json`, keyed by package or crate name with the reason as its value.
 A license the maintainer approves for every crate goes under `approvedLicenses`, keyed by its SPDX identifier.
-Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build collects.
+Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build or the desktop build collects.
+The desktop build takes each crate's text from the crate, and fails on a crate that carries none until `desktop/licenses/` holds the text from its repository, unless the crate offers Apache-2.0.
 
 ### Approved exceptions
 
@@ -557,6 +578,7 @@ The maintainer approved these exceptions for the desktop app on 2026-12-09:
 - The crates `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`, and `option-ext`, under MPL-2.0, which Tauri compiles into the app unmodified.
 - The license `Unicode-3.0`, a permissive data license, for any crate.
 - The GTK and WebKitGTK libraries that the Linux AppImage carries, under LGPL, as separate, unmodified shared libraries that users can replace.
+  The libraries they need that are GPL, `libjbig` and `libayatana-indicator3`, are not approved, so `scripts/build-desktop.mjs` leaves them to the user's system.
 
 ## Writing skills
 
