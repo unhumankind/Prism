@@ -1,13 +1,13 @@
 //! The desktop shell's behavior as a driver: platform events and the entry's lines go in, and what the platform must do comes out.
 //! No effect ends a process, because the server stops only when it is asked to close.
 
-use crate::{place_of, Notice, Notifier, Settings, Waiting};
+use crate::{link_place, place_of, Notice, Notifier, Settings, Waiting};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const HIDDEN: &str = "--hidden";
+pub(crate) const HIDDEN: &str = "--hidden";
 
 /// The bundled programs and how the app was started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub enum Event {
     Start,
     /// The person started the app while it runs.
     SecondInstance,
+    /// The system hands the app a link of its scheme, whose text any web page or program can write.
+    LinkOpened { link: String },
     /// One line of the entry's standard output.
     Line(String),
     EntryExited,
@@ -156,6 +158,8 @@ pub struct Shell {
     /// An open and a chosen notice's place that came before `ready`, sent once it comes unless a quit was sent.
     held_open: bool,
     held_place: Option<String>,
+    /// The last link that came while no entry was ready, sent as the others are, also when it came while the server was stopped.
+    held_link: Option<String>,
     /// Entries that sent `stopped` and whose exit has not come: it says nothing new, also after another entry started.
     exits_due: usize,
 }
@@ -175,6 +179,7 @@ impl Shell {
             quit_sent: false,
             held_open: false,
             held_place: None,
+            held_link: None,
             exits_due: 0,
         }
     }
@@ -197,6 +202,7 @@ impl Shell {
                 effects
             }
             Event::SecondInstance | Event::Menu(MenuItem::Open) => self.open(),
+            Event::LinkOpened { link } => self.open_link(link),
             Event::Line(text) => Line::parse(&text).map(|line| self.line(line)).unwrap_or_default(),
             Event::EntryExited => {
                 if self.exits_due > 0 {
@@ -282,18 +288,22 @@ impl Shell {
     fn ready(&mut self, url: String) -> Vec<Effect> {
         self.server = Server::Ready;
         self.root = Some(url);
-        let (held_open, held_place) = (std::mem::take(&mut self.held_open), self.held_place.take());
+        let (held_open, held_place, held_link) = (std::mem::take(&mut self.held_open), self.held_place.take(), self.held_link.take());
         let mut effects = vec![self.desktop()];
         if self.quit_sent {
             return effects;
         }
         // A window that is open already shows a page of the server before, so it moves to this one.
-        if self.window_open || held_open || !self.launch.hidden {
+        // An app that a link starts sends no open of its own, because an open brings a write permission.
+        if self.window_open || held_open || (!self.launch.hidden && held_link.is_none()) {
             let shown = self.window_place.as_deref().filter(|_| self.window_open);
             effects.push(open_at(shown.or(self.settings.last_place.as_deref())));
         }
         if let Some(place) = held_place {
             effects.push(open_at(Some(&place)));
+        }
+        if let Some(link) = held_link {
+            effects.push(show_link(&link));
         }
         effects
     }
@@ -323,6 +333,18 @@ impl Shell {
         }
     }
 
+    /// Shows a link's page while an entry is ready, and otherwise holds the link: it starts no server.
+    fn open_link(&mut self, link: String) -> Vec<Effect> {
+        if self.server == Server::Ready {
+            return vec![show_link(&link)];
+        }
+        self.held_link = Some(link);
+        match self.server {
+            Server::Stopped { .. } if self.window_open => vec![Effect::FocusWindow],
+            _ => Vec::new(),
+        }
+    }
+
     /// Opens the place that a line of the menu names, or the app where it was when the line has none.
     fn open_listed(&mut self, place: Option<String>) -> Vec<Effect> {
         match place {
@@ -347,6 +369,10 @@ impl Shell {
     }
 
     fn stopped(&mut self, reason: String) -> Vec<Effect> {
+        // The reason can come after the exit, and a link that came between the two came after the stop.
+        if !matches!(self.server, Server::Stopped { .. }) {
+            self.held_link = None;
+        }
         self.server = Server::Stopped { reason };
         self.activity = Activity::default();
         self.held_open = false;
@@ -404,6 +430,10 @@ fn with_query(path: &str, parts: &[&str]) -> String {
 
 fn open_at(place: Option<&str>) -> Effect {
     Effect::Send(json!({ "type": "open", "place": place }))
+}
+
+fn show_link(link: &str) -> Effect {
+    Effect::Send(json!({ "type": "link", "place": link_place(link) }))
 }
 
 fn register_login(enabled: bool) -> Effect {
