@@ -1371,6 +1371,156 @@ export async function loadAttentionView(projectRoot: string) {
   return { ...attention, recentChanges };
 }
 
+const GLOBAL_ATTENTION_TYPES = new Set([
+  "roadmap-problem",
+  "roadmap-missing",
+  "open-question",
+  "config",
+  "format-findings",
+  "migration-question",
+  "migration-failed",
+  "migration-waiting"
+]);
+
+function allDescendants(children: Record<string, string[]> | undefined, slug: string): string[] {
+  const out: string[] = [];
+  const visit = (current: string) => {
+    for (const child of children?.[current] ?? []) {
+      out.push(child);
+      visit(child);
+    }
+  };
+  visit(slug);
+  return out;
+}
+
+/**
+ * Attention scoped to a single initiative or slice (where a parent slice includes all descendants).
+ * Uses the cached loadAttention output and reads this initiative's own closed gates directly so busy
+ * sibling initiatives never evict them from the resolved list.
+ */
+export async function loadWorkItemAttention(projectRoot: string, { initiative, slice = null }: { initiative: string; slice?: string | null }) {
+  if (!SLUG_PATTERN.test(initiative ?? "")) throw new Error("The initiative identifier is invalid.");
+  if (slice !== null && !SLUG_PATTERN.test(slice)) throw new Error("The slice identifier is invalid.");
+  const [attention, config, loadedRead] = await Promise.all([
+    loadAttention(projectRoot),
+    readWorkflowConfig(projectRoot),
+    readInitiative(projectRoot, initiative).catch(() => ({ loaded: { exists: false, valid: false, record: null, analysis: null } }))
+  ]);
+  const loaded = loadedRead.loaded;
+  const slices = loaded?.record?.slices ?? {};
+  const plansDir = (initiativeDirectory(config, initiative) ?? "").replace(/\/+$/, "");
+  let sliceSlugs: Set<string> | null = null;
+  let hasChildren = Object.keys(slices).length > 1;
+  let folderEntries: { slug: string; folder: string }[] = [];
+  if (slice !== null) {
+    if (!loaded?.record || !Object.hasOwn(slices, slice)) throw new Error(`The initiative ${initiative} has no slice ${slice}.`);
+    const children = loaded.analysis?.children ?? {};
+    const descendants = allDescendants(children, slice);
+    sliceSlugs = new Set([slice, ...descendants]);
+    hasChildren = (children[slice] ?? []).length > 0;
+    const isRoot = slice === loaded.analysis?.root;
+    folderEntries = plansDir ? Object.keys(slices)
+      .map((slug) => ({ slug, folder: sliceFolder(plansDir, slices, slug).replace(/\/+$/, "") }))
+      .filter(({ slug, folder }) => isRoot || slug === loaded.analysis?.root ? slug === slice && isRoot : folder !== plansDir)
+      .sort((left, right) => right.folder.length - left.folder.length) : [];
+  } else {
+    folderEntries = plansDir ? Object.keys(slices)
+      .map((slug) => ({ slug, folder: sliceFolder(plansDir, slices, slug).replace(/\/+$/, "") }))
+      .filter(({ folder }) => folder !== plansDir)
+      .sort((left, right) => right.folder.length - left.folder.length) : [];
+  }
+
+  const inferSliceFromPath = (artifactPath: string | null | undefined) => {
+    if (!plansDir || typeof artifactPath !== "string" || !artifactPath.startsWith(`${plansDir}/`)) return null;
+    for (const entry of folderEntries) {
+      if (artifactPath === entry.folder || artifactPath.startsWith(`${entry.folder}/`)) return entry.slug;
+    }
+    return null;
+  };
+
+  const matches = (item: any) => {
+    if (!item || GLOBAL_ATTENTION_TYPES.has(item.type)) return false;
+    let initId: string | null = item.initiative?.id ?? item.workItem?.initiative?.id ?? null;
+    let itemSlice: string | null = item.slice?.slug ?? item.workItem?.slice?.slug ?? null;
+    const isBlockOrApproval = (typeof item.target === "string" && item.target.startsWith("note-gate:")) || item.kind === "approval";
+    const artifactPath = item.artifact?.path;
+    if (plansDir && isBlockOrApproval && typeof artifactPath === "string" && artifactPath.startsWith(`${plansDir}/`)) {
+      initId ??= initiative;
+      itemSlice ??= inferSliceFromPath(artifactPath);
+    }
+    if (initId !== initiative) return false;
+    if (sliceSlugs === null) return true;
+    return itemSlice !== null && sliceSlugs.has(itemSlice);
+  };
+
+  // Read this initiative's own closed gates so global truncation (.slice(0, 20)) never hides its history.
+  let initiativeEarlier: any[] | null = null;
+  try {
+    const state = await readCoordinationState({ projectRoot, initiative });
+    if (state?.valid) {
+      const roadmap = await loadRoadmapView(projectRoot).catch(() => ({ items: [] }));
+      const roadmapItem = (roadmap.items ?? []).find((entry: any) => entry.id === initiative);
+      const title = roadmapItem?.title ?? slices[loaded?.analysis?.root]?.title ?? initiative;
+      const initSummary = { id: initiative, title };
+      const sliceTitle = (slug: string) => (slug && Object.hasOwn(slices, slug) ? slices[slug].title : slug ?? null);
+      const closed = state.state?.closed ?? [];
+      const resolutions: Record<string, any> = closed.length ? await resolutionsOf(projectRoot, initiative, closed, state.state).catch(() => ({})) : {};
+      const now = Date.now();
+      initiativeEarlier = [];
+      for (const entry of closed) {
+        if (entry?.reason === TAKEN_REASON && entry.answer && now - (Date.parse(entry.answer.answeredAt ?? "") || 0) <= WEEK_MS) continue;
+        initiativeEarlier.push({
+          type: "closed-gate",
+          id: entry.id,
+          kind: entry.kind,
+          question: entry.question,
+          context: entry.context ?? null,
+          options: entry.options ?? null,
+          recommended: entry.recommended ?? null,
+          askedAt: entry.askedAt,
+          closedAt: entry.closedAt,
+          answer: entry.answer ?? null,
+          reason: entry.reason ?? null,
+          initiative: initSummary,
+          slice: entry.slice ? { slug: entry.slice, title: sliceTitle(entry.slice) } : null,
+          resolution: resolutions[entry.id] ?? null
+        });
+      }
+      initiativeEarlier.sort((left, right) => newestFirst(left.closedAt, right.closedAt));
+    }
+  } catch {
+    initiativeEarlier = null;
+  }
+
+  const needsYou = attention.needsYou.filter(matches);
+  const permissions = (attention.permissions ?? []).filter(matches);
+  const answered = (attention.answered ?? []).filter(matches);
+  const notTaken = (attention.notTaken ?? []).filter(matches);
+  const answeredThisWeek = (attention.answeredThisWeek ?? []).filter(matches);
+  const shippedGates = (attention.shippedGates ?? []).filter(matches);
+  const earlier = (initiativeEarlier ?? attention.earlier ?? []).filter(matches).slice(0, 50);
+  const watch = (attention.watch ?? []).filter(matches);
+  const gateCount = needsYou.filter((item: any) => item?.type === "gate" && item.forMe !== false).length + permissions.length;
+
+  return {
+    initiative,
+    slice,
+    hasChildren,
+    viewer: attention.viewer,
+    people: attention.people,
+    needsYou,
+    permissions,
+    answered,
+    notTaken,
+    answeredThisWeek,
+    shippedGates,
+    earlier,
+    watch,
+    gateCount
+  };
+}
+
 async function computeAttention(projectRoot: string) {
   const config = await readWorkflowConfig(projectRoot);
   const roadmap = await loadRoadmapView(projectRoot);
@@ -1458,7 +1608,7 @@ async function computeAttention(projectRoot: string) {
         const summary = reviewSummary(parseStoreJson(source));
         if (summary.unresolved || summary.blocking) watch.push({ type: "findings", initiative, slice: { slug, title: slices[slug].title }, unresolved: summary.unresolved, blocking: summary.blocking, path: ledger });
       } catch {
-        watch.push({ type: "record-problem", initiative, path: ledger, message: "The review ledger is not valid JSON." });
+        watch.push({ type: "record-problem", initiative, slice: { slug, title: slices[slug].title }, path: ledger, message: "The review ledger is not valid JSON." });
       }
     }
     for (const entry of state?.state?.active ?? []) {
@@ -1627,7 +1777,7 @@ function recentlyAnswered(answered: any, closed: any) {
     seen.add(key);
     return true;
   });
-  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, options: gate.options ?? null, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}) }));
+  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, options: gate.options ?? null, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}), ...(gate.workItem ? { workItem: gate.workItem } : {}), ...(gate.artifact ? { artifact: gate.artifact } : {}) }));
 }
 
 // Attention's kinds in the sidebar's order, each item of the page under one kind; a claim, an agent at work, and an answered question are none of them.
