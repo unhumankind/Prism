@@ -42,12 +42,11 @@ test("§29 §36 the bundle installs only into the app's own locations, for the c
   const config = JSON.parse(await readFile(path.join(APP, "tauri.conf.json"), "utf8"));
   assert.equal(config.identifier, "local.prism.desktop-alpha");
   const bundle = config.bundle ?? {};
-  assert.deepEqual([...(bundle.targets ?? [])].sort(), ["appimage", "deb", "dmg", "nsis"]);
+  assert.deepEqual([...(bundle.targets ?? [])].sort(), ["deb", "dmg", "nsis"]);
   assert.equal(bundle.windows?.nsis?.installMode, "currentUser");
   const deb = bundle.linux?.deb ?? {};
   for (const script of ["preInstallScript", "postInstallScript", "preRemoveScript", "postRemoveScript"]) assert.equal(deb[script], undefined, `the .deb runs no ${script}`);
   for (const target of Object.keys(deb.files ?? {})) assert.match(target, /^\/usr\/(?:bin|lib\/(?:prism-desktop|Prism)|share\/(?:applications|icons|doc\/(?:prism-desktop|Prism)))\//, target);
-  for (const target of Object.keys(bundle.linux?.appimage?.files ?? {})) assert.match(target, /^\/usr\//, target);
   assert.equal(bundle.windows?.nsis?.installerHooks, undefined, "the Windows installer runs no hook of its own");
   assert.equal(bundle.macOS?.files, undefined, "the macOS bundle adds no file outside the app");
   const capabilities = JSON.parse(await readFile(path.join(APP, "capabilities", "default.json"), "utf8"));

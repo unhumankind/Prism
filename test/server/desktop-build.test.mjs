@@ -54,7 +54,7 @@ test("§35 npm run build:desktop runs the build script", async () => {
   assert.ok(shard.DESKTOP_FILES.includes("desktop-build.test.mjs"), "the desktop job, not a shard, runs the full build");
 });
 
-test("§34 §33 §36 the Linux build writes the AppImage and the .deb with their listing, and the installed app checks its bundled server", { skip, timeout: 3600000 }, async (context) => {
+test("§34 §33 §36 the Linux build writes the .deb alone with its listing, and the installed app checks its bundled server", { skip, timeout: 3600000 }, async (context) => {
   const folder = await out(context);
   const built = await run(process.execPath, [BUILD, "--out", folder], { cwd: ROOT });
   assert.equal(built.code, 0, built.stderr);
@@ -62,11 +62,11 @@ test("§34 §33 §36 the Linux build writes the AppImage and the .deb with their
   assert.equal(listing.schemaVersion, 1);
   assert.equal(listing.version, RELEASE);
   const files = (await readdir(folder)).filter((name) => name !== "downloads.json").sort();
-  assert.deepEqual(files, [`Prism-${RELEASE}-${PLATFORM}.AppImage`, `Prism-${RELEASE}-${PLATFORM}.deb`]);
+  assert.deepEqual(files, [`Prism-${RELEASE}-${PLATFORM}.deb`]);
   assert.deepEqual(listing.downloads.map((entry) => entry.file).sort(), files);
   for (const entry of listing.downloads) {
     const bytes = await readFile(path.join(folder, entry.file));
-    assert.deepEqual(entry, { file: entry.file, platform: PLATFORM, format: entry.file.endsWith(".deb") ? "deb" : "AppImage", bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), signed: false });
+    assert.deepEqual(entry, { file: entry.file, platform: PLATFORM, format: "deb", bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), signed: false });
   }
 
   // The .deb unpacks into a folder as dpkg would install it, so the installed app can check itself without a window.
