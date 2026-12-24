@@ -423,13 +423,13 @@ export function killGroup(child: any, signal: any) {
   catch { try { child.kill(signal); } catch { /* The process already ended. */ } }
 }
 
-// The plugin's MCP definitions set NODE_USE_ENV_PROXY for the server's own downloads, and the host sets the plugin's root and data
-// directories for the server. A test command inherits none of them, so it runs as it would in the user's shell: Node would warn on
+// The plugin's MCP definitions set NODE_USE_ENV_PROXY for the server's own downloads and PRISM_MCP_TOOLS for the tools that this server
+// lists, and the host sets the plugin's root and data directories for the server. A test command inherits none of them, so it runs as it would in the user's shell: Node would warn on
 // stderr under the proxy setting, and a project that reads plugin data, such as Prism itself, would read the host's.
 // The store Git settings that the personal server hands a context are its store clones' alone, so a test command never sees them either.
 // Under the personal server, a context runs with only the machine's variables and Prism's own, so a test command takes the environment of
 // the session that asked for the run, which the server handed this context alone, as it would run in that session's own shell.
-const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV)$/;
+const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS)$/;
 export function commandEnvironment(session: Readonly<Record<string, string>> | null = sessionCommandEnvironmentOf()) {
   return Object.fromEntries(Object.entries<any>(session ?? process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }

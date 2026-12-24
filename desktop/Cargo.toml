@@ -1,0 +1,9 @@
+[workspace]
+members = ["core", "app"]
+# The policy crate alone, so a plain cargo command here needs no window system.
+default-members = ["core"]
+resolver = "2"
+
+# rust-objcopy of Rust 1.96 misaligns what it strips for macOS, and macOS 27 then refuses to load the proc macros.
+[profile.release]
+strip = false

@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { listInitiatives } from "../workflow/record-store.mjs";
-import { readRoadmap } from "../workflow/roadmap.mjs";
+import { readInitiative } from "../workflow/initiative.mjs";
+import { readRoadmap, readRoadmapRecord } from "../workflow/roadmap.mjs";
 import { readCoordinationState } from "../workflow/state.mjs";
 import { askerResumeOf, checkedCoordinator, hostAvailability, hostDefinition, hostEnvironment, resolveHost, validHostSessionId } from "./launch-hosts.mjs";
 import {
@@ -399,6 +400,49 @@ export async function resumeRefusal({ id, env = process.env }: { id: string; env
     if (plugin.state !== "ready") return plugin.reason;
   }
   return null;
+}
+
+// The record of every launched session of this machine whose last run is running, in any record store, most recently launched first.
+async function runningRecords(env: NodeJS.ProcessEnv, now: number) {
+  const records = (await listLaunchRecords(env)).map(({ record }) => record).filter((record: any) => record && launchRunning(record, now));
+  return records.sort((left: any, right: any) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0));
+}
+
+const runningEntry = (record: any) => {
+  const subject = subjectOf(record);
+  return { id: record.id as string, title: (subject.migrationRun ?? subject.initiative ?? record.id) as string, project: String(record.checkout ?? "") };
+};
+
+/**
+ * Every launched session of this machine whose last run is running, in any record store, most recently launched first: its launch id,
+ * its initiative or format migration run, and its checkout.
+ */
+export async function runningLaunches({ env = process.env, now = Date.now() }: { env?: NodeJS.ProcessEnv; now?: number } = {}) {
+  return (await runningRecords(env, now)).map(runningEntry);
+}
+
+// The initiative's title as the checkout's roadmap or its own record names it, or null.
+async function recordedTitle(checkout: string, initiative: string) {
+  if (!(await stat(checkout).then((info) => info.isDirectory(), () => false))) return null;
+  const roadmap: any = await readRoadmapRecord(checkout).catch(() => null);
+  const listed = roadmap?.record?.initiatives?.find((item: any) => item?.id === initiative)?.title;
+  if (typeof listed === "string" && listed) return listed;
+  const slices = (await readInitiative(checkout, initiative).catch(() => null))?.loaded?.record?.slices ?? {};
+  const root: any = Object.values(slices).find((slice: any) => slice?.parent === null);
+  return typeof root?.title === "string" && root.title ? root.title : null;
+}
+
+/**
+ * The running sessions as runningLaunches lists them, for a person to read: each with its initiative's title when its checkout's record
+ * names it, its host's label, and when its last run started.
+ */
+export async function runningSessions({ env = process.env, now = Date.now() }: { env?: NodeJS.ProcessEnv; now?: number } = {}) {
+  return Promise.all((await runningRecords(env, now)).map(async (record: any) => {
+    const entry = runningEntry(record);
+    const { initiative, migrationRun } = subjectOf(record);
+    const title = migrationRun === null && initiative !== null ? await recordedTitle(entry.project, initiative) : null;
+    return { ...entry, title: title ?? entry.title, host: hostDefinition(record.host, env)?.label ?? String(record.host), startedAt: record.runs.at(-1).startedAt as string };
+  }));
 }
 
 /** How the last run of a launch stands: "none", "running", "lost", or "ended", or null for an id that names no launch folder. */

@@ -12,6 +12,9 @@
 // The files that time the app against a wall-clock bound run in no shard: --timing runs them one at a time with no other test beside them,
 // since a bound such as a file opening within 500 milliseconds on the person's machine says nothing on a runner that other test files keep busy.
 //        node scripts/test-shard.mjs --timing [--list] [-- any node --test option ...]
+// The files that need the desktop app's toolchain, such as Playwright's WebKit, run in no shard and not in the timing run: --desktop runs only them,
+// on the one CI job that installs it.
+//        node scripts/test-shard.mjs --desktop [--list] [-- any node --test option ...]
 // --skip leaves categories of files out of a shard or the timing run, for a pull request that cannot affect them; scripts/test-selection.mjs chooses them, and main and the nightly run test everything.
 //        node scripts/test-shard.mjs --shard k/n --skip browser,ui-sweep [--keep a.test.mjs,b.test.mjs] [-- any node --test option ...]
 // --keep names test files that stay in whatever --skip leaves out, the files that the pull request adds or edits.
@@ -40,15 +43,19 @@ export function testFiles(root = ROOT) {
 // The test files whose tests assert a wall-clock bound of the app, which --timing runs alone; a file listed here that is gone fails the timing run.
 export const TIMING_FILES = Object.freeze(["code-place-branch-bounds.test.mjs", "code-place-file-reads.test.mjs", "code-place-file-view-browser.test.mjs", "component-index-preparation-timing.test.mjs", "note-records-bounds.test.mjs", "personal-server-relay-timing.test.mjs", "taken-revision-timing.test.mjs"]);
 
-/** The test files that the shards split: every test file but the timing files. */
+// The test files that need the desktop app's toolchain, which --desktop runs in CI's desktop-tests job alone; a file listed here that is gone fails that run.
+export const DESKTOP_FILES = Object.freeze(["desktop-build.test.mjs", "desktop-shell-core.test.mjs", "desktop-webkit-browser.test.mjs"]);
+
+/** The test files that the shards split: every test file but the timing files and the desktop files. */
 export function shardedFiles(root = ROOT) {
-  return testFiles(root).filter((file) => !TIMING_FILES.includes(file));
+  return testFiles(root).filter((file) => !TIMING_FILES.includes(file) && !DESKTOP_FILES.includes(file));
 }
 
 // The files that check the whole review app at once: the layout check of every page and the comparisons of the app with its approved mockups.
 // They are the longest browser files, and a change outside the review app's code rarely moves what they check.
 export const UI_SWEEP_FILES = Object.freeze([
   "code-place-compare.test.mjs",
+  "desktop-mockup-compare.test.mjs",
   "review-kit-everywhere-browser.test.mjs",
   "review-layout-check.test.mjs",
   "review-places-compare-marks.test.mjs",
@@ -287,6 +294,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // node --test given no file runs every test it finds, so an empty run starts no test process.
     if (!timing.length) process.exit(0);
     process.exit(await runTests(timing, [...options.filter((option) => !option.startsWith("--test-concurrency")), "--test-concurrency=1"]));
+  }
+  if (own.includes("--desktop")) {
+    const missing = DESKTOP_FILES.filter((file) => !testFiles().includes(file));
+    if (missing.length) throw new Error(`The desktop files ${missing.join(", ")} are gone; update DESKTOP_FILES in scripts/test-shard.mjs.`);
+    if (own.includes("--list")) {
+      process.stdout.write(`${DESKTOP_FILES.join("\n")}\n`);
+      process.exit(0);
+    }
+    process.stdout.write(`Desktop run: ${DESKTOP_FILES.length} ${DESKTOP_FILES.length === 1 ? "file" : "files"}.\n`);
+    process.exit(await runTests([...DESKTOP_FILES], options));
   }
   const at = own.findIndex((arg) => arg === "--shard" || arg.startsWith("--shard="));
   const { part, parts } = parseShard(at < 0 ? undefined : own[at].includes("=") ? own[at].slice("--shard=".length) : own[at + 1]);

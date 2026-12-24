@@ -328,6 +328,61 @@ jobs:
         run: |
           node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000
 
+  # The test files that need the desktop app's toolchain run in no shard: they open the review app in WebKit, the web view of the desktop window on macOS and Linux,
+  # which the shards do not install. scripts/test-shard.mjs names these files in DESKTOP_FILES, and a desktop test file joins that list with the code it tests.
+  # PRISM_REQUIRE_DESKTOP makes a missing browser or toolchain fail the run instead of skipping its tests.
+  desktop-tests:
+    name: Desktop tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json', 'desktop/package-lock.json') }}
+          restore-keys: |
+            npm-native-build-${{ runner.os }}-
+
+      - name: Build the runtime
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo --version
+
+      # The app's own build needs the development files that Tauri lists for Linux, and the Tauri CLI and dpkg-deb pack the .deb.
+      - name: Install the desktop build's packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev
+          npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+
+      - name: Install Playwright for the browser tests
+        run: |
+          npm install -g playwright@1.63.0
+          echo "PRISM_PLAYWRIGHT_PATH=$(npm root -g)/playwright" >> "$GITHUB_ENV"
+
+      - name: Install WebKit with its system dependencies
+        run: npx playwright install --with-deps webkit
+
+      - name: Test the desktop files
+        env:
+          PRISM_REQUIRE_DESKTOP: "1"
+        run: node scripts/test-shard.mjs --desktop -- --test-timeout=2400000
+
   static-checks:
     name: Static checks
     runs-on: ubuntu-latest
@@ -733,11 +788,11 @@ jobs:
   # ci-gate is the check a pull request waits for; it passes only when every job it names passed.
   ci-gate:
     name: CI gate
-    needs: [build-dist, test-selection, static-checks, host-smoke, test-shards, timing-tests, store-compat]
+    needs: [build-dist, test-selection, static-checks, host-smoke, test-shards, timing-tests, desktop-tests, store-compat]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require every check, test shard, timing test, and smoke test
+      - name: Require every check, test shard, timing test, desktop test, and smoke test
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

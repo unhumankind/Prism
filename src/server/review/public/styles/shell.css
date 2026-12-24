@@ -618,6 +618,27 @@ body {
   margin: 0;
 }
 
+/* Desktop app: the section's lead, the release beside its row's text, and the quit dialog's message over its sessions. */
+.desktop-app-lead {
+  margin: var(--prism-space-5) 0;
+}
+
+.desktop-app-version {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.quit-message {
+  margin: 0 0 var(--prism-space-5);
+}
+
+/* The note's text wraps beside Try again, whose caption stays whole. */
+#quit-dialog-retry {
+  flex: none;
+}
+
 /* Harnesses: the section's lead, then its rows, whose action column is wide enough for a whole Align to release button, and Set up every harness below them at their end edge. */
 .harnesses-lead {
   margin: 0 0 var(--prism-space-4);
