@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PluginFormUnsupported, withPluginEnabled } from "./codex-config-toml.mjs";
+import { writeAtomically } from "./workflow/artifact-store.mjs";
 
 // The harness side of the channel switch: finding `claude` and `codex` on PATH, running their plugin commands, and the one setting that
 // Codex has no command for, `enabled` in a plugin's table of config.toml, which the switch edits by hand and leaves every other line as it was.
@@ -136,36 +138,41 @@ export function codexConfigFile(env: NodeJS.ProcessEnv = process.env) {
   return path.join(env.CODEX_HOME || path.join(home, ".codex"), "config.toml");
 }
 
-/**
- * Sets `enabled` in the `[plugins."<id>"]` table of a config.toml text, adding the line under the table's header when it has none and the
- * table at the end when there is none, and leaves every other line as it was.
- */
-export function withPluginEnabled(text: string, id: string, enabled: boolean) {
-  const newline = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.split(/\r?\n/);
-  const header = `[plugins."${id}"]`;
-  const start = lines.findIndex((line) => line.trim() === header);
-  const setting = `enabled = ${enabled}`;
-  if (start < 0) {
-    const body = text.length === 0 || /\r?\n$/.test(text) ? text : `${text}${newline}`;
-    return `${body}${body.length ? newline : ""}${header}${newline}${setting}${newline}`;
+export { withPluginEnabled } from "./codex-config-toml.mjs";
+
+/** The file a path names, following symbolic links, also to a target that does not exist yet. */
+async function linkTarget(file: string) {
+  let current = path.resolve(file);
+  for (let hops = 0; hops < 40; hops++) {
+    const info = await lstat(current).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
+    if (!info?.isSymbolicLink()) return info ? realpath(current) : current;
+    current = path.resolve(path.dirname(current), await readlink(current));
   }
-  let end = start + 1;
-  while (end < lines.length && !lines[end].trim().startsWith("[")) end++;
-  const at = lines.slice(start + 1, end).findIndex((line) => /^\s*enabled\s*=/.test(line));
-  if (at >= 0) {
-    const index = start + 1 + at;
-    lines[index] = `${/^\s*/.exec(lines[index])![0]}${setting}`;
-  } else {
-    lines.splice(start + 1, 0, setting);
-  }
-  return lines.join(newline);
+  throw new Error(`${file} is a loop of symbolic links`);
 }
 
-/** Writes `enabled` into the plugin's table of Codex's config.toml. */
+/**
+ * Replaces a file's text atomically: writes a temporary file in the same folder and renames it over the file, which a symbolic link is
+ * followed to, so a link stays a link to the updated file; the file keeps its mode.
+ */
+export async function replaceFile(file: string, text: string) {
+  const target = await linkTarget(file);
+  await mkdir(path.dirname(target), { recursive: true });
+  const mode = (await stat(target).catch(() => null))?.mode;
+  await writeAtomically(target, text, mode === undefined ? {} : { mode: mode & 0o7777 });
+  if (mode !== undefined && ((await stat(target)).mode & 0o7777) !== (mode & 0o7777)) await chmod(target, mode & 0o7777);
+}
+
+/** Writes `enabled` into the plugin's table of Codex's config.toml, or throws a HarnessFailure leaving the file as it was. */
 export async function setCodexEnabled(id: string, enabled: boolean, env: NodeJS.ProcessEnv) {
   const file = codexConfigFile(env);
   const text = await readFile(file, "utf8").catch((error) => { if (error.code === "ENOENT") return ""; throw error; });
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, withPluginEnabled(text, id, enabled));
+  let changed: string;
+  try {
+    changed = withPluginEnabled(text, id, enabled);
+  } catch (error) {
+    if (!(error instanceof PluginFormUnsupported)) throw error;
+    throw new HarnessFailure(`${error.message}, so ${file} was left as it was; set enabled = ${enabled} for ${id} there by hand`);
+  }
+  if (changed !== text) await replaceFile(file, changed);
 }
