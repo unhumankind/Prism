@@ -2,7 +2,7 @@ import { mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { PLUGIN_ROOT, pluginVersion } from "./plugin-root.mjs";
 import { alignHarnesses, harnessEnvironment, HARNESSES, harnessOf, harnessOfPluginFolder, type HarnessEntry, listHarnesses, resultOf } from "./review/harness-plugins.mjs";
-import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
+import { appAlive, readDiscovery, reviewAppDirectory } from "./review/review-app-discovery.mjs";
 import { inCloudSession } from "./session/claude-account.mjs";
 import { resolveDefinition } from "./session/launch-hosts.mjs";
 import { writeAtomically } from "./workflow/artifact-store.mjs";
@@ -220,6 +220,17 @@ export async function lookUpIfDue({ directory, env = process.env, now = () => ne
 }
 
 /**
+ * Whether the desktop app runs the personal server now: the discovery record in the application folder names a server that is alive, its
+ * lock renewed and its process running, as sessions judge a running server, and that the desktop app started. That server runs the
+ * release bundled with the app, so nothing installs a release into a harness in the background, and the app's Settings names its own steps.
+ */
+export async function desktopRunsServer(directory: string) {
+  const discovery = await readDiscovery(directory).catch(() => null);
+  if (discovery?.startedBy !== "desktop") return false;
+  return appAlive(directory, discovery).catch(() => false);
+}
+
+/**
  * The last automatic install into one harness: the release it installed or tried, its outcome, the failed command's reason, and when.
  * `unchanged` records a harness that the install left as it is, because it has a preview or a later release or its program vanished, so
  * no turn starts the install again before the next lookup and no failure of an earlier try is told.
@@ -258,13 +269,16 @@ async function recordInstall(directory: string, id: string, install: HarnessInst
 
 /**
  * Installs the newer release into the harness of the plugin in `pluginFolder`, as Settings > Harnesses aligns a harness to a release, with
- * no confirmation, when the plugin runs a stable release and that harness has no preview: after each lookup, and otherwise only when the
- * harness has no install of that release recorded, so a failed install is tried again only after the next lookup. Changes no other harness.
+ * no confirmation, when the plugin runs a stable release, that harness has no preview, and the desktop app does not run the personal server:
+ * after each lookup, and otherwise only when the harness has no install of that release recorded, so a failed install is tried again only
+ * after the next lookup. Changes no other harness.
  */
 async function installNewer({ directory, env, now, record, looked, pluginFolder, running }: { directory: string; env: NodeJS.ProcessEnv; now: () => Date; record: ReleaseCheck | null; looked: boolean; pluginFolder: string; running: string | null }) {
   if (!isStable(running)) return null;
   const newer = newerRelease({ latest: record?.latest ?? null, running, declined: await declinedRelease(directory) });
   if (newer === null) return null;
+  // While the desktop app runs the personal server, an install waits until it no longer does, and records nothing meanwhile.
+  if (await desktopRunsServer(directory)) return null;
   const target = await installTarget(pluginFolder, env);
   if (target.reason !== null || target.harness === null) return null;
   const { id, name } = target.harness;

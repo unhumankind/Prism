@@ -5,13 +5,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runHookCommand } from "../server/hook-relay.mjs";
 import { PLUGIN_ROOT, pluginVersion } from "../server/plugin-root.mjs";
-import { applicationFolder, declinedRelease, installOf, installTarget, isStable, lookupDue, newerRelease, readReleaseCheck, releaseSource, releaseUpdatesSetting } from "../server/release-updates.mjs";
+import { applicationFolder, declinedRelease, desktopRunsServer, installOf, installTarget, isStable, lookupDue, newerRelease, readReleaseCheck, releaseSource, releaseUpdatesSetting } from "../server/release-updates.mjs";
 import { writeAtomically } from "../server/workflow/artifact-store.mjs";
 
 // At a turn's start, a session starts the release-update command when a lookup is due, or when updates are automatic and a newer release
 // still waits to be installed into its harness, as a detached command, and goes on without waiting for it: the hook never contacts the
 // release host and never runs a harness's program itself, so a slow host or a slow install never delays the person's turn. From what the
-// last lookup recorded, it tells its session once of a newer release that it does not install, and of an install that failed.
+// last lookup recorded, it tells its session once of a newer release that it does not install, and of an install that failed, except while
+// the desktop app runs the personal server.
 
 const TOLD_FILE = "release-told.json";
 // How long, and for how many sessions, the record of what each session heard is kept.
@@ -79,7 +80,10 @@ export async function hookText(input: NodeJS.ReadableStream, { env = process.env
     const record = await readReleaseCheck(directory);
     // A preview leaves releases alone: it installs nothing and hears nothing of them, though the lookup still serves the review app.
     const stable = isStable(running);
-    const newer = stable ? newerRelease({ latest: record?.latest ?? null, running, declined: await declinedRelease(directory) }) : null;
+    const found = stable ? newerRelease({ latest: record?.latest ?? null, running, declined: await declinedRelease(directory) }) : null;
+    // While the desktop app runs the personal server, its Settings names the steps that update the app, so the session hears nothing of a
+    // newer release and no install waits; only a due lookup starts the command, which serves the review app.
+    const newer = found !== null && await desktopRunsServer(directory) ? null : found;
     const sentences: string[] = [];
     let waiting = false;
     if (newer !== null && setting === "tell-me") {

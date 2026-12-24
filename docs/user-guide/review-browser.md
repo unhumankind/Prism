@@ -1591,6 +1591,10 @@ The prompt hook tells each session once, from the last lookup's record, about a 
 - Under `automatic`, after a failed install: `Prism could not install release <N> into <harness>: <reason>.`
 
 A preview plugin hears none of these.
+
+While the desktop app runs your personal Prism server, which runs the release bundled with the app, automatic updates install nothing into any harness and the prompt hook tells no session any of these sentences, under every setting.
+The lookup still runs when one is due, so Settings > Harnesses of that server names the newer release with the steps that update the desktop app, as [Update every harness](#update-every-harness) describes.
+Prism counts the desktop app as running your server while `review-app.json` in Prism's state folder names a server that the desktop app started and that is still running, its lock renewed within the last 30 seconds and its process alive, and once it no longer does, the next turn installs as before.
 Prism keeps which sentences each session heard in `release-told.json` in its state folder, private to you, for 30 days.
 
 ### Update every harness
