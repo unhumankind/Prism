@@ -38,8 +38,8 @@ A build that cannot finish says why on a line that starts with `desktop build:`.
 
 3. Install it: open `dist/desktop/Prism-<version>-darwin-arm64.dmg`, or `darwin-x64` on an Intel Mac, and drag **Prism** to **Applications**.
 4. Open **Prism** from **Applications**.
-5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, choose **Quit Prism** in the menu bar item, and install the new `.dmg` over the old app.
-6. To remove it, turn off **Start at login**, choose **Quit Prism**, and move **Prism** from **Applications** to the Trash.
+5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the menu bar item, and install the new `.dmg` over the old app.
+6. To remove it, turn off **Start at login**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and move **Prism** from **Applications** to the Trash.
 
 The app needs macOS 13.5 or later.
 
@@ -61,8 +61,8 @@ The app needs macOS 13.5 or later.
 
 3. Install it: run `dist\desktop\Prism-<version>-win32-x64.exe`, which installs for your user only and asks for no administrator.
 4. Open **Prism** from the Start menu.
-5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, choose **Quit Prism** in the tray item, and run the new installer.
-6. To remove it, turn off **Start at login**, choose **Quit Prism**, and uninstall **Prism** under **Settings**, **Apps**, **Installed apps**.
+5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the tray item, and run the new installer.
+6. To remove it, turn off **Start at login**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and uninstall **Prism** under **Settings**, **Apps**, **Installed apps**.
    The uninstaller's choice to delete the app's data removes only the app's own settings and web view data, which [What stays on disk](#what-stays-on-disk) names.
 
 ## Linux
@@ -88,11 +88,18 @@ The app needs macOS 13.5 or later.
 3. Install the `.deb` with `sudo apt-get install ./dist/desktop/Prism-<version>-linux-x64.deb`, or `linux-arm64` on an ARM machine.
    The `.deb` is the only Linux download, so the app needs a distribution that installs `.deb` packages.
 4. Open **Prism** from your applications menu, or run `prism-desktop`.
-5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, choose **Quit Prism** in the tray item, and install the new `.deb` the same way.
-6. To remove it, turn off **Start at login**, choose **Quit Prism**, and run `sudo apt-get remove prism`.
+5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the tray item, and run `sudo apt-get install --reinstall ./dist/desktop/Prism-<version>-linux-x64.deb`.
+   `--reinstall` matters, because a newer build often has the same version, and `apt-get` then keeps the old one without it.
+6. To remove it, turn off **Start at login**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and run `sudo apt-get remove prism`.
 
 On GNOME, the tray item shows only with an extension such as [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/), which Ubuntu includes.
 Without the tray item, open the window by starting Prism again, and quit with **Quit Prism…** in Settings under **Desktop app**.
+
+## Before you replace or remove the app
+
+**Quit Prism** closes the app and its server, and your launched sessions go on.
+They still run on the app's own files, so end them first: wait until the Agents page lists none as running, or stop them there.
+If you replace or remove the app while a session runs, Prism can miss how that session ended, and on Windows the installer cannot replace or delete a file that is in use.
 
 ## Use the app
 
@@ -102,13 +109,17 @@ The item in the menu bar on macOS, or in the system tray on Windows and Linux, s
 - **Open Prism** opens the window at the place you last viewed.
 - **Start at login** starts Prism's server when you log in, with no window open; it is off until you turn it on, and Settings has the same switch under **Desktop app**.
 - **Quit Prism** stops the server after its pending store syncs and closes the app.
-  While a launched session runs, a dialog first names each one, and nothing stops until you choose **Quit Prism** there.
+  While a launched session runs, a dialog first names each one, and the server goes on until you choose **Quit Prism** there.
+  The sessions themselves go on after the quit.
 - **Start Prism's server** appears when the server has stopped by itself, below the reason.
 
 While no Prism window is in front, a system notification tells you when a question waits for you, and choosing it opens that question.
 
 The window shows only Prism; a link to anywhere else opens in your default browser.
 When Prism opens a page of its own that a browser would show in a new tab, such as the component catalog, the same window shows it, and **Back** in its right-click menu returns.
+
+When you log out of macOS, restart, or shut down, macOS waits until Prism has quit.
+If a launched session runs, Prism calls the log-out off and shows the same dialog, so choose **Quit Prism** there and log out again.
 
 On Linux, `prism-desktop --check` prints the app's version, the versions and paths of what it carries, and the path of its settings file, without opening a window.
 On macOS, run `/Applications/Prism.app/Contents/MacOS/prism-desktop --check`.
@@ -128,4 +139,5 @@ The app keeps its own settings, whether it starts at login and the place you las
 
 You can delete these folders after you remove the app; they hold no record.
 
-When you remove the app with **Start at login** still on, its login entry stays too and starts nothing: `~/Library/LaunchAgents/Prism.plist` on macOS, the value `Prism` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and `~/.config/autostart/Prism.desktop` on Linux.
+When you remove the app with **Start at login** still on, its login entry stays too on macOS and Linux and starts nothing: `~/Library/LaunchAgents/Prism.plist` on macOS and `~/.config/autostart/Prism.desktop` on Linux.
+On Windows, the uninstaller removes it.
