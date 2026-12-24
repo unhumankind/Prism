@@ -7,6 +7,8 @@ const PREFERENCES = Object.freeze({
   "sidebar.collapsed": Object.freeze({ kind: "boolean", default: false }),
   "sidebar.width": Object.freeze({ kind: "integer", min: 200, max: 480, default: null }),
   "sidePanel.width": Object.freeze({ kind: "integer", min: 320, max: 4096, default: null }),
+  "attention.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["actionability", "work", "kind", "person", "none"]), default: "actionability" }),
+  "attention.audience": Object.freeze({ kind: "enum", values: Object.freeze(["mine", "everyone"]), default: "mine" }),
   "roadmap.view": Object.freeze({ kind: "enum", values: Object.freeze(["board", "list", "graph"]), default: "board" }),
   "roadmap.groupBy": Object.freeze({ kind: "enum", values: Object.freeze(["band", "status"]), default: "band" }),
   "roadmap.showArchived": Object.freeze({ kind: "boolean", default: false }),

@@ -19,7 +19,7 @@ import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs
 import { closeGitReaders, execGit, spawnGit } from "../git.mjs";
 import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage } from "./store-format.mjs";
 const SYNC_DIRECTORY = ".prism-sync";
-const SETTINGS = { debounceMs: 5e3, pullIntervalMs: 3e4, waitMs: 1e4, applyLockMs: 2e3, gitTimeoutMs: 12e4, treeFilesMax: null, historyBytesMax: null };
+const SETTINGS = { debounceMs: 5e3, pullIntervalMs: 3e4, waitMs: 1e4, applyLockMs: 2e3, gitTimeoutMs: 12e4, busyLockRetries: 5, busyLockRetryMs: 2e3, treeFilesMax: null, historyBytesMax: null };
 let pullOnRead = true;
 const PUSH_ATTEMPTS = 3;
 const COMMIT_LIST = 20;
@@ -54,6 +54,8 @@ function cancelRecordSyncs() {
   lastFetch.clear();
   rerun.clear();
   written.clear();
+  for (const { timer } of busyLockRetries.values()) clearTimeout(timer);
+  busyLockRetries.clear();
 }
 const HANDOFF_SCRIPT = new URL("./record-store-handoff.mjs", import.meta.url);
 let watchPending = false;
@@ -484,6 +486,27 @@ function scheduleRecordSync(base, carriesWrite = true) {
   scheduled.set(base, timer);
   updateWatcher();
 }
+const busyLockRetries = /* @__PURE__ */ new Map();
+const BUSY_LOCK = /Unable to create '[^']*\.lock': (File exists|Permission denied)/;
+function retryAfterBusyLock(base, message) {
+  if (!BUSY_LOCK.test(String(message ?? ""))) return;
+  const count = (busyLockRetries.get(base)?.count ?? 0) + 1;
+  clearTimeout(busyLockRetries.get(base)?.timer);
+  if (count > SETTINGS.busyLockRetries) {
+    busyLockRetries.delete(base);
+    return;
+  }
+  const timer = setTimeout(() => {
+    const retry = () => {
+      syncRecordStore(base).catch(() => {
+      });
+    };
+    if (running.has(base)) running.get(base).then(retry, retry);
+    else retry();
+  }, SETTINGS.busyLockRetryMs * count);
+  timer.unref();
+  busyLockRetries.set(base, { count, timer });
+}
 function pullRecordStoreIfStale(base) {
   watched.add(base);
   if (!pullOnRead || running.has(base) || Date.now() - (lastFetch.get(base) ?? 0) < SETTINGS.pullIntervalMs) return;
@@ -632,10 +655,16 @@ async function syncRecordStoreNow(base, options = {}) {
   clearTimeout(scheduled.get(base));
   scheduled.delete(base);
   const deadline = Date.now() + SETTINGS.gitTimeoutMs;
+  let busyTries = 0;
   while (true) {
     while (running.has(base)) await running.get(base).catch(() => {
     });
     const status = await syncRecordStore(base, options);
+    if (status.state === "git_failed" && BUSY_LOCK.test(String(status.message ?? "")) && ++busyTries <= SETTINGS.busyLockRetries && Date.now() < deadline) {
+      clearTimeout(busyLockRetries.get(base)?.timer);
+      await new Promise((resolve) => setTimeout(resolve, SETTINGS.busyLockRetryMs * busyTries));
+      continue;
+    }
     if (status.state !== "skipped" || Date.now() > deadline) return status;
     clearTimeout(scheduled.get(base));
     scheduled.delete(base);
@@ -678,6 +707,7 @@ function syncRecordStore(base, options = {}) {
         let status;
         try {
           status = await sync(base, options);
+          busyLockRetries.delete(base);
         } finally {
           await reportChangedFiles(base, head);
         }
@@ -692,6 +722,7 @@ function syncRecordStore(base, options = {}) {
         return { state: "skipped" };
       }
       if (error.unsafePath) return writeStatus(base, { state: "merge_failed", message: error.message, ...await counts(base).catch(() => ({})) }).catch(() => ({ state: "merge_failed", message: withoutCredentials(error.message) }));
+      retryAfterBusyLock(base, error.message);
       return writeStatus(base, { state: "git_failed", message: error.message }).catch(() => ({ state: "git_failed", message: withoutCredentials(error.message) }));
     }
   })().finally(() => {

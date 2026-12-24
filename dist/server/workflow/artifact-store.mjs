@@ -47,7 +47,8 @@ async function acquireFileLock(artifactPath, makeError, options) {
       return { lockPath, token };
     } catch (caught) {
       if (caught.code !== "EEXIST") {
-        if (process.platform === "win32" && (caught.code === "EPERM" || caught.code === "EACCES") && Date.now() < deadline) {
+        if (process.platform === "win32" && (caught.code === "EPERM" || caught.code === "EACCES")) {
+          if (Date.now() >= deadline) break;
           await wait(25);
           continue;
         }

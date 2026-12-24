@@ -12,6 +12,7 @@ import { mountSliceFiles, presenceChips } from "./slice-files.js";
 import { mountLedger } from "./review-ledger.js";
 import { shippedHistoryHtml } from "./shipped-history.js";
 import { bindViewLinks, markViewFiles, requestClause, takeClause, viewCardHtml } from "./design-views.js";
+import { mountWorkInbox } from "./attention.js";
 function sliceChip(data, slug, ctx) {
   return artifactChip(`slice:${data.id}/${slug}`, ctx, data.titles[slug] ?? slug);
 }
@@ -357,7 +358,7 @@ function stepper(slice, data) {
     return `<prism-step phase="${phase}" state="${state}" tip="${escapeHtml(`${label}, ${STEP_STATES[state]}: ${PHASE_TIPS[phase]}`)}">${label}</prism-step>`;
   }).join("")}</prism-stepper>`;
 }
-const TABS = [["requirements", "Requirements", "list"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"]];
+const TABS = [["inbox", "Inbox", "bell"], ["requirements", "Requirements", "list"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["verification", "Verification", "flask"], ["review", "Review", "eye"], ["files", "Files", "file"]];
 function tabCount(value, artifacts, views, requirements = []) {
   if (value === "views") return viewCount(views);
   if (value === "requirements") return requirementCount(requirements);
@@ -367,7 +368,7 @@ function tabCount(value, artifacts, views, requirements = []) {
 }
 function tabHtml([value, label, icon], selected, artifacts, views, requirements = []) {
   const count = tabCount(value, artifacts, views, requirements);
-  const end = count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : "";
+  const end = value === "inbox" ? ' <prism-badge slot="end" variant="count" tone="accent" solid data-work-inbox-count hidden></prism-badge>' : count ? ` <prism-badge slot="end" variant="count">${count}</prism-badge>` : "";
   return `<prism-tab value="${value}"${selected ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${end}</prism-tab>`;
 }
 const STATUS_WORDS = { "not-started": "not started", "in-progress": "in progress", blocked: "blocked", split: "split", done: "done" };
@@ -492,6 +493,7 @@ async function render(container, entity, ctx, { embed = null } = {}) {
   else if (!embed && ctx.state.tab === "diagram") ctx.state.tab = "views";
   const tab = embed ?? (TABS.some(([value]) => value === ctx.state.tab) ? ctx.state.tab : "design");
   const panels = {
+    inbox: '<prism-spinner label="Loading the inbox"></prism-spinner>',
     requirements: requirementsPanel(data.requirements ?? [], ctx),
     design: artifacts.narrative ? `<section class="view-section design-document" aria-label="Design">${designNotices(view)}${servedClauses(view, ctx, data.titles)}<prism-doc class="document-content" data-narrative><prism-spinner label="Loading the design"></prism-spinner></prism-doc></section>${unplannedCard(view, ctx)}` : `${emptyState("No design yet", "The slice has no design document yet.")}${unplannedCard(view, ctx)}`,
     views: viewsPanel(views, { ...ctx, sliceId: data.id, sliceRef: `slice:${data.id}/${data.slug}`, clauses: ownClauses(view) }),
@@ -515,7 +517,7 @@ async function render(container, entity, ctx, { embed = null } = {}) {
     else await mountViews(container, views, ctx);
     return;
   }
-  const designNote = data.designReview ? `<p class="muted">${data.designReview === "answered" ? "You answered the design question; the agent accepts or revises the design next." : "The design waits for your answer on the Attention page."}</p>` : "";
+  const designNote = data.designReview ? `<p class="muted">${data.designReview === "answered" ? "You answered the design question; the agent accepts or revises the design next." : "The design waits for your answer in the Inbox tab or on the Attention page."}</p>` : "";
   container.innerHTML = `${shippedHistoryHtml(data.shippedHistory)}
     <div class="slice-head-tags"><span class="chip-row">${phaseTag(slice, data)}${componentChip(slice.component)}${data.complete && slice.status === "split" ? badge("all descendants done", "success") : ""}</span>${held ? `<span class="slice-head-claim">${claimChip(held, "inline")}</span>` : ""}</div>
     ${stepper(slice, data)}
@@ -548,10 +550,23 @@ async function render(container, entity, ctx, { embed = null } = {}) {
   const drawings = [.../* @__PURE__ */ new Set([...views.own.filter((item) => item.path.endsWith(".puml")).map((item) => item.path), ...diagrams])];
   pageActions(drawings, ctx, details);
   void mountSliceFiles(container.querySelector("[data-slice-files]"), data);
+  let currentTab = tab;
+  const inbox = mountWorkInbox({
+    pane: container.querySelector('[data-tab-panel="inbox"]'),
+    badge: container.querySelector("[data-work-inbox-count]"),
+    initiative: data.id,
+    slice: data.slug,
+    hasChildren: data.children.length > 0,
+    shipped: Boolean(data.shippedHistory),
+    ctx,
+    isActive: () => currentTab === "inbox"
+  });
   const showTab = (value) => {
+    currentTab = value;
     ctx.state.tab = value;
     for (const panel of container.querySelectorAll("[data-tab-panel]")) panel.hidden = panel.dataset.tabPanel !== value;
     if (value === "views") void mountViews(container, views, ctx);
+    else if (value === "inbox") inbox.show();
   };
   container.querySelector("[data-slice-tabs]")?.addEventListener("prism-select", (event) => {
     if (event.target === event.currentTarget && event.detail?.value) showTab(event.detail.value);

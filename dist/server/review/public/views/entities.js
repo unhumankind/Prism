@@ -37,7 +37,7 @@ function parseEntityRef(ref) {
   if (ref === "launches") return { kind: "agents" };
   const group = /^agents:(needs-you|this-computer|other|expired|archived)$/.exec(ref ?? "");
   if (group) return { kind: "agents", page: group[1] };
-  let match = /^attention:(questions|findings|failed|blocked|ready|problems|formats|answered|roadmap-questions|work\/[A-Za-z0-9_-]+)$/.exec(ref ?? "");
+  let match = /^attention:(questions|findings|failed|blocked|ready|problems|formats|answered|activity|roadmap-questions|work\/[A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "attention", page: match[1] };
   match = /^knowledge:(diagrams|touched|changed)$/.exec(ref ?? "");
   if (match) return { kind: "knowledge", page: match[1] };

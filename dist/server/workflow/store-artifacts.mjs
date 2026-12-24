@@ -17,6 +17,7 @@ import { checkArtifactFolders, noteToolCallWrite, recordStoreOf, repositoryScope
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { StoreReadError, storeFileOf, storePathsWritten, storeReads } from "./store-reads.mjs";
 import { declaredView } from "./view-declarations.mjs";
@@ -66,7 +67,7 @@ const UPDATE_ARTIFACT_SCHEMA = object({
     object({ op: { const: "remove" }, path: text, expectedVersion: version, ...scopeFields }, ["op", "path", "expectedVersion"]),
     object({ op: { const: "move_scope" }, path: text, expectedVersion: version, ...scopeFields }, ["op", "path", "expectedVersion", "scope"]),
     object({ op: { const: "decide" }, path: text, expectedVersion: { type: "string", minLength: 1, maxLength: 200 }, option: { type: "string", minLength: 1, maxLength: 500 }, rationale: decisionText, consequences: decisionText, mechanism: decisionText, ...scopeFields }, ["op", "path", "expectedVersion", "option", "rationale", "consequences", "mechanism"]),
-    object({ op: { const: "ask_approval" }, path: text, status: { type: "string", minLength: 1, maxLength: 200 }, shipped: { type: "string", minLength: 1, maxLength: 200 }, question: text, context: { type: "string", maxLength: 8e3 }, initiative: workItemId, slice: workItemId, ...scopeFields }, ["op", "path", "context"])
+    object({ op: { const: "ask_approval" }, path: text, status: { type: "string", minLength: 1, maxLength: 200 }, shipped: { type: "string", minLength: 1, maxLength: 200 }, question: text, context: { type: "string", maxLength: 8e3 }, initiative: workItemId, slice: workItemId, addressedTo: { type: "string", minLength: 1, maxLength: 200 }, ...scopeFields }, ["op", "path", "context"])
   ] } }
 }, ["projectRoot", "operations"]);
 const mentions = { type: "array", maxItems: MENTIONS_MAX, items: object({ kind: { enum: ["item", "session"] }, id: { type: "string", minLength: 1, maxLength: MENTION_ID_MAX } }) };
@@ -88,7 +89,8 @@ const UPDATE_NOTES_SCHEMA = object({
       question: noteText,
       context: { type: "string", maxLength: 8e3 },
       options: { type: "array", minItems: 1, maxItems: 8, items: object({ id: { type: "string", minLength: 1, maxLength: 40 }, label: { type: "string", minLength: 1, maxLength: 200 }, consequence: { type: "string", minLength: 1, maxLength: 300 } }) },
-      recommended: object({ option: { type: "string", minLength: 1, maxLength: 40 }, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["reason"])
+      recommended: object({ option: { type: "string", minLength: 1, maxLength: 40 }, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["reason"]),
+      addressedTo: { type: "string", minLength: 1, maxLength: 200 }
     }, ["op", "version", "line", "question", "context", "recommended"]),
     object({ op: { const: "reply" }, note: noteId, text: noteText, mentions }, ["op", "note", "text"]),
     object({ op: { const: "edit" }, note: noteId, reply: noteId, text: noteText, mentions }, ["op", "note", "text"]),
@@ -558,7 +560,16 @@ function checkOperation(config, kinds, operation) {
   checkName(operation.path, address);
   if (address.rest === "") throw fail("invalid_path", `${file} is the configured folder itself; name a file inside it.`);
   if (STATUS_OPERATIONS.has(operation.op) && !hasStatus(address.kind)) throw notAStatusArtifact(file);
-  if (operation.op === "ask_approval") checkWorkItem(file, operation);
+  if (operation.op === "ask_approval") {
+    checkWorkItem(file, operation);
+    if (operation.addressedTo !== void 0) {
+      try {
+        parseAddressedTo(operation.addressedTo);
+      } catch (caught) {
+        throw fail("validation_failed", `The addressedTo of the approval of ${file} is invalid: ${caught.message}`);
+      }
+    }
+  }
   if (operation.op === "decide" && address.kind !== "adrs") throw fail("not_draft", `${file} is no ADR, and decide decides only a Draft ADR; nothing changed.`);
   if (operation.op === "decide") {
     for (const field of ["option", "rationale", "consequences", "mechanism"]) if (!operation[field].trim()) throw fail("validation_failed", `The ${field} of the decision of ${file} is blank; write it out; nothing changed.`);
@@ -695,9 +706,16 @@ async function updateArtifact(input) {
     await noteDanglingLinks(seen, kinds, result?.artifacts ?? []);
     const asked = (result?.artifacts ?? []).map((entry) => entry?.gate).filter((gate) => typeof gate === "string");
     if (asked.length) {
-      const named = checked.filter((item) => item.operation.op === "ask_approval").map((item) => typeof item.operation.initiative === "string" ? item.operation.initiative : null);
+      const asks = checked.filter((item) => item.operation.op === "ask_approval");
       const { recordGateAskers } = await import("./gate-askers.mjs");
-      await recordGateAskers(input.projectRoot, asked.map((gate, index) => ({ gate, named: named[index] ?? null })));
+      await recordGateAskers(input.projectRoot, asked.map((gate, index) => {
+        const op = asks[index]?.operation;
+        return {
+          gate,
+          named: typeof op?.initiative === "string" ? op.initiative : null,
+          ...op?.addressedTo !== void 0 ? { addressedTo: parseAddressedTo(op.addressedTo) } : {}
+        };
+      }));
     }
     return result;
   });
@@ -1543,7 +1561,7 @@ async function storeNoteTarget(projectRoot, label, below2, id) {
     return found ? { path: checkoutPath(seen.kinds, held.address), location, scope: held.scope, kind: held.address.kind, version: artifact.version, ...found } : null;
   });
 }
-async function applyPersonNote(projectRoot, { location, label, version: version2 = null, revision = null, operation, author, itemExists }) {
+async function applyPersonNote(projectRoot, { location, label, version: version2 = null, revision = null, operation, author, itemExists, routes }) {
   return refusing(async () => {
     const seen = await seenScopes(projectRoot);
     return withArtifactStoreLock(seen, async () => {
@@ -1558,7 +1576,7 @@ async function applyPersonNote(projectRoot, { location, label, version: version2
         if (!current) throw fail("note_unknown", `${name} holds no note ${JSON.stringify(operation.note)}.`);
         if (current.revision !== revision) throw fail("note_changed", `The note ${operation.note} changed since the page read it.`, { revision: current.revision });
       }
-      const { results, notes, changes, sent } = await applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true });
+      const { results, notes, changes, sent } = await applyNoteOperations(seen, held.scope, held.address, artifact, [operation], { author, itemExists, places: true, routes });
       const [change] = changes;
       const file = checkoutPath(seen.kinds, held.address);
       return { results, notes, applied: noteChangeEntry({ note: change.note, name: change.name, change: change.value }, { path: file, scope: held.scope, location }), deliveries: { location, path: file, sent: sent ?? [] } };
@@ -1630,9 +1648,18 @@ async function updateNotes(input, { author, itemExists }) {
       }
       const asked = applied.results.filter((result) => typeof result.gate === "string");
       if (asked.length) {
+        const askOps = input.operations.filter((op) => op?.op === "ask");
         const { recordGateAskers } = await import("./gate-askers.mjs");
         const location = artifactLocation(scope, address);
-        await recordGateAskers(input.projectRoot, asked.map((result) => ({ gate: result.gate, named: initiative, target: noteGateTarget(scope, location, result.gate) })));
+        await recordGateAskers(input.projectRoot, asked.map((result, index) => {
+          const raw = askOps[index]?.addressedTo;
+          return {
+            gate: result.gate,
+            named: initiative,
+            target: noteGateTarget(scope, location, result.gate),
+            ...raw !== void 0 ? { addressedTo: parseAddressedTo(raw) } : {}
+          };
+        }));
       }
       return applied;
     });

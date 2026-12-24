@@ -22,7 +22,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, heldGate, pendingApprovalGates, pendingGateAsked, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { locationArtifact, NOTE_ID, scopeFolder } from "./artifact-paths.mjs";
-import { continueSent, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY } from "./note-deliveries.mjs";
+import { continueSent, goalRoutes, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
@@ -39,6 +39,7 @@ import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
 import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
 import { claimContinuation, continuationView, deliveryContinuationKey, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, thisParty, waitsOnPerson } from "./gate-continuations.mjs";
+import { parseAddressedTo, setGateAddressedTo } from "./gate-askers.mjs";
 import { answerTargets, gateOwner, presetTarget, REPLY_CONSEQUENCES, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason, withAnswerTarget } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
@@ -654,6 +655,23 @@ const QUESTION_WITHDRAW = {
   kinds: ["note-gate"],
   effect: "Closes the question without an answer and removes it from Attention; its note stays open and no session starts.",
   revision: (context) => context.revision,
+  change: void 0
+};
+const GATE_ADDRESS = {
+  id: "gate.address",
+  kinds: ["gate", "approval", "note-gate"],
+  label: "Address to",
+  group: "Question",
+  effect: "Changes who this question is addressed to on Attention.",
+  target: (context) => context.reference,
+  fields: () => [text("to", "For", 200, { required: true })],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: () => null,
+  unavailable: (context) => context.gateRecord.answer && !context.notTaken ? "The question already has an answer." : context.ambiguous ?? null,
+  after: (values) => values.to ?? null,
   change: void 0
 };
 const personHost = () => os.hostname().slice(0, 255);
@@ -2049,7 +2067,7 @@ async function applyRepositoryChange({ definition, read, request, entryOf }) {
   const applied = await entryOf({ current: { ...current, value: { repository: name } }, after: null }, read);
   return { applied, actions: [view(definition, read)] };
 }
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, NOTE_CONTINUE, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, GATE_ADDRESS, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, NOTE_CONTINUE, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 const actionEffect = (id) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
 function view(definition, context) {
   const reason = context.shipped && !definition.ownsShipped ? shippedActionReason(context.shipped) : definition.unavailable(context);
@@ -2277,6 +2295,18 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   let goal = null;
   let stored = null;
   let deliveries = null;
+  if (definition.id === "gate.address") {
+    const checked = await check(definition, read, request);
+    let addressedTo;
+    try {
+      addressedTo = parseAddressedTo(checked.values.to);
+    } catch (caught) {
+      throw fail("invalid_input", caught.message);
+    }
+    if (addressedTo === null) throw fail("invalid_input", "Choose who this question is addressed to.");
+    await setGateAddressedTo(projectRoot, gateKey(parsed), addressedTo);
+    return { applied: await entryOf(checked, read), actions: [], addressedTo };
+  }
   if (parsed.kind === "approval") {
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });
     const checked = await check(definition, read, request);
@@ -2348,16 +2378,15 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     const author = { type: "person", name: applied.by.name, host: personHost() };
     const entries = /* @__PURE__ */ new Map();
     const goals = /* @__PURE__ */ new Map();
-    if (definition.id === "note.reply" || definition.id === "note.write") {
-      const chosen = goesToInput(goesToRaw);
-      const reached = reachedSessions(definition, read, checked.after);
-      for (const holder of Object.keys(chosen)) if (!reached.some((item) => item.holder === holder)) throw notOfferedReply(holder, "The note does not reach that session.");
-      for (const { holder, workItem } of reached) {
-        const entry2 = await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
-        entries.set(holder, entry2);
-        goals.set(holder, replyGoal(entry2, chosen[holder] ?? null));
-      }
+    const chosen = takesGoesTo ? goesToInput(goesToRaw) : {};
+    const reached = reachedSessions(definition, read, checked.after);
+    for (const holder of Object.keys(chosen)) if (!reached.some((item) => item.holder === holder)) throw notOfferedReply(holder, "The note does not reach that session.");
+    for (const { holder, workItem } of reached) {
+      const entry2 = await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
+      entries.set(holder, entry2);
+      goals.set(holder, replyGoal(entry2, chosen[holder] ?? null));
     }
+    const by = goals.size ? await thisParty(env) : null;
     const written = await applyPersonNote(projectRoot, {
       location: artifact.location,
       label: artifact.scope.label,
@@ -2365,7 +2394,8 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       revision: parsed.kind === "note" ? artifact.revision : null,
       operation: definition.operation(checked.after, read),
       author,
-      itemExists: roadmapHolds(projectRoot)
+      itemExists: roadmapHolds(projectRoot),
+      routes: by ? goalRoutes(goals, by) : /* @__PURE__ */ new Map()
     }).catch((error) => {
       if (error?.code === "artifact_not_found" || error?.code === "note_unknown") throw unknownTarget(target);
       if (error?.code === "version_conflict" || error?.code === "note_changed") throw fail("stale_revision", parsed.kind === "artifact" ? "The file changed since the page read it." : "The note changed since the page read it.");
@@ -2374,20 +2404,15 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     stored = written.results[0];
-    if (written.deliveries?.sent.length) {
-      for (const { session } of written.deliveries.sent) {
-        if (goals.has(session)) continue;
-        const entry2 = await sessionTargetsOf(projectRoot, session, { env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
-        entries.set(session, entry2);
-        goals.set(session, replyGoal(entry2, null));
-      }
+    if (by && written.deliveries?.sent.length) {
       deliveries = await continueSent({
         projectRoot,
         location: written.deliveries.location,
         path: written.deliveries.path,
         sent: written.deliveries.sent,
         goals,
-        by: await thisParty(env),
+        by,
+        routed: false,
         startNewSession: (session) => startReplySession(projectRoot, entries.get(session), env),
         env
       });

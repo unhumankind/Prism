@@ -26,7 +26,8 @@ import { readReviewRunTotals } from "../session/run-totals.mjs";
 import { gitFingerprint } from "../repository-intelligence/index-progress.mjs";
 import { readIndexingStatus } from "../repository-intelligence/index-status.mjs";
 import { nativeSemanticRuntime } from "../repository-intelligence/native-semantic-runtime.mjs";
-import { asWorkspaceView, continueAfterSync, entityContext, entityExists, forgetWorkspace, rememberView, viewVersion, viewWatching, loadAttention, loadClaims, loadDeclaredView, loadFormatMark, loadHeldClaims, loadEntity, loadNavigation, loadInitiativeView, loadRecordChanges, parseEntityRef, placedInitiatives, searchRecords, slicePresence, workGroups } from "./workspace-model.mjs";
+import { asWorkspaceView, continueAfterSync, entityContext, entityExists, forgetWorkspace, rememberView, viewVersion, viewWatching, loadAttention, loadClaims, loadDeclaredView, loadFormatMark, loadHeldClaims, loadEntity, loadNavigation, loadInitiativeView, loadRecordChanges, loadWorkItemAttention, parseEntityRef, placedInitiatives, searchRecords, slicePresence, workGroups } from "./workspace-model.mjs";
+import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { isQuiet, placeAnswer } from "./code-place.mjs";
 import { ReadFailed, keptAnswers } from "./byte-cache.mjs";
 import { answerKey, fileDiff, fileVersions, listFiles, readSlot, scopeLines, stopping, withVerified } from "./code-versions.mjs";
@@ -1868,6 +1869,20 @@ function createProjectReview({
       send(response, 200, JSON.stringify(entity), "application/json; charset=utf-8");
     } else if (route === "/api/attention" && request.method === "GET") {
       send(response, 200, JSON.stringify({ gates: (await loadAttention(projectRoot)).gateCount }), "application/json; charset=utf-8");
+    } else if (route === "/api/work-attention" && request.method === "GET") {
+      const initiative = url.searchParams.get("initiative") ?? "";
+      const rawSlice = url.searchParams.get("slice");
+      const slice = rawSlice && rawSlice.length > 0 ? rawSlice : null;
+      if (!SLUG_PATTERN.test(initiative) || slice !== null && !SLUG_PATTERN.test(slice)) {
+        sendJson(response, 400, { code: "invalid_ref", message: "The initiative or slice identifier is invalid." });
+        return;
+      }
+      const ref = slice ? `slice:${initiative}/${slice}` : `initiative:${initiative}`;
+      if (!await entityExists(projectRoot, ref)) {
+        sendJson(response, 404, { code: "unknown_work_item", message: "The item no longer exists in this project." });
+        return;
+      }
+      send(response, 200, JSON.stringify(await loadWorkItemAttention(projectRoot, { initiative, slice })), "application/json; charset=utf-8");
     } else if (route === "/api/claims" && request.method === "GET") {
       send(response, 200, JSON.stringify(await loadClaims(projectRoot)), "application/json; charset=utf-8");
     } else if (route === "/api/evidence") {

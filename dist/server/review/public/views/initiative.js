@@ -12,6 +12,7 @@ import { REFRESH_MS, stateOf } from "./agents.js";
 import { shippedHistoryHtml } from "./shipped-history.js";
 import { preference, setPreference } from "../kit/preferences.js";
 import { render as renderSlice, viewCount } from "./slice.js";
+import { mountWorkInbox } from "./attention.js";
 function activeDetails(entry, ctx) {
   return `<div class="active-details activity-${escapeHtml(String(entry.activity ?? "").toLowerCase())}">
     <p class="active-head">${chip(escapeHtml(entry.activity), { tone: "accent" })}${entry.label ? ` <span class="slice-label">${escapeHtml(entry.label)}</span>` : ""}</p>
@@ -25,7 +26,8 @@ function activeDetails(entry, ctx) {
   </div>`;
 }
 const MODES = [["board", "Board"], ["list", "List"], ["graph", "Graph"]];
-const TABS = [["slices", "Slices", "grid"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["runs", "Runs", "clock"]];
+const TABS = [["inbox", "Inbox", "bell"], ["slices", "Slices", "grid"], ["design", "Design", "document"], ["views", "Views", "diagram"], ["runs", "Runs", "clock"]];
+const PRE_TABS = [["inbox", "Inbox", "bell"], ["overview", "Overview", "document"]];
 const STATUS_COLUMNS = [["not-started", "Not started"], ["design-review", "Design review"], ["in-progress", "In progress"], ["blocked", "Blocked"], ["deferred", "Deferred"], ["done", "Done"]];
 const FIXED_COLUMNS = /* @__PURE__ */ new Set(["not-started", "in-progress", "blocked", "done"]);
 const STATUS_TIPS = {
@@ -243,9 +245,9 @@ function frontier(data, ctx) {
 }
 let headSequence = 0;
 const shipped = (data) => data.roadmapItem?.state === "shipped";
-function tabsHtml(tab, slices) {
-  return `<prism-tabs class="initiative-tabs" label="Initiative" data-initiative-tabs>${TABS.map(([value, label, icon]) => {
-    const count = value === "slices" && slices ? `<prism-badge slot="end" variant="count">${slices}</prism-badge>` : value === "views" ? '<prism-badge slot="end" variant="count" data-initiative-views-count hidden></prism-badge>' : "";
+function tabsHtml(tab, slices, tabs = TABS) {
+  return `<prism-tabs class="initiative-tabs" label="Initiative" data-initiative-tabs>${tabs.map(([value, label, icon]) => {
+    const count = value === "inbox" ? '<prism-badge slot="end" variant="count" tone="accent" solid data-work-inbox-count hidden></prism-badge>' : value === "slices" && slices ? `<prism-badge slot="end" variant="count">${slices}</prism-badge>` : value === "views" ? '<prism-badge slot="end" variant="count" data-initiative-views-count hidden></prism-badge>' : "";
     return `<prism-tab value="${value}"${value === tab ? " selected" : ""}><prism-icon slot="start" name="${icon}" size="sm"></prism-icon>${label}${count}</prism-tab>`;
   }).join("")}</prism-tabs>`;
 }
@@ -524,15 +526,55 @@ async function render(container, entity, ctx) {
     bindLinks(container, ctx);
   };
   const shaping = workItemSection(data, ctx);
+  const mountInbox = (getCurrentTab) => mountWorkInbox({
+    pane: container.querySelector('[data-initiative-pane="inbox"]'),
+    badge: container.querySelector("[data-work-inbox-count]"),
+    initiative: data.id,
+    slice: null,
+    hasChildren: Boolean(data.exists && data.valid && Object.keys(data.record?.slices ?? {}).length > 1),
+    shipped: shipped(data),
+    ctx,
+    isActive: () => getCurrentTab() === "inbox"
+  });
   if (!data.exists) {
     const state = item?.state ?? "envisioned";
     const noSlices = ["killed", "merged", "split"].includes(state) ? "" : card("No slices yet", state === "emerging" ? `<p>No initiative record exists yet.</p><p class="muted">Design starts once a person confirms that it is ready.</p>` : `<p>No initiative record exists yet.</p><p class="muted">Orchestration creates it when the initiative starts.</p>`, { eyebrow: state === "emerging" ? "Emerging" : "Envisioned" });
-    container.innerHTML = `${top}${shaping}${facts(data, ctx)}${totalsInPage}${noSlices}${overlays(data, ctx, ids, Boolean(endRoot))}`;
+    const tab2 = PRE_TABS.some(([value]) => value === ctx.state.initiativeTab) ? ctx.state.initiativeTab : "overview";
+    const panes2 = {
+      inbox: '<prism-spinner label="Loading the inbox"></prism-spinner>',
+      overview: `${shaping}${facts(data, ctx)}${totalsInPage}${noSlices}`
+    };
+    container.innerHTML = `${top}${tabsHtml(tab2, 0, PRE_TABS)}${PRE_TABS.map(([value, label]) => `<div class="initiative-tab-pane" role="tabpanel" aria-label="${label}" data-initiative-pane="${value}"${value === tab2 ? "" : " hidden"}>${panes2[value]}</div>`).join("")}${overlays(data, ctx, ids, Boolean(endRoot))}`;
+    let currentTab2 = tab2;
+    const inbox2 = mountInbox(() => currentTab2);
+    container.querySelector("[data-initiative-tabs]")?.addEventListener("prism-select", (event) => {
+      const value = event.detail?.value;
+      if (event.target !== event.currentTarget || !PRE_TABS.some(([known]) => known === value)) return;
+      currentTab2 = value;
+      ctx.state.initiativeTab = value;
+      for (const pane of container.querySelectorAll("[data-initiative-pane]")) pane.hidden = pane.dataset.initiativePane !== value;
+      if (value === "inbox") inbox2.show();
+    });
     finish();
     return;
   }
   if (!data.valid) {
-    container.innerHTML = `${top}${shaping}${facts(data, ctx)}${totalsInPage}${card("Invalid initiative record", `<ul class="diagnostic-list">${data.errors.map((error) => `<li class="is-blocking">${escapeHtml(error)}</li>`).join("")}</ul>`, { eyebrow: "Initiative record" })}${item ? overlays(data, ctx, ids, Boolean(endRoot)) : ""}`;
+    const tab2 = PRE_TABS.some(([value]) => value === ctx.state.initiativeTab) ? ctx.state.initiativeTab : "overview";
+    const panes2 = {
+      inbox: '<prism-spinner label="Loading the inbox"></prism-spinner>',
+      overview: `${shaping}${facts(data, ctx)}${totalsInPage}${card("Invalid initiative record", `<ul class="diagnostic-list">${data.errors.map((error) => `<li class="is-blocking">${escapeHtml(error)}</li>`).join("")}</ul>`, { eyebrow: "Initiative record" })}`
+    };
+    container.innerHTML = `${top}${tabsHtml(tab2, 0, PRE_TABS)}${PRE_TABS.map(([value, label]) => `<div class="initiative-tab-pane" role="tabpanel" aria-label="${label}" data-initiative-pane="${value}"${value === tab2 ? "" : " hidden"}>${panes2[value]}</div>`).join("")}${item ? overlays(data, ctx, ids, Boolean(endRoot)) : ""}`;
+    let currentTab2 = tab2;
+    const inbox2 = mountInbox(() => currentTab2);
+    container.querySelector("[data-initiative-tabs]")?.addEventListener("prism-select", (event) => {
+      const value = event.detail?.value;
+      if (event.target !== event.currentTarget || !PRE_TABS.some(([known]) => known === value)) return;
+      currentTab2 = value;
+      ctx.state.initiativeTab = value;
+      for (const pane of container.querySelectorAll("[data-initiative-pane]")) pane.hidden = pane.dataset.initiativePane !== value;
+      if (value === "inbox") inbox2.show();
+    });
     finish();
     return;
   }
@@ -541,18 +583,23 @@ async function render(container, entity, ctx) {
   const toolbar = `<div class="initiative-toolbar"><prism-segmented label="View" value="${escapeHtml(mode)}" data-initiative-mode>${MODES.map(([value, label]) => `<span value="${value}">${label}</span>`).join("")}</prism-segmented>${frontier(data, ctx)}</div>`;
   const tab = TABS.some(([value]) => value === ctx.state.initiativeTab) ? ctx.state.initiativeTab : "slices";
   const panes = {
+    inbox: '<prism-spinner label="Loading the inbox"></prism-spinner>',
     slices: `${toolbar}<div data-initiative-body></div>`,
     design: '<prism-spinner label="Loading the design"></prism-spinner>',
     views: '<prism-spinner label="Loading the views"></prism-spinner>',
     runs: runsPane(data)
   };
   container.innerHTML = `${top}${shaping}${sliceProgress(data)}${facts(data, ctx)}${tabsHtml(tab, data.derived.leaves.length)}${TABS.map(([value, label]) => `<div class="initiative-tab-pane" role="tabpanel" aria-label="${label}" data-initiative-pane="${value}"${value === tab ? "" : " hidden"}>${panes[value]}</div>`).join("")}${overlays(data, ctx, ids, Boolean(endRoot))}`;
+  let currentTab = tab;
+  const inbox = mountInbox(() => currentTab);
   const drawRoot = mountRootPanes(container, data, ctx);
   container.querySelector("[data-initiative-tabs]")?.addEventListener("prism-select", (event) => {
     const value = event.detail?.value;
     if (event.target !== event.currentTarget || !TABS.some(([known]) => known === value)) return;
+    currentTab = value;
     ctx.state.initiativeTab = value;
     for (const pane of container.querySelectorAll("[data-initiative-pane]")) pane.hidden = pane.dataset.initiativePane !== value;
+    if (value === "inbox") inbox.show();
     void drawRoot(value);
   });
   const body = container.querySelector("[data-initiative-body]");

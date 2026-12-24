@@ -328,6 +328,7 @@ const goalView = (goal, here) => {
   if (goal.mode === "running" && goal.value !== null) return { kind: "now", machine: here.host };
   return null;
 };
+const goalRoutes = (goals, by) => new Map([...goals].map(([session, goal]) => [session, { goesTo: goalValue(goal), by, reason: goal.mode === "held" ? HELD_REPLY : goal.mode === "teammate" ? TEAMMATE_REPLY : null }]));
 async function continueSent({ projectRoot, location, path: file, sent, goals, by, startNewSession, routed = true, env = process.env }) {
   if (!sent.length) return [];
   const store = await recordStoreOf(projectRoot);
@@ -484,6 +485,7 @@ export {
   deliverWithAnswer,
   deliveredText,
   deliveryDirectory,
+  goalRoutes,
   heldDeliveries,
   heldHere,
   holdDeliveries,

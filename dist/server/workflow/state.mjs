@@ -18,6 +18,7 @@ import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider }
 import { reviewAppReach } from "../session/review-app-reach.mjs";
 import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
 import { agentAutonomyEntry, appendAutonomyEntry, readAutonomyEntries, settingResolutionOf, undoAutonomyEntry } from "./setting-resolutions.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 const SCHEMA_VERSION = 1;
 const TOP_LEVEL_KEYS = /* @__PURE__ */ new Set(["schemaVersion", "settings", "active", "pending", "next", "evidence", "closed", "history", "personSettings", "takeClosings"]);
 const REGISTRY_KEYS = /* @__PURE__ */ new Set(["history", "personSettings"]);
@@ -81,7 +82,7 @@ function keepPersonSettings(before, requested) {
 const ACTIVE_KEYS = /* @__PURE__ */ new Set(["slice", "activity", "label", "workers", "workspace", "reviewLanes", "findingsPath", "reviewPath"]);
 const GATE_KINDS = /* @__PURE__ */ new Set(["visual-review", "correctness", "decision", "assistance"]);
 const GATE_KEYS = /* @__PURE__ */ new Set(["id", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "askedAt", "standing", "answer"]);
-const ASK_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended"];
+const ASK_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "addressedTo"];
 const DECIDE_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "choice", "reason"];
 const POLICY_COVERS = { conservative: /* @__PURE__ */ new Set(), broad: /* @__PURE__ */ new Set(["visual-review"]), full: /* @__PURE__ */ new Set(["decision", "visual-review"]) };
 const POLICY_KINDS = /* @__PURE__ */ new Set(["decision", "visual-review"]);
@@ -558,6 +559,13 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
       const unknown = Object.keys(operation).filter((key) => !ASK_KEYS.includes(key));
       if (unknown.length) {
         throw error("invalid_changes", `gateOperations[${index}] has unsupported fields: ${unknown.join(", ")}.`);
+      }
+      if (operation.addressedTo !== void 0) {
+        try {
+          parseAddressedTo(operation.addressedTo);
+        } catch (caught) {
+          throw error("invalid_changes", `gateOperations[${index}].addressedTo is invalid: ${caught.message}`);
+        }
       }
       const gate = {
         id: `gate-${randomBytes(6).toString("hex")}`,
@@ -1133,8 +1141,12 @@ async function updateCoordinationState({ projectRoot, initiative, expectedRevisi
   await markLaunchedGates(projectRoot, initiative, result.openedGates);
   const opened = (Array.isArray(result.openedGates) ? result.openedGates : []).map((gate) => gate?.id).filter((id) => typeof id === "string");
   if (opened.length) {
+    const askOps = (Array.isArray(changes.gateOperations) ? changes.gateOperations : []).filter((op) => isRecord(op) && op.op === "ask");
     const { recordGateAskers } = await import("./gate-askers.mjs");
-    await recordGateAskers(projectRoot, opened.map((gate) => ({ initiative, gate })));
+    await recordGateAskers(projectRoot, opened.map((gate, index) => {
+      const raw = askOps[index]?.addressedTo;
+      return { initiative, gate, ...raw !== void 0 ? { addressedTo: parseAddressedTo(raw) } : {} };
+    }));
   }
   return result;
 }

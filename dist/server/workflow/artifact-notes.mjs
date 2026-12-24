@@ -11,6 +11,7 @@ import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
 import { storeFileOf, storeReads } from "./store-reads.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 const NOTE_TEXT_MAX = 4e3;
 const NOTE_WORDS_MAX = 1e3;
 const MENTION_TOKENS_MAX = NOTE_TEXT_MAX;
@@ -847,7 +848,7 @@ async function personNotesSince(seen, scope, address, artifact, since) {
 }
 const OPERATIONS = {
   write: { required: ["version", "line", "text"], optional: ["words", "occurrence", "mentions"] },
-  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options"] },
+  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options", "addressedTo"] },
   reply: { required: ["note", "text"], optional: ["mentions"] },
   edit: { required: ["note", "text"], optional: ["reply", "mentions"] },
   set_state: { required: ["note", "state"], optional: [] }
@@ -898,6 +899,13 @@ function checkQuestion(operation, index) {
   }
   if (options !== null && !options.some((option) => option.id === recommended.option)) throw invalid(index, "needs recommended.option naming one of the question's options");
   if (options === null && recommended.option !== void 0) throw invalid(index, "has recommended.option, but a question without options takes only recommended.reason");
+  if (Object.hasOwn(operation, "addressedTo")) {
+    try {
+      parseAddressedTo(operation.addressedTo);
+    } catch (caught) {
+      throw invalid(index, `has invalid addressedTo: ${caught.message}`);
+    }
+  }
 }
 function checkText(text) {
   if (!noteText(text)) throw fail("text_invalid", `A note's or reply's text holds 1 to ${NOTE_TEXT_MAX} characters and not only whitespace; nothing was stored.`);
@@ -915,7 +923,7 @@ async function checkMentions(mentions, author, itemExists) {
   }
   return kept;
 }
-async function applyNoteOperations(seen, scope, address, artifact, operations, { author, itemExists, places = false, initiative = null }) {
+async function applyNoteOperations(seen, scope, address, artifact, operations, { author, itemExists, places = false, initiative = null, routes = /* @__PURE__ */ new Map() }) {
   checkShape(operations, places);
   const model = await readModel(seen, scope, address, artifact);
   const byId = new Map(model.notes.map((entry) => [entry.note.id, { ...entry, open: entry.note.state === "open", index: entry.note.placement.status === "gone" ? null : entry.note.placement.index }]));
@@ -950,10 +958,13 @@ async function applyNoteOperations(seen, scope, address, artifact, operations, {
     for (const to of targets) {
       if (to.kind !== "session") continue;
       sentTo.add(sentKey(id, reply, to.id));
-      add(id, { kind: "delivery", reply, to, state: "pending", reason: null });
+      const route = routes.get(to.id);
+      if (route) add(id, { kind: "route", reply, to, goesTo: route.goesTo, by: route.by });
+      add(id, { kind: "delivery", reply, to, state: "pending", reason: route?.reason ?? null });
       sent.push({ note: id, reply, session: to.id });
     }
   };
+  const sendFiles = (targets) => targets.reduce((count, target) => count + (routes.has(target.id) ? 2 : 1), 0);
   const fits = (note, count) => {
     if (note.files + count > FILES_PER_NOTE_MAX) throw fail("note_limit", `The note ${note.note.id} would hold more than the ${FILES_PER_NOTE_MAX} changes that a note may hold, so nothing was stored.`);
   };
@@ -1004,7 +1015,7 @@ async function applyNoteOperations(seen, scope, address, artifact, operations, {
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       const reply = `r-${randomBytes(8).toString("hex")}`;
       const targets = sendsOf(mentions, note.author).filter((target) => target.kind === "session");
-      fits(note, 1 + targets.length);
+      fits(note, 1 + sendFiles(targets));
       add(operation.note, { kind: "reply", reply, text: operation.text, author, mentions });
       send(operation.note, reply, targets);
       note.replies.set(reply, author);
@@ -1017,7 +1028,7 @@ async function applyNoteOperations(seen, scope, address, artifact, operations, {
       checkText(operation.text);
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       const targets = mentions.filter((mention) => mention.kind === "session" && !sentTo.has(sentKey(operation.note, reply, mention.id))).map((mention) => ({ kind: "session", id: mention.id }));
-      fits(note, 1 + targets.length);
+      fits(note, 1 + sendFiles(targets));
       add(operation.note, { kind: "edit", reply, text: operation.text, mentions, author });
       send(operation.note, reply, targets);
       results.push({ note: operation.note, ...reply === null ? {} : { reply } });

@@ -388,6 +388,7 @@ async function issueAntigravityCallTicket({
   }
   return { digest, ticket };
 }
+const lastClaims = /* @__PURE__ */ new Map();
 async function claimAntigravityCallTicket({
   toolName,
   args,
@@ -396,8 +397,18 @@ async function claimAntigravityCallTicket({
 }) {
   const name = text(toolName);
   if (!name) return null;
-  const digest = antigravityCallDigest(name, args);
-  const bucket = path.join(callDirectory, digest);
+  const bucket = path.join(callDirectory, antigravityCallDigest(name, args));
+  const claim = (lastClaims.get(bucket) ?? Promise.resolve()).then(() => claimOldestTicket(bucket, now));
+  const settled = claim.catch(() => {
+  });
+  lastClaims.set(bucket, settled);
+  try {
+    return await claim;
+  } finally {
+    if (lastClaims.get(bucket) === settled) lastClaims.delete(bucket);
+  }
+}
+async function claimOldestTicket(bucket, now) {
   const names = (await readdir(bucket).catch(() => [])).filter((entry) => /^\d+-\d+-\d+-[0-9a-f]+\.json$/.test(entry)).sort();
   for (const entry of names) {
     const source = path.join(bucket, entry);

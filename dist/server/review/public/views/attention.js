@@ -8,6 +8,31 @@ import { agoText, sinceText, timeLeft } from "../kit/claim-time.js";
 import { findingsList, formatBadge } from "./format-marks.js";
 import { askingSheet, failedSheet, groupFile, groupTitle, rerunRun, whereChip } from "./migration-groups.js";
 import { createActionList } from "./actions.js";
+import { preference, setPreference } from "../kit/preferences.js";
+const ATTENTION_GROUPINGS = Object.freeze([
+  { value: "actionability", label: "Actionability", detail: "Answers, blockers, then FYI" },
+  { value: "work", label: "Work", detail: "By initiative" },
+  { value: "kind", label: "Kind", detail: "By item type" },
+  { value: "person", label: "Person", detail: "By who it is addressed to" },
+  { value: "none", label: "Newest first", detail: "Flat chronological list" }
+]);
+const GROUPING_VALUES = new Set(ATTENTION_GROUPINGS.map((entry) => entry.value));
+function readGroupBy() {
+  try {
+    const value = preference("attention.groupBy");
+    return GROUPING_VALUES.has(value) ? value : "actionability";
+  } catch {
+    return "actionability";
+  }
+}
+function readAudience() {
+  try {
+    const value = preference("attention.audience");
+    return value === "everyone" ? "everyone" : "mine";
+  } catch {
+    return "mine";
+  }
+}
 const GATE_LABELS = {
   "visual-review": "Visual review",
   correctness: "Correctness confirmation",
@@ -151,8 +176,39 @@ let askerSequence = 0;
 function askerDetails(asker, id) {
   const checkout = `${asker.checkout ?? "an unnamed checkout"}${asker.cloud ? " \xB7 cloud session" : ""}`;
   const facts = [["Harness", escapeHtml(asker.harness ?? "An unnamed harness")], ["Computer", escapeHtml(asker.machine ?? "an unnamed machine")], ["Checkout", escapeHtml(checkout)], ["Asked", liveTime(asker.askedAt)]];
+  if (asker.startedBy?.name || asker.startedBy?.email) {
+    const starter = asker.startedBy.name && asker.startedBy.email ? `${asker.startedBy.name} (${asker.startedBy.email})` : asker.startedBy.name || asker.startedBy.email;
+    facts.push(["Started by", escapeHtml(starter)]);
+  }
   const link = asker.session?.url ? `<p class="gate-asker-session"><prism-chip tone="accent" href="${escapeHtml(asker.session.url)}" target="_blank"><prism-icon slot="start" name="external"></prism-icon>Open session</prism-chip></p>` : "";
   return `<prism-popover class="gate-asker-popover" for="${id}" heading="${escapeHtml(askerName(asker))}"><prism-facts>${facts.map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`).join("")}</prism-facts>${link}</prism-popover>`;
+}
+function gateAddressed(item, ctx = null, people = []) {
+  const addressed = item?.addressed;
+  if (!addressed) return "";
+  const label = addressed.kind === "anyone" ? "Anyone" : addressed.label || addressed.name || "Anyone";
+  const canEdit = Boolean(ctx?.actionApi) && !item.answer && !item.unavailable;
+  const currentValue = addressed.kind === "anyone" ? "anyone" : addressed.email ? `${addressed.name} <${addressed.email}>` : addressed.name || label;
+  if (!canEdit) {
+    return `<section class="attention-addressed" aria-label="For"><p class="label-caps">For</p><p class="attention-addressed-value">${escapeHtml(label)}</p></section>`;
+  }
+  const options = /* @__PURE__ */ new Map();
+  options.set("anyone", { value: "anyone", display: "Anyone", detail: "Anyone on the team can answer" });
+  for (const person of people ?? []) {
+    const value = person.email ? `${person.name} <${person.email}>` : person.name;
+    const display = person.isMe ? `${person.name} (you)` : person.name;
+    options.set(value.toLowerCase(), { value, display, detail: person.email || (person.isMe ? "Your questions" : "Teammate") });
+  }
+  if (!options.has(currentValue.toLowerCase())) {
+    options.set(currentValue.toLowerCase(), { value: currentValue, display: label, detail: addressed.email || "Selected recipient" });
+  }
+  const items = [...options.values()].map((opt) => `<prism-menu-item type="radio" value="${escapeHtml(opt.value)}" data-display="${escapeHtml(opt.display)}"${opt.value.toLowerCase() === currentValue.toLowerCase() ? " checked" : ""}>${escapeHtml(opt.display)}<span slot="detail">${escapeHtml(opt.detail)}</span></prism-menu-item>`).join("");
+  return `<section class="attention-addressed" aria-label="For">
+    <prism-menu-picker label="For" heading="Address this question to" value="${escapeHtml(currentValue)}" data-gate-address="${escapeHtml(answerTarget(item))}">
+      <prism-icon slot="icon" name="user" size="xs"></prism-icon>
+      <prism-menu-group label="Recipient">${items}</prism-menu-group>
+    </prism-menu-picker>
+  </section>`;
 }
 function gateAsker(item) {
   const asker = item.asker;
@@ -278,10 +334,10 @@ function bindDocuments(container, ctx) {
   });
 }
 const answerTarget = (item) => isQuestion(item) ? item.target : item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
-function answerSlot(item) {
+function answerSlot(item, ctx = null, people = []) {
   const owner = isQuestion(item) ? " data-question" : item.kind === "approval" ? " data-approval" : ` data-initiative="${escapeHtml(item.initiative.id)}"`;
   const notes = item.kind === "approval" && item.artifact?.path ? `<div class="approval-open-notes" data-approval-notes="${escapeHtml(item.artifact.path)}" hidden></div>` : "";
-  return `<div class="gate-answer">${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading\u2026</p></div>${gateWithdraw(item)}</div>`;
+  return `<div class="gate-answer">${gateAddressed(item, ctx, people)}${gateAsker(item)}${notes}<div class="gate-answer-form" data-gate="${escapeHtml(item.id)}"${owner} data-answer-target="${escapeHtml(answerTarget(item))}"><p class="muted action-loading">Loading\u2026</p></div>${gateWithdraw(item)}</div>`;
 }
 const ARCHIVE_SESSION = (launch) => `<prism-button variant="ghost" data-archive-session data-launch="${escapeHtml(launch.id)}" text="Archive session"></prism-button>`;
 function answerFormOptions(item, { beside = null, submitLabel = null } = {}) {
@@ -348,8 +404,8 @@ function questionSubject(item, ctx) {
   return `${keyValues([["Document", document2], ["Scope", chip(escapeHtml(item.artifact?.scope?.label ?? "workspace"))]])}
     <div class="gate-block"><p class="label-caps">Asked about</p><blockquote class="gate-question-block">${shown}</blockquote></div>`;
 }
-function gateDetail(item, ctx) {
-  if (item.kind === "assistance" && item.launch) return noResultDetail(item, ctx);
+function gateDetail(item, ctx, people = []) {
+  if (item.kind === "assistance" && item.launch) return noResultDetail(item, ctx, people);
   if (isQuestion(item)) {
     return `<article class="gate attention-item gate-decision gate-question-note" aria-label="${escapeHtml(GATE_LABELS.decision)}">
     <header class="gate-head">
@@ -361,7 +417,7 @@ function gateDetail(item, ctx) {
         ${gateContext(item, ctx)}
         ${gateGuidance(item)}
       </div>
-      ${answerSlot(item)}
+      ${answerSlot(item, ctx, people)}
     </div>
   </article>`;
   }
@@ -375,7 +431,7 @@ function gateDetail(item, ctx) {
         ${gateContext(item, ctx)}
         ${approvalSubject(item, ctx)}
       </div>
-      ${answerSlot(item)}
+      ${answerSlot(item, ctx, people)}
     </div>
   </article>`;
   }
@@ -390,7 +446,7 @@ function gateDetail(item, ctx) {
         ${documentsBlock(item, ctx)}
         ${item.stale && !item.artifacts?.length ? `<p class="notice">Every file this question refers to is gone, so it may no longer apply. The agent that asked it withdraws it when it does not.</p>` : ""}
       </div>
-      ${item.unavailable ? `<div class="gate-answer">${gateAsker(item)}${unavailableAnswer(item)}</div>` : answerSlot(item)}
+      ${item.unavailable ? `<div class="gate-answer">${gateAddressed(item, ctx, people)}${gateAsker(item)}${unavailableAnswer(item)}</div>` : answerSlot(item, ctx, people)}
     </div>
   </article>`;
 }
@@ -410,7 +466,7 @@ function dayTime(at) {
   const clock = date.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit" });
   return `<time datetime="${escapeHtml(at)}">${escapeHtml(`${day} ${clock}`)}</time>`;
 }
-function noResultDetail(item, ctx) {
+function noResultDetail(item, ctx, people = []) {
   const launch = item.launch;
   const host = launch.host?.label ?? launch.host?.id ?? "";
   const message = lastMessage(item.context);
@@ -430,7 +486,7 @@ function noResultDetail(item, ctx) {
   ])}
         <div class="gate-block"><p class="label-caps">Last message</p>${body}</div>
       </div>
-      ${item.unavailable ? unavailableAnswer(item) : answerSlot(item)}
+      ${item.unavailable ? unavailableAnswer(item) : answerSlot(item, ctx, people)}
     </div>
   </article>`;
 }
@@ -495,7 +551,7 @@ function answeredDetail(item, ctx) {
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
     // A taken answer already reached its session, so the card names that session instead of saying an agent will pick the answer up.
-    body: `${notTakenBanner(item)}${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${gateTaken(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${howItEnded(item)}${item.taken ? "" : gateContinue(item)}${item.notTaken ? notTakenWithdraw(item) : ""}${item.taken ? "" : `<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as \u201Cgo\u201D.</p>`}`
+    body: `${notTakenBanner(item)}${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAddressed(item)}${gateAsker(item)}${gateTaken(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${howItEnded(item)}${item.taken ? "" : gateContinue(item)}${item.notTaken ? notTakenWithdraw(item) : ""}${item.taken ? "" : `<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as \u201Cgo\u201D.</p>`}`
   });
 }
 function notTakenBanner(item) {
@@ -510,7 +566,7 @@ function sentBanner(item, choice, note, continuation = null) {
   const text = typeof note === "string" ? note.replace(/\s+/g, " ").trim() : "";
   const words = choice && choice !== "done" ? choiceLabel(item, choice) : text ? `\u201C${text.length > 120 ? `${text.slice(0, 119)}\u2026` : text}\u201D` : "Your answer";
   const who = liveHolder(item) ? `${item.claim.label} picks it up shortly` : "The agent picks it up shortly";
-  const next = continuation ? continuedToast(continuation) : `${who}; the question stays under Answered until it does.`;
+  const next = continuation ? continuedToast(continuation) : `${who}; it stays here with a spinner until it does.`;
   return `<prism-banner class="gate-sent" tone="success" heading="Answer sent"><p>${escapeHtml(`${words}. ${next}`)}</p></prism-banner>`;
 }
 function gateContinue(item) {
@@ -595,12 +651,11 @@ function mountAnswers(container, ctx, gates) {
       renderMarkdown: ctx.renderMarkdown ?? null,
       rerender: () => ctx.rerender(),
       beside: withdraw ? () => withdraw : null,
-      // The card confirms the answer in place at once, so the question never shows its form or a refusal between the send and the redraw;
-      // the redraw then lists it under Answered, still picked, with the same confirmation, or under Needs you again when its continuation failed.
+      // The card confirms the answer in place at once, and the row keeps its place with a spinner until a session picks it up.
       onApplied: (_action, input, result) => {
         const continuation = result?.continuation ?? null;
         (ctx.state.sentAnswers ??= {})[item.id] = { choice: input?.choice ?? null, continuation };
-        ctx.state.selected = continuation?.state === "failed" ? `gate:${item.id}` : `answered:${item.id}`;
+        ctx.state.selected = `gate:${item.id}`;
         const column = slot.closest(".gate-answer");
         if (column) {
           for (const part of column.querySelectorAll(".gate-answer-form, .gate-withdraw, .gate-deliver")) part.remove();
@@ -613,7 +668,14 @@ function mountAnswers(container, ctx, gates) {
           row.setAttribute("tone", "success");
           row.setAttribute("tile-tip", "Answered");
           const description = row.querySelector('[slot="description"]');
-          if (description) description.textContent = "Answered";
+          if (description) description.textContent = `${choiceLabel(item, input?.choice ?? null)} \xB7 waiting for the agent`;
+          let end = row.querySelector('[slot="end"]');
+          if (!end) {
+            end = document.createElement("span");
+            end.setAttribute("slot", "end");
+            row.append(end);
+          }
+          end.innerHTML = `<prism-spinner label="Waiting for the agent to take the answer"></prism-spinner>`;
         }
         if (item.launch) ctx.showToast("Answer recorded. The launched session resumes with it.");
         else if (continuation) ctx.showToast(`Answer recorded. ${continuedToast(continuation)}`);
@@ -1040,21 +1102,306 @@ function renderFiltered(container, filter, ctx) {
   bindSelection(container);
   bindLinks(container, ctx);
 }
-function renderAnswered(container, answered, ctx) {
-  filterLine(container, `Answered in the last 7 days \xB7 ${plural(answered.length, "question")}`, ctx);
-  if (!answered.length) {
-    container.innerHTML = `<div class="attention-nothing">${emptyState("Nothing answered this week", "No question was answered or closed in the last 7 days.")}</div>`;
+function addressedMeta(item, viewer) {
+  const addressed = item?.addressed;
+  if (!addressed) return "";
+  if (addressed.audience === "other") return `For ${addressed.label}`;
+  if (addressed.explicit && addressed.audience === "me" && item.asker?.startedBy?.name) {
+    const starter = item.asker.startedBy.name;
+    if (!viewer?.name || starter.toLowerCase() !== viewer.name.toLowerCase()) return `From ${starter}`;
+  }
+  return "";
+}
+function actionabilityOf(entry) {
+  if (entry.source === "permission" || entry.source === "answered-waiting") return "needs";
+  const item = entry.item;
+  if (item.type === "gate" || item.type === "migration-question") return "needs";
+  if (item.type === "ready-to-ship" || item.type === "pending-note" || item.type === "open-question") return "ready";
+  if (item.type === "findings" && !item.blocking) return "ready";
+  return "problems";
+}
+function kindGroupOf(entry) {
+  if (entry.source === "permission") return { id: "permissions", label: "Permissions", tone: "warning" };
+  const item = entry.item;
+  if (item.type === "gate") {
+    if (item.kind === "approval") return { id: "approvals", label: "Approvals", tone: "accent" };
+    if (item.kind === "assistance") return { id: "assistance", label: "Action needed", tone: "warning" };
+    return { id: "reviews", label: "Decisions & reviews", tone: "accent" };
+  }
+  if (item.type === "migration-question") return { id: "reviews", label: "Decisions & reviews", tone: "accent" };
+  if (item.type === "blocked" || item.type === "failed-verification" || item.type === "migration-failed") return { id: "blockers", label: "Blockers & failures", tone: "danger" };
+  if (item.type === "findings") return { id: "findings", label: "Review findings", tone: "warning" };
+  return { id: "problems", label: "Problems & formats", tone: "neutral" };
+}
+const KIND_ORDER = ["permissions", "approvals", "reviews", "assistance", "blockers", "findings", "problems"];
+function initiativeOf(item) {
+  if (item?.initiative?.id) return { id: item.initiative.id, title: item.initiative.title ?? item.initiative.id };
+  if (item?.workItem?.initiative?.known && item.workItem.initiative.id) {
+    return { id: item.workItem.initiative.id, title: item.workItem.initiative.title ?? item.workItem.initiative.id };
+  }
+  return null;
+}
+const entryMillis = (entry) => {
+  const value = Date.parse(entry.at ?? "");
+  return Number.isFinite(value) ? value : -Infinity;
+};
+function sliceBucketOf(item) {
+  const slug = item?.slice?.slug ?? item?.workItem?.slice?.slug ?? null;
+  if (slug) {
+    const title = item?.slice?.title ?? item?.workItem?.slice?.title ?? slug;
+    return { id: `slice-${String(slug).replace(/[^a-z0-9_-]+/gi, "-")}`, label: String(title), isInitiative: false };
+  }
+  return { id: "slice-initiative", label: "Initiative", isInitiative: true };
+}
+const WORK_INBOX_SLICE_GROUPING = Object.freeze({ value: "slice", label: "Slice", detail: "By slice" });
+function embeddedGroupingOptions(scope) {
+  const allowSlice = !scope.slice || Boolean(scope.hasChildren);
+  return ATTENTION_GROUPINGS.flatMap((entry) => {
+    if (entry.value === "work") return allowSlice ? [WORK_INBOX_SLICE_GROUPING] : [];
+    return [entry];
+  });
+}
+function readEmbeddedGroupBy(state, scope) {
+  const allowSlice = !scope.slice || Boolean(scope.hasChildren);
+  const allowed = new Set(embeddedGroupingOptions(scope).map((entry) => entry.value));
+  const raw = typeof state?.groupBy === "string" ? state.groupBy : readGroupBy();
+  if (raw === "work") return allowSlice ? "slice" : "actionability";
+  return allowed.has(raw) ? raw : "actionability";
+}
+function readEmbeddedAudience(state) {
+  if (state?.audience === "mine" || state?.audience === "everyone") return state.audience;
+  return readAudience();
+}
+function groupAttentionItems(entries, grouping = "actionability") {
+  const mode = grouping === "slice" || GROUPING_VALUES.has(grouping) ? grouping : "actionability";
+  if (mode === "none") {
+    const sorted = [...entries].sort((left, right) => entryMillis(right) - entryMillis(left));
+    return sorted.length ? [{ id: "all", label: "", tone: "neutral", entries: sorted, flat: true }] : [];
+  }
+  if (mode === "actionability") {
+    const buckets = [
+      { id: "needs", label: "Needs your answer", tone: "accent" },
+      { id: "problems", label: "Problems & blockers", tone: "warning" },
+      { id: "ready", label: "Ready & FYI", tone: "neutral" }
+    ];
+    return buckets.map((bucket) => ({ ...bucket, entries: entries.filter((entry) => actionabilityOf(entry) === bucket.id) })).filter((bucket) => bucket.entries.length > 0);
+  }
+  if (mode === "slice") {
+    const bySlice = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      const info = sliceBucketOf(entry.item);
+      if (!bySlice.has(info.id)) bySlice.set(info.id, { id: info.id, label: info.label, tone: "neutral", entries: [], needs: 0, isInitiative: info.isInitiative });
+      const bucket = bySlice.get(info.id);
+      bucket.entries.push(entry);
+      if (actionabilityOf(entry) === "needs") bucket.needs += 1;
+    }
+    return [...bySlice.values()].sort((left, right) => Number(left.isInitiative) - Number(right.isInitiative) || right.needs - left.needs || right.entries.length - left.entries.length || left.label.localeCompare(right.label)).map(({ id, label, tone, entries: items, needs }) => ({ id, label, tone: needs > 0 ? "accent" : tone, entries: items }));
+  }
+  if (mode === "work") {
+    const byWork = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      const init = initiativeOf(entry.item);
+      const id = init ? `work-${init.id}` : "work-workspace";
+      const label = init ? init.title : "Workspace";
+      if (!byWork.has(id)) byWork.set(id, { id, label, tone: "neutral", entries: [], needs: 0, workspace: !init });
+      const bucket = byWork.get(id);
+      bucket.entries.push(entry);
+      if (actionabilityOf(entry) === "needs") bucket.needs += 1;
+    }
+    return [...byWork.values()].sort((left, right) => Number(left.workspace) - Number(right.workspace) || right.needs - left.needs || right.entries.length - left.entries.length || left.label.localeCompare(right.label)).map(({ id, label, tone, entries: items, needs }) => ({ id, label, tone: needs > 0 ? "accent" : tone, entries: items }));
+  }
+  if (mode === "kind") {
+    const byKind = /* @__PURE__ */ new Map();
+    for (const entry of entries) {
+      const info = kindGroupOf(entry);
+      if (!byKind.has(info.id)) byKind.set(info.id, { ...info, entries: [] });
+      byKind.get(info.id).entries.push(entry);
+    }
+    return KIND_ORDER.map((id) => byKind.get(id)).filter(Boolean);
+  }
+  const byPerson = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    const addressed = entry.item?.addressed;
+    let id = "person-me";
+    let label = "For you";
+    let tone = "accent";
+    let rank = 0;
+    if (addressed?.audience === "anyone") {
+      id = "person-anyone";
+      label = "Anyone";
+      tone = "neutral";
+      rank = 1;
+    } else if (addressed?.audience === "other") {
+      id = `person-${String(addressed.key ?? addressed.label ?? "other").replace(/[^a-z0-9_-]+/gi, "-")}`;
+      label = `For ${addressed.label}`;
+      tone = "neutral";
+      rank = 2;
+    }
+    if (!byPerson.has(id)) byPerson.set(id, { id, label, tone, entries: [], rank });
+    byPerson.get(id).entries.push(entry);
+  }
+  return [...byPerson.values()].sort((left, right) => left.rank - right.rank || left.label.localeCompare(right.label)).map(({ id, label, tone, entries: items }) => ({ id, label, tone, entries: items }));
+}
+function bindAddressed(container, ctx) {
+  if (!ctx.actionApi) return;
+  for (const picker of container.querySelectorAll("[data-gate-address]")) {
+    picker.addEventListener("change", async (event) => {
+      const target = picker.dataset.gateAddress;
+      const to = event.detail?.value;
+      if (!target || !to) return;
+      const result = await ctx.actionApi.apply({ action: "gate.address", target, input: { to }, revision: null });
+      if (result.status === 200) {
+        const display = result.json?.addressedTo?.kind === "anyone" ? "Anyone" : result.json?.addressedTo?.name ?? to;
+        ctx.showToast?.(`Addressed to ${display}.`);
+        ctx.rerender();
+        return;
+      }
+      ctx.showToast?.(result.json?.reason ?? result.json?.message ?? "Could not change who this question is addressed to.");
+    });
+  }
+}
+function wireSplitPane(container, ctx, selected) {
+  const inbox = container.querySelector(".attention-inbox");
+  const lists = [...container.querySelectorAll("[data-inbox]")];
+  const show = (key) => {
+    ctx.state.selected = key;
+    for (const list of lists) list.value = key;
+    for (const sheet of container.querySelectorAll("[data-detail]")) sheet.hidden = sheet.dataset.detail !== key;
+  };
+  show(selected);
+  for (const list of lists) {
+    list.addEventListener("prism-select", (event) => {
+      show(event.detail.value);
+      if (inbox && inbox.dataset.pane === "list") {
+        ctx.state.pane = inbox.dataset.pane = "detail";
+        container.querySelector(".attention-detail")?.scrollIntoView?.({ block: "nearest" });
+      }
+    });
+  }
+  container.querySelector("[data-attention-back]")?.addEventListener("click", () => {
+    if (inbox) ctx.state.pane = inbox.dataset.pane = "list";
+    lists.find((list) => list.value)?.focus();
+  });
+}
+const gateLookupKey = (item) => `${item?.initiative?.id ?? ""}/${item?.target ?? ""}/${item?.id ?? ""}`;
+function buildAnsweredRows(data, ctx) {
+  const payload = Array.isArray(data) ? { answered: data, taken: [], notTaken: [], earlier: [], shippedGates: [] } : data ?? {};
+  const answeredThisWeek = payload.answered ?? [];
+  const takenList = payload.taken ?? [];
+  const takenByKey = new Map(takenList.map((item) => [gateLookupKey(item), item]));
+  const notTakenItems = payload.notTaken ?? [];
+  const earlierItems = payload.earlier ?? [];
+  const shippedItems = payload.shippedGates ?? [];
+  const weekRows = [];
+  const seenWeek = /* @__PURE__ */ new Set();
+  for (const entry of answeredThisWeek) {
+    const rich = takenByKey.get(gateLookupKey(entry));
+    const withdrawn = isWithdrawn(entry);
+    const closed = Boolean(entry.closedAt);
+    if (!rich && !closed && !withdrawn && !entry.taken) continue;
+    const keyId = gateLookupKey(entry);
+    if (seenWeek.has(keyId)) continue;
+    seenWeek.add(keyId);
+    if (rich) {
+      weekRows.push({
+        key: `answered:${rich.id}`,
+        row: { icon: "check", tone: rich.answer?.choice === "request-changes" ? "danger" : "success", tileTip: "Answered", title: escapeHtml(rich.question), meta: escapeHtml(`${choiceLabel(rich, rich.answer.choice)} \xB7 taken by ${takenName(rich.taken)}`), end: shortTime(rich.taken.at) },
+        detail: answeredDetail(rich, ctx)
+      });
+    } else {
+      const answered = Boolean(entry.answer) && !withdrawn;
+      const metaParts = [
+        GATE_LABELS[entry.kind] ?? entry.kind,
+        withdrawn ? "Withdrawn" : answered ? `${choiceLabel(entry, entry.answer.choice)}${entry.taken ? ` \xB7 taken by ${takenName(entry.taken)}` : ""}` : "Closed by the agent"
+      ];
+      weekRows.push({
+        key: `closed:${entry.id}`,
+        row: { icon: answered ? "check" : "close", tone: answered ? entry.answer?.choice === "request-changes" ? "danger" : "success" : "neutral", tileTip: withdrawn ? "Withdrawn" : answered ? "Answered" : "Closed", title: escapeHtml(entry.question), meta: escapeHtml(metaParts.filter(Boolean).join(" \xB7 ")), end: shortTime(entry.closedAt ?? entry.at) },
+        detail: closedDetail(entry, ctx)
+      });
+    }
+  }
+  const notTakenRows = notTakenItems.map((item) => ({
+    key: `not-taken:${item.id}`,
+    row: { icon: "clock", tone: "warning", tileTip: "Not taken", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 no session took the answer`), end: shortTime(item.answer.answeredAt) },
+    detail: answeredDetail({ ...item, notTaken: true }, ctx)
+  }));
+  const earlierRows = earlierItems.filter((item) => !seenWeek.has(gateLookupKey(item))).map((item) => ({
+    key: `closed:${item.id}`,
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, isWithdrawn(item) ? "Withdrawn" : item.answer ? choiceLabel(item, item.answer.choice) : item.resolution?.outcome === "answered" && item.resolution.choice ? choiceLabel(item, item.resolution.choice) : "Closed by the agent"].join(" \xB7 ")), end: shortTime(item.closedAt) },
+    detail: closedDetail(item, ctx)
+  }));
+  const shippedRows = shippedItems.map((item) => ({
+    key: `shipped:${item.id}`,
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, "Cannot be answered", item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) },
+    detail: gateDetail(item, ctx)
+  }));
+  const total = weekRows.length + notTakenRows.length + earlierRows.length + shippedRows.length;
+  return { weekRows, notTakenRows, earlierRows, shippedRows, total };
+}
+function renderAnsweredInbox(container, data, ctx, { embedded = false, viewSwitch = "", onViewChange = null } = {}) {
+  const { weekRows, notTakenRows, earlierRows, shippedRows, total } = buildAnsweredRows(data, ctx);
+  if (!embedded) filterLine(container, `Answered & closed \xB7 ${plural(total, "item")}`, ctx);
+  if (!total) {
+    const empty = `<div class="attention-nothing">${emptyState("Nothing answered this week", "No question was answered or closed in the last 7 days.")}</div>`;
+    if (embedded && viewSwitch) {
+      container.innerHTML = `<div class="attention-inbox is-embedded" data-pane="list"><div class="attention-list" aria-label="Answered and closed questions"><div class="attention-list-controls">${viewSwitch}</div><div class="attention-list-body">${empty}</div></div></div>`;
+      container.querySelector("[data-inbox-view]")?.addEventListener("change", (event) => {
+        const value = event.detail?.value;
+        if ((value === "open" || value === "answered") && onViewChange) onViewChange(value);
+      });
+    } else {
+      container.innerHTML = empty;
+    }
     return;
   }
-  container.innerHTML = `<div class="prism-rows" role="list" aria-label="Answered in the last 7 days">${answered.map((item) => {
-    const place = [item.initiative ? artifactLink(`initiative:${item.initiative.id}`, ctx, item.initiative.title) : "", item.slice && item.initiative ? artifactLink(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title) : ""].filter(Boolean).join(" \xB7 ");
-    const withdrawn = isWithdrawn(item);
-    const answered2 = Boolean(item.answer) && !withdrawn;
-    const outcome = withdrawn ? `${badge("Withdrawn")} <span>${escapeHtml([item.reason, keptAnswer(item)].filter(Boolean).join(" "))}</span>` : answered2 ? `${given(item)}${item.taken ? ` <span>${escapeHtml(`Taken by ${takenName(item.taken)}`)}</span>` : ""}` : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
-    const tone = answered2 ? item.answer.choice === "request-changes" ? "danger" : "success" : "neutral";
-    return `<prism-row wrap icon="${answered2 ? "check-circle" : "close"}" tone="${tone}">${escapeHtml(item.question)}${place ? `<span slot="description">${place}</span>` : ""}<span slot="detail">${outcome}</span><prism-chip slot="kind" tone="${answered2 ? "success" : "neutral"}">${answered2 ? "Answered" : withdrawn ? "Withdrawn" : "Closed"}</prism-chip>${liveTime(item.at, { format: "short", slot: "time" })}</prism-row>`;
-  }).join("")}</div>`;
+  const all = [...weekRows, ...notTakenRows, ...earlierRows, ...shippedRows];
+  if (!all.some((entry) => entry.key === ctx.state.selected)) ctx.state.selected = all[0].key;
+  ctx.state.pane ??= typeof matchMedia === "function" && matchMedia(PHONE_QUERY).matches ? "list" : "detail";
+  const selected = ctx.state.selected;
+  const controls = embedded && viewSwitch ? `<div class="attention-list-controls">${viewSwitch}</div>` : "";
+  container.innerHTML = `
+    <div class="attention-inbox${embedded ? " is-embedded" : ""}" data-pane="${ctx.state.pane}">
+      <div class="attention-list" aria-label="Answered and closed questions">
+        ${controls}
+        <div class="attention-list-body">
+          ${weekRows.length ? group("answered", "Answered in the last 7 days", weekRows, { tone: "success" }) : `<div class="attention-nothing">${emptyState("Nothing answered this week", "No question was answered or closed in the last 7 days.")}</div>`}
+          ${group("not-taken", "Not taken", notTakenRows, { tone: "warning", note: "Answered more than 7 days ago, and no session is known to have taken the answer." })}
+          ${earlierRows.length ? `<prism-disclosure class="attention-earlier" summary="${escapeHtml(`Earlier closed \xB7 ${earlierRows.length}`)}"${earlierRows.some((entry) => entry.key === selected) || ctx.state.earlierOpen ? " open" : ""}><prism-inbox label="Earlier closed" data-inbox>${earlierRows.map(({ key, row }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
+          ${shippedRows.length ? `<prism-disclosure class="attention-shipped" summary="${escapeHtml(`Shipped \xB7 ${shippedRows.length}`)}"${shippedRows.some((entry) => entry.key === selected) || ctx.state.shippedOpen ? " open" : ""}><p class="attention-footnote attention-group-note muted">These questions were left open when their initiative shipped, so they can no longer be answered.</p><prism-inbox label="Shipped" data-inbox>${shippedRows.map(({ key, row }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
+        </div>
+      </div>
+      <div class="attention-detail">
+        <prism-button class="attention-back" variant="ghost" size="sm" data-attention-back><prism-icon name="chevron-left" size="sm"></prism-icon>All items <prism-badge tone="neutral">${total}</prism-badge></prism-button>
+        ${all.map((entry) => `<section class="attention-sheet" data-detail="${escapeHtml(entry.key)}"${entry.key === selected ? "" : " hidden"}>${entry.detail}</section>`).join("")}
+      </div>
+    </div>`;
+  wireSplitPane(container, ctx, selected);
+  container.querySelector("[data-inbox-view]")?.addEventListener("change", (event) => {
+    const value = event.detail?.value;
+    if ((value === "open" || value === "answered") && onViewChange) onViewChange(value);
+  });
+  container.querySelector(".attention-earlier")?.addEventListener("toggle", (event) => {
+    ctx.state.earlierOpen = event.detail.open;
+  });
+  container.querySelector(".attention-shipped")?.addEventListener("toggle", (event) => {
+    ctx.state.shippedOpen = event.detail.open;
+  });
   bindLinks(container, ctx);
+  const actionLists = mountGateActions(container, ctx);
+  bindDocuments(container, ctx);
+  return ctx.redrawing ? void 0 : Promise.all(actionLists.map((list) => list.loaded));
+}
+function renderAnswered(container, data, ctx) {
+  return renderAnsweredInbox(container, data, ctx);
+}
+function renderActivity(container, data, ctx) {
+  const recent = data?.recentChanges ?? [];
+  filterLine(container, `Activity log \xB7 ${plural(recent.length, "recent action")}`, ctx);
+  container.innerHTML = `<div class="attention-activity-page"><div class="recent-changes-sheet" data-recent-changes>${recent.length ? `<ul class="recent-changes">${recent.map((entry) => changeHtml(entry, ctx)).join("")}</ul>` : emptyState("No changes yet", "No one changed settings, answered a question, or rebuilt an index from the review app yet.")}</div></div>`;
+  bindLinks(container, ctx);
+  const questions = new Map(Object.entries(data?.questions ?? {}));
+  followChanges(container, ctx, questions);
 }
 const formatTitle = (item) => `${escapeHtml(item.label)} \xB7 ${escapeHtml(plural(item.count, "file"))} ${item.count === 1 ? "breaks" : "break"} the format`;
 const formatSummary = (item) => item.earlier ? `${item.earlier} of them ${item.earlier === 1 ? "keeps" : "keep"} an earlier Prism format.` : "None of them keeps a Prism format.";
@@ -1100,145 +1447,353 @@ function renderFormats(container, data, ctx) {
   bindLinks(container, ctx);
   bindReruns(container, ctx);
 }
-function render(container, entity, ctx) {
-  if (entity.ref === "attention:formats" && entity.data.filter) return renderFormats(container, entity.data, ctx);
-  if (entity.data.filter) return renderFiltered(container, entity.data.filter, ctx);
-  if (entity.ref === "attention:answered") return renderAnswered(container, entity.data.answered ?? [], ctx);
-  const data = entity.data;
-  if (pendingSelection) {
-    ctx.state.selected = pendingSelection;
-    ctx.state.pane = "detail";
-    pendingSelection = null;
-  }
-  const answered = data.answered ?? [];
-  const earlier = data.earlier ?? [];
-  const recent = data.recentChanges ?? [];
-  const claims = data.claims ?? [];
-  const timeOf = (item) => item.type === "gate" || item.type === "migration-question" ? item.askedAt : item.type === "migration-failed" ? item.at : null;
-  const millis = (item) => {
-    const at = Date.parse(timeOf(item) ?? "");
-    return Number.isFinite(at) ? at : -Infinity;
-  };
-  const timed = data.needsYou.map((item, index) => ({ item, index })).filter(({ item }) => timeOf(item) !== null).sort((left, right) => millis(right.item) - millis(left.item) || left.index - right.index);
-  const notes = data.needsYou.filter((item) => timeOf(item) === null);
-  const gates = data.needsYou.filter((item) => item.type === "gate");
-  const watched = data.watch.length + claims.length;
+function buildOpenEntries(data, ctx, viewer, people) {
+  const sent = ctx.state.sentAnswers ??= {};
   const permissions = data.permissions ?? [];
   const permissionDrafts = ctx.state.permissionDrafts ??= {};
-  const needs = [
+  const untakenAnswered = (data.answered ?? []).filter((item) => !item.taken);
+  for (const item of untakenAnswered) if (sent[item.id]) sent[item.id].shown = true;
+  const timeOf = (item) => item.type === "gate" || item.type === "migration-question" ? item.askedAt : item.type === "migration-failed" ? item.at : null;
+  const millis = (at) => {
+    const value = Date.parse(at ?? "");
+    return Number.isFinite(value) ? value : -Infinity;
+  };
+  const openEntries = [
     ...permissions.map((item) => ({
       key: `permission:${item.id}`,
+      source: "permission",
+      at: item.askedAt ?? null,
+      item,
       row: { icon: "lock", tone: "warning", unread: true, title: escapeHtml(item.action), meta: escapeHtml(["Permission", sessionPlace(item.initiative, item.host)].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) },
       detail: permissionDetail(item, permissionDrafts[item.id] ?? {})
     })),
-    ...timed.map(({ item, index }) => item.type !== "gate" ? { key: `note:${index}`, ...noteEntry(item, ctx) } : {
-      key: `gate:${item.id}`,
-      row: item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", tileTip: NO_RESULT_CHIP, unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host)].join(" \xB7 ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) },
-      // An answered question waits here again only while its continuation failed, so it shows its answer with why and Try again.
-      detail: item.answer ? answeredDetail(item, ctx) : gateDetail(item, ctx)
+    ...(data.needsYou ?? []).map((item, index) => {
+      if (item.type !== "gate") {
+        return { key: `note:${index}`, source: "note", at: timeOf(item), item, ...noteEntry(item, ctx) };
+      }
+      const forMeta = addressedMeta(item, viewer);
+      const row = item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", tileTip: NO_RESULT_CHIP, unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host), forMeta].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path, forMeta].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) };
+      return {
+        key: `gate:${item.id}`,
+        source: "gate",
+        at: item.askedAt ?? null,
+        item,
+        row,
+        // An answered question waits here again only while its continuation failed, so it shows its answer with why and Try again.
+        detail: item.answer ? answeredDetail(item, ctx) : gateDetail(item, ctx, people)
+      };
     }),
-    ...notes.map((item) => ({ key: `note:${data.needsYou.indexOf(item)}`, ...noteEntry(item, ctx) }))
+    ...untakenAnswered.map((item) => ({
+      key: `gate:${item.id}`,
+      source: "answered-waiting",
+      at: item.askedAt ?? null,
+      item,
+      row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml([`${choiceLabel(item, item.answer.choice)} \xB7 ${answeredState(item)}`, addressedMeta(item, viewer)].filter(Boolean).join(" \xB7 ")), end: answeredEnd(item) },
+      detail: answeredDetail(item, ctx)
+    })),
+    ...(data.watch ?? []).filter((item) => item.type !== "active").map((item, index) => ({ key: `watch:${index}`, source: "watch", at: item.finishedAt ?? item.at ?? null, item, ...watchEntry(item, ctx) }))
   ];
-  const shippedRows = (data.shippedGates ?? []).map((item) => ({
-    key: `shipped:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, "Cannot be answered", item.slice?.title ?? item.initiative?.title ?? item.artifact?.path].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) },
-    detail: gateDetail(item, ctx)
-  }));
-  const sent = ctx.state.sentAnswers ??= {};
-  const waiting = answered.map((item) => ({
-    key: `answered:${item.id}`,
-    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 ${item.taken ? `taken by ${takenName(item.taken)}` : answeredState(item)}`), end: answeredEnd(item) },
-    detail: answeredDetail(item, ctx)
-  }));
-  for (const item of answered) if (sent[item.id]) sent[item.id].shown = true;
-  const notTaken = (data.notTaken ?? []).map((item) => ({
-    key: `not-taken:${item.id}`,
-    row: { icon: "clock", tone: "warning", tileTip: "Not taken", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 no session took the answer`), end: shortTime(item.answer.answeredAt) },
-    detail: answeredDetail({ ...item, notTaken: true }, ctx)
-  }));
-  const watch = [
-    ...data.watch.map((item, index) => ({ key: `watch:${index}`, ...watchEntry(item, ctx) })),
-    ...claims.map((claim, index) => ({ key: `claim:${index}`, ...claimEntry(claim, ctx) }))
-  ];
-  const closed = earlier.map((item) => ({
-    key: `closed:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, isWithdrawn(item) ? "Withdrawn" : item.answer ? choiceLabel(item, item.answer.choice) : item.resolution?.outcome === "answered" && item.resolution.choice ? choiceLabel(item, item.resolution.choice) : "Closed by the agent"].join(" \xB7 ")), end: shortTime(item.closedAt) },
-    detail: closedDetail(item, ctx)
-  }));
-  const history = [{
-    key: "recent",
-    row: { icon: "clock", tone: "neutral", title: "Recent changes", meta: escapeHtml(recent.length ? `${plural(recent.length, "change")} from the review app` : "No changes from the review app yet"), end: shortTime(recent[0]?.at) },
-    detail: detailSheet({ className: "recent-changes-sheet", head: badge("From the review app, newest first"), title: "Recent changes", body: `<div data-recent-changes>${recent.length ? `<ul class="recent-changes">${recent.map((entry) => changeHtml(entry, ctx)).join("")}</ul>` : emptyState("No changes yet", "No one changed settings, answered a question, or rebuilt an index from the review app yet.")}</div>` })
-  }];
-  const all = [...needs, ...shippedRows, ...waiting, ...notTaken, ...watch, ...closed, ...history];
-  if (!all.some((entry) => entry.key === ctx.state.selected)) ctx.state.selected = all[0].key;
+  openEntries.sort((left, right) => {
+    const lt = left.at !== null;
+    const rt = right.at !== null;
+    if (lt !== rt) return lt ? -1 : 1;
+    if (lt && rt) return millis(right.at) - millis(left.at);
+    return 0;
+  });
+  return openEntries;
+}
+function renderOpenInbox(container, data, ctx, {
+  embedded = false,
+  grouping = readGroupBy(),
+  groupingOptions = ATTENTION_GROUPINGS,
+  audience = readAudience(),
+  viewSwitch = "",
+  onViewChange = null,
+  onGroupChange = null,
+  onAudienceChange = null,
+  openEntries: providedEntries = null
+} = {}) {
+  const people = data.people ?? [];
+  const viewer = data.viewer ?? null;
+  const openEntries = providedEntries ?? buildOpenEntries(data, ctx, viewer, people);
+  const otherItems = openEntries.filter((entry) => entry.item?.addressed?.audience === "other");
+  const showAudience = people.length > 1 || otherItems.length > 0;
+  const visibleEntries = showAudience && audience === "mine" ? openEntries.filter((entry) => entry.item?.forMe !== false && entry.item?.addressed?.audience !== "other") : openEntries;
+  const mineCount = openEntries.length - otherItems.length;
+  const hiddenOthers = showAudience && audience === "mine" ? otherItems.length : 0;
+  const groups = groupAttentionItems(visibleEntries, grouping);
+  const all = groups.flatMap((entry) => entry.entries);
+  if (all.length && !all.some((entry) => entry.key === ctx.state.selected)) ctx.state.selected = all[0].key;
   ctx.state.pane ??= typeof matchMedia === "function" && matchMedia(PHONE_QUERY).matches ? "list" : "detail";
-  const selected = ctx.state.selected;
+  const selected = all.length ? ctx.state.selected : null;
+  const groupPicker = `<prism-menu-picker label="Group by" heading="Group items by" value="${escapeHtml(grouping)}" data-attention-group>
+    <prism-icon slot="icon" name="layers" size="xs"></prism-icon>
+    <prism-menu-group label="Group by">
+      ${groupingOptions.map((option) => `<prism-menu-item type="radio" value="${option.value}" data-display="${escapeHtml(option.label)}"${option.value === grouping ? " checked" : ""}>${escapeHtml(option.label)}<span slot="detail">${escapeHtml(option.detail)}</span></prism-menu-item>`).join("")}
+    </prism-menu-group>
+  </prism-menu-picker>`;
+  const audienceSwitch = showAudience ? `<prism-segmented label="Show items for" value="${audience}" data-attention-audience>
+        <span value="mine">${escapeHtml(otherItems.length ? `Mine (${mineCount})` : "Mine")}</span>
+        <span value="everyone">${escapeHtml(otherItems.length ? `Everyone (${openEntries.length})` : "Everyone")}</span>
+      </prism-segmented>` : "";
+  const hiddenNote = grouping === "person" && hiddenOthers > 0 ? `<p class="attention-footnote attention-group-note muted">${escapeHtml(plural(hiddenOthers, "item"))} addressed to teammates hidden. Switch to Everyone to see them.</p>` : "";
+  const listMarkup = !all.length ? `<div class="attention-nothing">${emptyState("Nothing is waiting on you", hiddenOthers > 0 ? `${plural(hiddenOthers, "item")} addressed to teammates. Switch to Everyone to view.` : "Questions an agent asks during an orchestrated run appear here.")}</div>` : groups.map(
+    (bucket) => bucket.flat ? `<prism-inbox label="Open items" data-inbox>${bucket.entries.map(({ key, row }) => inboxRow(key, row)).join("")}</prism-inbox>` : group(bucket.id, bucket.label, bucket.entries, { tone: bucket.tone })
+  ).join("");
+  const foot = embedded ? "" : `<div class="attention-list-foot">
+            <p class="attention-footnote muted">The orchestrator records a question here while it waits on you during an orchestrated run. Direct skill runs, such as ideate or roadmap, still ask only in the conversation.</p>
+          </div>`;
   container.innerHTML = `
-    <div class="attention-inbox" data-pane="${ctx.state.pane}">
+    <div class="attention-inbox${embedded ? " is-embedded" : ""}" data-pane="${ctx.state.pane}">
       <div class="attention-list" aria-label="Items that need you">
-        ${needs.length ? group("needs", "Needs you", needs, { tone: "accent" }) : `<div class="attention-nothing">${emptyState("Nothing is waiting on you", "Questions an agent asks during an orchestrated run appear here.")}</div>`}
-        ${group("shipped", "Shipped history", shippedRows, { note: "These questions were left open when their initiative shipped, so they can no longer be answered." })}
-        ${group("answered", "Answered", waiting)}
-        ${group("not-taken", "Not taken", notTaken, { tone: "warning", note: "Answered more than 7 days ago, and no session is known to have taken the answer." })}
-        ${group("watch", "Watch", watch)}
-        ${closed.length ? `<prism-disclosure class="attention-earlier" summary="${escapeHtml(`Earlier questions \xB7 ${closed.length}`)}"${closed.some((entry) => entry.key === selected) || ctx.state.earlierOpen ? " open" : ""}><prism-inbox label="Earlier questions" data-inbox>${closed.map(({ key, row }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
-        ${group("history", "History", history)}
-        <div class="attention-list-foot">
-          <p class="attention-footnote muted">The orchestrator records a question here while it waits on you during an orchestrated run. Direct skill runs, such as ideate or roadmap, still ask only in the conversation.</p>
+        <div class="attention-list-controls">
+          ${embedded && viewSwitch ? viewSwitch : ""}
+          ${groupPicker}
+          ${audienceSwitch}
+        </div>
+        <div class="attention-list-body">
+          ${hiddenNote}
+          ${listMarkup}
+          ${foot}
         </div>
       </div>
       <div class="attention-detail">
-        <prism-button class="attention-back" variant="ghost" size="sm" data-attention-back><prism-icon name="chevron-left" size="sm"></prism-icon>All items <prism-badge tone="accent">${needs.length}</prism-badge></prism-button>
+        <prism-button class="attention-back" variant="ghost" size="sm" data-attention-back><prism-icon name="chevron-left" size="sm"></prism-icon>All items <prism-badge tone="accent">${all.length}</prism-badge></prism-button>
         ${all.map((entry) => `<section class="attention-sheet" data-detail="${escapeHtml(entry.key)}"${entry.key === selected ? "" : " hidden"}>${entry.detail}</section>`).join("")}
       </div>
     </div>`;
-  const head = container.parentElement?.querySelector(".artifact-header");
-  if (head) {
-    head.querySelector(".attention-stats")?.remove();
-    head.insertAdjacentHTML("beforeend", `<div class="attention-stats">
-      ${stat(`${gates.length + permissions.length === 1 ? "question waits" : "questions wait"} on you`, String(gates.length + permissions.length), { tone: gates.length + permissions.length ? "accent" : "success", attributes: ' layout="inline"' })}
-      ${stat(`other ${data.needsYou.length - gates.length === 1 ? "item needs" : "items need"} you`, String(data.needsYou.length - gates.length), { attributes: ' layout="inline"' })}
-      ${stat(`${watched === 1 ? "thing" : "things"} to watch`, String(watched), { attributes: ' layout="inline"' })}
+  if (!embedded) {
+    const waitingGates = openEntries.filter((entry) => entry.source === "permission" || entry.source === "gate" && entry.item?.forMe !== false && entry.item?.addressed?.audience !== "other" || entry.item?.type === "migration-question").length;
+    const problemCount = visibleEntries.filter((entry) => actionabilityOf(entry) === "problems").length;
+    const readyCount = visibleEntries.filter((entry) => actionabilityOf(entry) === "ready").length;
+    const head = container.parentElement?.querySelector(".artifact-header");
+    if (head) {
+      head.querySelector(".attention-stats")?.remove();
+      head.insertAdjacentHTML("beforeend", `<div class="attention-stats">
+      ${stat(`${waitingGates === 1 ? "question waits" : "questions wait"} on you`, String(waitingGates), { tone: waitingGates ? "accent" : "success", attributes: ' layout="inline"' })}
+      ${stat(`${problemCount === 1 ? "problem & blocker" : "problems & blockers"}`, String(problemCount), { tone: problemCount ? "warning" : "neutral", attributes: ' layout="inline"' })}
+      ${stat("ready & FYI", String(readyCount), { attributes: ' layout="inline"' })}
     </div>`);
+    }
   }
-  const inbox = container.querySelector(".attention-inbox");
-  const lists = [...container.querySelectorAll("[data-inbox]")];
-  const show = (key) => {
-    ctx.state.selected = key;
-    for (const list of lists) list.value = key;
-    for (const sheet of container.querySelectorAll("[data-detail]")) sheet.hidden = sheet.dataset.detail !== key;
-  };
-  show(selected);
-  for (const list of lists) {
-    list.addEventListener("prism-select", (event) => {
-      show(event.detail.value);
-      if (inbox.dataset.pane === "list") {
-        ctx.state.pane = inbox.dataset.pane = "detail";
-        container.querySelector(".attention-detail")?.scrollIntoView?.({ block: "nearest" });
-      }
-    });
-  }
-  container.querySelector(".attention-earlier")?.addEventListener("toggle", (event) => {
-    ctx.state.earlierOpen = event.detail.open;
+  wireSplitPane(container, ctx, selected);
+  container.querySelector("[data-inbox-view]")?.addEventListener("change", (event) => {
+    const value = event.detail?.value;
+    if ((value === "open" || value === "answered") && onViewChange) onViewChange(value);
   });
-  container.querySelector("[data-attention-back]")?.addEventListener("click", () => {
-    ctx.state.pane = inbox.dataset.pane = "list";
-    lists.find((list) => list.value)?.focus();
+  container.querySelector("[data-attention-group]")?.addEventListener("change", (event) => {
+    const value = event.detail?.value;
+    if (onGroupChange) {
+      onGroupChange(value);
+      return;
+    }
+    if (!GROUPING_VALUES.has(value)) return;
+    void setPreference("attention.groupBy", value).catch(() => ctx.showToast?.("The grouping changed here, but the review app could not store the choice."));
+    ctx.rerender();
+  });
+  container.querySelector("[data-attention-audience]")?.addEventListener("change", (event) => {
+    const value = event.detail?.value;
+    if (value !== "mine" && value !== "everyone") return;
+    if (onAudienceChange) {
+      onAudienceChange(value);
+      return;
+    }
+    void setPreference("attention.audience", value).catch(() => ctx.showToast?.("The filter changed here, but the review app could not store the choice."));
+    ctx.rerender();
   });
   bindLinks(container, ctx);
+  bindAddressed(container, ctx);
+  const gates = (data.needsYou ?? []).filter((item) => item.type === "gate");
   const actionLists = [...mountAnswers(container, ctx, gates), ...mountGateActions(container, ctx)];
   bindReruns(container, ctx);
   bindPermissions(container, ctx);
   bindArchiveSession(container, ctx);
   bindDocuments(container, ctx);
   const noteCounts = showOpenNotes(container);
-  const questions = new Map([...gates, ...data.shippedGates ?? [], ...answered, ...data.notTaken ?? [], ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
-  followChanges(container, ctx, questions);
   return ctx.redrawing ? void 0 : Promise.all([...actionLists.map((list) => list.loaded), noteCounts]);
 }
+function render(container, entity, ctx) {
+  if (entity.ref === "attention:formats" && entity.data.filter) return renderFormats(container, entity.data, ctx);
+  if (entity.data.filter) return renderFiltered(container, entity.data.filter, ctx);
+  if (entity.ref === "attention:answered") return renderAnswered(container, entity.data, ctx);
+  if (entity.ref === "attention:activity") return renderActivity(container, entity.data, ctx);
+  if (pendingSelection) {
+    ctx.state.selected = pendingSelection;
+    ctx.state.pane = "detail";
+    pendingSelection = null;
+  }
+  return renderOpenInbox(container, entity.data, ctx);
+}
+function answeredPayload(data) {
+  return {
+    answered: data.answeredThisWeek ?? [],
+    taken: (data.answered ?? []).filter((item) => Boolean(item.taken)),
+    notTaken: data.notTaken ?? [],
+    earlier: data.earlier ?? [],
+    shippedGates: data.shippedGates ?? []
+  };
+}
+function renderWorkInbox(container, data, ctx, scope) {
+  const surface = container.ownerDocument.createElement("div");
+  surface.className = "work-inbox-surface";
+  container.replaceChildren(surface);
+  const viewer = data?.viewer ?? null;
+  const people = data?.people ?? [];
+  const openEntries = buildOpenEntries(data ?? {}, ctx, viewer, people);
+  const resolvedData = answeredPayload(data ?? {});
+  const resolvedTotal = buildAnsweredRows(resolvedData, ctx).total;
+  const openTotal = openEntries.length;
+  if (openTotal === 0 && resolvedTotal === 0) {
+    surface.innerHTML = `<div class="attention-nothing">${emptyState("Nothing here yet", scope.slice ? "Questions, blockers, and findings for this slice appear here." : "Questions, blockers, and findings for this initiative appear here.")}</div>`;
+    return;
+  }
+  const state = ctx.state ??= {};
+  const view = state.view === "open" || state.view === "answered" ? state.view : scope.shipped && openTotal === 0 && resolvedTotal > 0 ? "answered" : "open";
+  state.view = view;
+  const viewSwitch = `<prism-segmented label="Inbox view" value="${view}" data-inbox-view>
+    <span value="open">${escapeHtml(`Open (${openTotal})`)}</span>
+    <span value="answered">${escapeHtml(`Answered & closed (${resolvedTotal})`)}</span>
+  </prism-segmented>`;
+  const redraw = () => renderWorkInbox(container, data, ctx, scope);
+  const onViewChange = (next) => {
+    if (next !== "open" && next !== "answered") return;
+    if (state.view === next) return;
+    state.view = next;
+    state.selected = null;
+    redraw();
+  };
+  if (view === "answered") {
+    return renderAnsweredInbox(surface, resolvedData, ctx, { embedded: true, viewSwitch, onViewChange });
+  }
+  const groupingOptions = embeddedGroupingOptions(scope);
+  const allowedGroupings = new Set(groupingOptions.map((entry) => entry.value));
+  const grouping = readEmbeddedGroupBy(state, scope);
+  const audience = readEmbeddedAudience(state);
+  return renderOpenInbox(surface, data ?? {}, ctx, {
+    embedded: true,
+    grouping,
+    groupingOptions,
+    audience,
+    viewSwitch,
+    openEntries,
+    onViewChange,
+    onGroupChange: (value) => {
+      if (!allowedGroupings.has(value)) return;
+      state.groupBy = value;
+      if (GROUPING_VALUES.has(value)) {
+        void setPreference("attention.groupBy", value).catch(() => ctx.showToast?.("The grouping changed here, but the review app could not store the choice."));
+      }
+      redraw();
+    },
+    onAudienceChange: (value) => {
+      state.audience = value;
+      void setPreference("attention.audience", value).catch(() => ctx.showToast?.("The filter changed here, but the review app could not store the choice."));
+      redraw();
+    }
+  });
+}
+function mountWorkInbox({
+  pane,
+  badge: badge2,
+  initiative,
+  slice = null,
+  hasChildren = false,
+  shipped = false,
+  ctx,
+  isActive
+}) {
+  const url = `./api/work-attention?initiative=${encodeURIComponent(initiative)}${slice ? `&slice=${encodeURIComponent(slice)}` : ""}`;
+  const state = ctx.state.inbox ??= {};
+  const scope = { initiative, slice, hasChildren, shipped };
+  let data = null;
+  let lastSnapshot = "";
+  let renderedSnapshot = "";
+  let inFlight = null;
+  let fetchError = null;
+  const updateBadge = (count) => {
+    if (!badge2) return;
+    const shown = Number.isFinite(count) && count > 0 ? count : 0;
+    badge2.textContent = String(shown);
+    badge2.hidden = shown === 0;
+  };
+  const hasOpenOverlay = () => Boolean(pane?.querySelector?.("prism-popover[open], prism-menu[open], prism-dialog[open]"));
+  const subCtx = {
+    ...ctx,
+    state,
+    redrawing: true,
+    rerender: () => {
+      lastSnapshot = "";
+      renderedSnapshot = "";
+      void fetchAndRender({ forceRender: true });
+      ctx.rerender?.();
+    }
+  };
+  const draw = () => {
+    if (!pane || !isActive()) return;
+    if (data) {
+      renderedSnapshot = lastSnapshot;
+      renderWorkInbox(pane, data, subCtx, scope);
+      return;
+    }
+    if (fetchError) {
+      pane.innerHTML = `<p class="error">${escapeHtml(fetchError?.message ?? String(fetchError))}</p>`;
+    }
+  };
+  const fetchAndRender = async ({ forceRender = false, fromPoll = false } = {}) => {
+    if (typeof ctx.fetchJson !== "function") {
+      fetchError = new Error("The inbox cannot be read here.");
+      if (isActive()) draw();
+      return;
+    }
+    if (inFlight) return inFlight;
+    const run = (async () => {
+      try {
+        const next = await ctx.fetchJson(url);
+        if (pane && pane.isConnected === false) return;
+        const snapshot = JSON.stringify(next);
+        fetchError = null;
+        data = next;
+        updateBadge(next?.gateCount ?? 0);
+        if (isActive() && (forceRender || snapshot !== renderedSnapshot && (!fromPoll || !hasOpenOverlay()))) {
+          lastSnapshot = snapshot;
+          draw();
+        } else {
+          lastSnapshot = snapshot;
+        }
+      } catch (error) {
+        if (fromPoll) return;
+        fetchError = error;
+        if (isActive() && !data) draw();
+      }
+    })();
+    inFlight = run.finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+  const onPoll = () => {
+    if (!pane?.isConnected) {
+      document.removeEventListener("prism:poll", onPoll);
+      return;
+    }
+    void fetchAndRender({ fromPoll: true });
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("prism:poll", onPoll);
+  }
+  void fetchAndRender({ forceRender: isActive() });
+  return {
+    show: () => {
+      if (data && lastSnapshot !== renderedSnapshot) draw();
+      else if (data && !pane.querySelector(".work-inbox-surface")) draw();
+      else if (!data) void fetchAndRender({ forceRender: true });
+    }
+  };
+}
 export {
+  ATTENTION_GROUPINGS,
   NO_RESULT_CHIP,
+  WORK_INBOX_SLICE_GROUPING,
   answerError,
   answerFormOptions,
   answerList,
@@ -1247,14 +1802,18 @@ export {
   continueFormOptions,
   continuedToast,
   deliverOptions,
+  embeddedGroupingOptions,
   failedReason,
   gateDetail,
+  groupAttentionItems,
   inspectLabel,
   lastMessage,
+  mountWorkInbox,
   openQuestion,
   permissionDetail,
   permissionError,
   render,
+  renderWorkInbox,
   sessionPlace,
   takenName,
   withdrawFormOptions

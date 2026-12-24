@@ -5,12 +5,75 @@ import { readWorkspaceIdentity, workspaceLabel, hostLabel } from "../review/work
 import { claudeAccountId, thisClaudeAccount } from "../session/claude-account.mjs";
 import { isSessionLink } from "../session/session-links.mjs";
 import { readRecord, withRecordLock, writeRecord } from "./record-store.mjs";
+import { runGit } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 const ASKER_FIELDS = ["harness", "machine", "machineId", "account", "checkout", "cloud", "launched", "askedAt"];
 const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
+const PERSON_LIMIT = 200;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 const DEFAULT_HOLD_MS = 15 * 60 * 1e3;
+const cleanText = (value, max = PERSON_LIMIT) => {
+  if (typeof value !== "string") return null;
+  if (CONTROL_CHARS.test(value)) return null;
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized && normalized.length <= max ? normalized : null;
+};
+function parseAddressedTo(value) {
+  if (value === null || value === void 0) return null;
+  if (typeof value === "string") {
+    if (CONTROL_CHARS.test(value)) throw new Error("addressedTo cannot contain control characters.");
+    const trimmed = value.replace(/\s+/g, " ").trim();
+    if (!trimmed) throw new Error("addressedTo cannot be blank.");
+    if (trimmed.length > PERSON_LIMIT) throw new Error(`addressedTo must be at most ${PERSON_LIMIT} characters.`);
+    if (trimmed.toLowerCase() === "anyone") return { kind: "anyone" };
+    const bracket = /^([^<>]+?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(trimmed);
+    if (bracket) {
+      const name = bracket[1].trim();
+      const email = bracket[2].trim();
+      if (!name || !email) throw new Error("addressedTo must name a person or 'Name <email>'.");
+      return { kind: "person", name, email };
+    }
+    if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(trimmed)) return { kind: "person", name: trimmed, email: trimmed };
+    return { kind: "person", name: trimmed, email: null };
+  }
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const obj = value;
+    if (obj.kind === "anyone") return { kind: "anyone" };
+    if (obj.kind === "person") {
+      const name = cleanText(obj.name);
+      if (!name) throw new Error("addressedTo person must have a non-empty name of at most 200 characters.");
+      const email = obj.email === null || obj.email === void 0 ? null : cleanText(obj.email);
+      if (obj.email !== null && obj.email !== void 0 && !email) throw new Error("addressedTo email must be a non-empty string of at most 200 characters.");
+      return { kind: "person", name, email };
+    }
+  }
+  throw new Error('addressedTo must be "anyone", a person name, "Name <email>", or null.');
+}
+function readStoredAddressedTo(value) {
+  try {
+    return parseAddressedTo(value);
+  } catch {
+    return null;
+  }
+}
+function readStoredPerson(value) {
+  if (!isRecord(value)) return null;
+  const obj = value;
+  const name = cleanText(obj.name);
+  const email = cleanText(obj.email);
+  return name || email ? { name, email } : null;
+}
+async function readGitPerson(projectRoot) {
+  const [nameResult, emailResult] = await Promise.all([
+    runGit(projectRoot, ["config", "user.name"]).catch(() => ({ text: "" })),
+    runGit(projectRoot, ["config", "user.email"]).catch(() => ({ text: "" }))
+  ]);
+  const name = cleanText(nameResult.text);
+  const email = cleanText(emailResult.text);
+  return name || email ? { name, email } : null;
+}
 async function readSessionAsker(projectRoot, holder, now = Date.now()) {
   const { sessionAskerKey } = await import("./note-deliveries.mjs");
   const read = await readGateAsker(projectRoot, sessionAskerKey(holder), now);
@@ -83,6 +146,10 @@ async function readGateAsker(projectRoot, key, now = Date.now()) {
     held: Object.values(liveHolds(record, now)).length > 0,
     // The holder id of the session that wrote notes or asked the gate, which names it as a note's author or a mention does; null for a record that names none.
     holder: known ? text(record.holder) : null,
+    // The Git user who started the asking session (never a security boundary).
+    startedBy: known ? readStoredPerson(record.startedBy) : null,
+    // Who the gate is addressed to; read even when session metadata is unknown so reassignments always apply.
+    addressedTo: readStoredAddressedTo(record?.addressedTo),
     // Which session took the gate's answer first, as the record keeps it, or null before any take.
     taken: readTake(record?.taken)
   };
@@ -117,22 +184,42 @@ async function takeGate(projectRoot, key, take) {
     return { take: recorded, written: true };
   });
 }
+async function setGateAddressedTo(projectRoot, key, addressedTo) {
+  await withRecordLock(projectRoot, recordKey(key), async () => {
+    const previous = await readShared(projectRoot, key);
+    const asker = previous ?? { ...Object.fromEntries(ASKER_FIELDS.map((field) => [field, field === "launched" ? false : null])), holds: {} };
+    const { schemaVersion: _, addressedTo: __, ...fields } = asker;
+    await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields, ...addressedTo !== null ? { addressedTo } : {} }, null, 2)}
+`);
+  });
+}
 async function recordGateAskers(projectRoot, keys) {
+  if (!keys.length) return;
   const context = askerCall.getStore();
-  if (!context || !keys.length) return;
+  if (!context) {
+    try {
+      for (const key of keys) {
+        if (key.addressedTo !== void 0) await setGateAddressedTo(projectRoot, key, key.addressedTo);
+      }
+    } catch {
+    }
+    return;
+  }
   try {
     const checkout = workspaceLabel(await readWorkspaceIdentity(projectRoot));
     const askedAt = (/* @__PURE__ */ new Date()).toISOString();
     const { thisMachine } = await import("./gate-continuations.mjs");
     const machineId = await thisMachine().then((own) => own.id, () => null);
     const account = await thisClaudeAccount(process.env);
-    const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt };
+    const startedBy = await readGitPerson(projectRoot);
+    const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt, ...startedBy ? { startedBy } : {} };
     const { claimHolder } = await import("./slice-claims.mjs");
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
         const holder = { holder: key.initiative === void 0 && typeof key.holder === "string" ? key.holder : claimHolder() };
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, holds: liveHolds(previous), ...previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {} }, null, 2)}
+        const addressedTo = key.addressedTo !== void 0 ? key.addressedTo : readStoredAddressedTo(previous?.addressedTo);
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, ...addressedTo !== null ? { addressedTo } : {}, holds: liveHolds(previous), ...previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {} }, null, 2)}
 `);
       });
     }
@@ -187,10 +274,13 @@ export {
   currentGateAsker,
   holdGates,
   holdLeaseMs,
+  parseAddressedTo,
   readAskerBytes,
   readGateAsker,
+  readGitPerson,
   readSessionAsker,
   recordGateAskers,
+  setGateAddressedTo,
   takeGate,
   targetOf,
   withGateAsker

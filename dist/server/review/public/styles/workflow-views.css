@@ -451,13 +451,13 @@
 /* The page fills the workspace and the list and the detail scroll apart, so the picked item stays in view however far the list is scrolled. */
 /* The workspace itself never scrolls behind Attention: it lays the page out as a column and only the list and the detail scroll,
    since a percentage height alone leaves some browsers room to scroll the workspace as well. */
-.workspace:has(> .artifact-view .attention-inbox) {
+.workspace:has(> .artifact-view > .structured-view > .attention-inbox) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.artifact-view:has(.attention-inbox) {
+.artifact-view:has(> .structured-view > .attention-inbox) {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -466,16 +466,20 @@
   padding: 0;
 }
 
-.artifact-view:has(.attention-inbox) > .structured-view {
+.artifact-view:has(> .structured-view > .attention-inbox) > .structured-view {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
 }
 
-.artifact-view:has(.attention-inbox) > .artifact-header {
+.artifact-view:has(> .structured-view > .attention-inbox) > .artifact-header {
   margin: 0;
   padding: var(--prism-space-7) var(--prism-space-7) var(--prism-space-6);
+}
+
+.work-inbox-surface {
+  min-width: 0;
 }
 
 .attention-inbox {
@@ -487,16 +491,57 @@
   border-top: var(--prism-stroke) solid var(--prism-color-line);
 }
 
+.attention-inbox.is-embedded {
+  border: var(--prism-stroke) solid var(--prism-color-line);
+  border-radius: var(--prism-radius-lg);
+  overflow: clip;
+}
+
+.attention-inbox.is-embedded .attention-list,
+.attention-inbox.is-embedded .attention-list-body {
+  overflow: visible;
+}
+
+.attention-inbox.is-embedded .attention-group-label {
+  position: static;
+}
+
+.attention-inbox.is-embedded .attention-detail {
+  container: attention-detail / inline-size;
+  overflow: visible;
+}
+
 .attention-list {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+}
+
+.attention-list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--prism-space-2) var(--prism-space-3);
+  padding: var(--prism-space-3) var(--prism-space-4);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+  background: var(--prism-color-sunken);
+}
+
+.attention-list-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: var(--prism-space-1);
   min-width: 0;
+  min-height: 0;
   padding: var(--prism-space-4);
   overflow: auto;
   overscroll-behavior: contain;
-  border-right: var(--prism-stroke) solid var(--prism-color-line);
-  background: var(--prism-color-sunken);
 }
 
 .attention-group {
@@ -525,7 +570,7 @@
 }
 
 /* The group's name shows in capitals as small capitals of a larger size, which match the label's capitals, so its text stays as written,
-   such as "Needs you", wherever the page's text is read or copied. */
+   such as "Needs your answer", wherever the page's text is read or copied. */
 .attention-group-label > span:first-child {
   min-width: 0;
   font-size: var(--prism-font-size-lg);
@@ -551,8 +596,28 @@
   margin-top: 0;
 }
 
-.attention-earlier {
+.attention-earlier,
+.attention-shipped {
   margin-top: var(--prism-space-3);
+}
+
+.attention-addressed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--prism-space-1);
+  padding-bottom: var(--prism-space-3);
+  border-bottom: var(--prism-stroke) solid var(--prism-color-line);
+}
+
+.attention-addressed-value {
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-sm);
+  font-weight: var(--prism-font-weight-medium);
+}
+
+.attention-activity-page {
+  padding: var(--prism-space-4) 0;
 }
 
 .attention-nothing {
@@ -2167,7 +2232,7 @@
   }
 
   /* On a phone the list and the picked item take turns; the back link returns to the list. */
-  .artifact-view:has(.attention-inbox) > .artifact-header {
+  .artifact-view:has(> .structured-view > .attention-inbox) > .artifact-header {
     padding: var(--prism-space-6) var(--prism-space-5) var(--prism-space-5);
   }
 
