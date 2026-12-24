@@ -982,6 +982,12 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     return waiting;
   }
 
+  /** The place of the Agents page of the workspace that a registered checkout belongs to, under this app's root, or null for any other folder. */
+  function agentsPlace(checkout: string) {
+    const project = [...projects.values()].find((entry) => entry.root === checkout);
+    return project?.workspaceId ? `w/${project.workspaceId}/?artifact=agents` : null;
+  }
+
   // The slow parts of one project's entry in the project list, each kept as PROJECT_SUMMARY_MS says.
   function projectSummary(project: any) {
     return {
@@ -1025,7 +1031,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   }
 
   // The app's root opens the live workspace used most recently, else the workspace used most recently, else the page without a workspace, which offers to add one.
-  // The desktop app's quit place is a place of the root, so its `desktop` parameter goes along.
+  // The desktop app's quit and Settings places are places of the root, so their `desktop` parameter goes along.
   async function serveRoot(request: any, response: any, prefix: string, query: URLSearchParams) {
     const chosen = await mostRecentWorkspace();
     if (chosen) {
@@ -1480,5 +1486,5 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   // `move` names the move that this server's stop recorded, with the real folder of its plugin, for its process to complete once it closed.
   // `grantedUrl` adds a fresh one-time write grant to a URL of this server, for a window that the desktop app opens, and `attention` lists
   // what waits on the person, which the desktop app's shell notifies.
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url: string) => withWriteGrant(url, writeSessions.issueGrant()), attention: waitingItems, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url: string) => withWriteGrant(url, writeSessions.issueGrant()), attention: waitingItems, agentsPlace, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }

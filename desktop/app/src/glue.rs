@@ -1,6 +1,6 @@
 //! Carries out the shell's effects, on a thread of its own: Tauri hands each call to the main thread, which must not wait for itself.
 
-use prism_desktop_core::{route, Effect, Event, MenuItem, MenuState, Notice, PendingQuit, QuitAnswer, Route, Settings, Shell};
+use prism_desktop_core::{route, show_script, Activity, Effect, Event, MenuItem, MenuState, Notice, PendingQuit, QuitAnswer, Route, Settings, Shell};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use tauri::menu::{CheckMenuItem, Menu, MenuItem as Item, PredefinedMenuItem};
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem as Item, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -20,8 +22,17 @@ use tauri_plugin_opener::OpenerExt;
 pub const WINDOW: &str = "main";
 const TRAY: &str = "tray";
 const PLACE: &str = "place";
-const MENU: [(&str, MenuItem); 4] =
-    [("open", MenuItem::Open), ("start-at-login", MenuItem::StartAtLogin), ("quit", MenuItem::Quit), ("start-server", MenuItem::StartServer)];
+const MENU: [(&str, MenuItem); 6] = [
+    ("waiting", MenuItem::Waiting),
+    ("running", MenuItem::Running),
+    ("open", MenuItem::Open),
+    ("settings", MenuItem::Settings),
+    ("quit", MenuItem::Quit),
+    ("start-server", MenuItem::StartServer),
+];
+
+#[cfg(target_os = "macos")]
+const DOCK_ICON_SETTLES: Duration = Duration::from_millis(1200);
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -35,6 +46,9 @@ pub enum Input {
     WindowGone,
     /// A page of the server that the window's page asked to open in another window.
     Show(String),
+    /// The Dock icon can go now, unless a window has opened since.
+    #[cfg(target_os = "macos")]
+    HideDockIcon,
 }
 
 /// The tray menu's choice with this id.
@@ -71,14 +85,34 @@ pub struct Glue {
     /// The open window's URL when it was last read, for a window that goes without being asked.
     window_url: Option<String>,
     entry: Option<ChildStdin>,
+    /// What the tray menu shows now.
+    menu: Option<(MenuState, Activity)>,
     /// The platform's request to quit, which macOS holds a log-out for until it is answered.
     pending: PendingQuit,
     exiting: bool,
+    /// When the window last brought the Dock icon back.
+    #[cfg(target_os = "macos")]
+    dock_shown: Option<Instant>,
 }
 
 impl Glue {
     pub fn new(app: AppHandle, shell: Shell, settings: PathBuf, sender: Sender<Input>, receiver: Receiver<Input>) -> Glue {
-        Glue { app, shell, settings, sender, receiver, waiting: VecDeque::new(), root: Arc::default(), window_url: None, entry: None, pending: PendingQuit::default(), exiting: false }
+        Glue {
+            app,
+            shell,
+            settings,
+            sender,
+            receiver,
+            waiting: VecDeque::new(),
+            root: Arc::default(),
+            window_url: None,
+            entry: None,
+            menu: None,
+            pending: PendingQuit::default(),
+            exiting: false,
+            #[cfg(target_os = "macos")]
+            dock_shown: None,
+        }
     }
 
     pub fn run(mut self) {
@@ -104,6 +138,12 @@ impl Glue {
                 if event == Event::PlatformQuit {
                     self.pending.asked();
                 }
+                // Settings opens over the page that the window shows now.
+                if event == Event::Menu(MenuItem::Settings) {
+                    if let Some(url) = self.read_window_url() {
+                        self.handle(Event::WindowAt { url });
+                    }
+                }
                 self.handle(event);
             }
             Input::Line(line) => {
@@ -115,6 +155,8 @@ impl Glue {
             Input::CloseWindow => self.close_window(),
             Input::WindowGone => self.window_gone(),
             Input::Show(url) => self.carry_out(Effect::ShowWindow { url }),
+            #[cfg(target_os = "macos")]
+            Input::HideDockIcon => self.hide_dock_icon(),
         }
     }
 
@@ -128,6 +170,10 @@ impl Glue {
         }
         for effect in effects {
             self.carry_out(effect);
+        }
+        if let Some((state, _)) = self.menu.as_ref().filter(|(_, activity)| activity != self.shell.activity()) {
+            let state = state.clone();
+            self.carry_out(Effect::Menu(state));
         }
     }
 
@@ -221,7 +267,7 @@ impl Glue {
         }
         let url = Url::parse(url)?;
         if let Some(window) = self.window() {
-            window.navigate(url)?;
+            window.eval(show_script(url.as_str()))?;
             return focus(&window);
         }
         let (app, root) = (self.app.clone(), self.root.clone());
@@ -232,7 +278,9 @@ impl Glue {
         // The web view keeps each address it loads there, the server's secret one among them, in files that other accounts can read.
         #[cfg(target_os = "linux")]
         prism_desktop_core::private_folder(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-        WebviewWindowBuilder::new(&self.app, WINDOW, WebviewUrl::External(url))
+        #[cfg(target_os = "macos")]
+        self.show_dock_icon()?;
+        let window = WebviewWindowBuilder::new(&self.app, WINDOW, WebviewUrl::External(url))
             .title("Prism")
             .data_directory(data)
             .inner_size(1280.0, 860.0)
@@ -248,6 +296,10 @@ impl Glue {
             })
             .build()?;
         self.handle(Event::WindowOpened);
+        // An app that had no Dock icon is not the active one, so its window would open behind the others.
+        if cfg!(target_os = "macos") {
+            focus(&window)?;
+        }
         Ok(())
     }
 
@@ -270,12 +322,41 @@ impl Glue {
         if let Some(url) = self.window_url.take() {
             self.handle(Event::WindowClosed { url });
         }
+        #[cfg(target_os = "macos")]
+        self.hide_dock_icon();
     }
 
-    fn show_menu(&self, state: MenuState) -> Result<(), Failure> {
-        let app = self.app.clone();
+    #[cfg(target_os = "macos")]
+    fn show_dock_icon(&mut self) -> Result<(), Failure> {
+        self.dock_shown = Some(Instant::now());
+        self.app.set_dock_visibility(true)?;
+        Ok(())
+    }
+
+    /// Leaves only the menu bar item while no window is open. Tauri ignores a request to hide the icon in the second after it was shown,
+    /// because macOS can then keep two of them, so an earlier one waits.
+    #[cfg(target_os = "macos")]
+    fn hide_dock_icon(&self) {
+        if self.window().is_some() {
+            return;
+        }
+        let wait = self.dock_shown.map_or(Duration::ZERO, |shown| DOCK_ICON_SETTLES.saturating_sub(shown.elapsed()));
+        if !wait.is_zero() {
+            let sender = self.sender.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let _ = sender.send(Input::HideDockIcon);
+            });
+        } else if let Err(error) = self.app.set_dock_visibility(false) {
+            eprintln!("prism-desktop: the Dock icon: {error}");
+        }
+    }
+
+    fn show_menu(&mut self, state: MenuState) -> Result<(), Failure> {
+        let (app, activity) = (self.app.clone(), self.shell.activity().clone());
+        self.menu = Some((state.clone(), activity.clone()));
         self.app.run_on_main_thread(move || {
-            if let Err(error) = draw_menu(&app, &state) {
+            if let Err(error) = draw_menu(&app, &state, &activity) {
                 eprintln!("prism-desktop: the tray menu: {error}");
             }
         })?;
@@ -341,11 +422,22 @@ fn stays(app: &AppHandle, url: &str, root: &Mutex<String>) -> bool {
 }
 
 /// Draws the tray item's menu, and the item itself the first time.
-fn draw_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<()> {
+fn draw_menu(app: &AppHandle, state: &MenuState, activity: &Activity) -> tauri::Result<()> {
     let item = |choice, text: &str| Item::with_id(app, menu_id(choice), text, true, None::<&str>);
     let menu = Menu::new(app)?;
+    let lines = [(MenuItem::Waiting, activity.waiting()), (MenuItem::Running, activity.running())];
+    for (choice, text) in &lines {
+        if let Some(text) = text {
+            menu.append(&item(*choice, text)?)?;
+        }
+    }
+    if lines.iter().any(|(_, text)| text.is_some()) {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     menu.append(&item(MenuItem::Open, "Open Prism")?)?;
-    menu.append(&CheckMenuItem::with_id(app, menu_id(MenuItem::StartAtLogin), "Start at login", true, state.open_at_login, None::<&str>)?)?;
+    if !state.start_server {
+        menu.append(&item(MenuItem::Settings, "Settings…")?)?;
+    }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&item(MenuItem::Quit, "Quit Prism")?)?;
     if state.status.is_some() || state.start_server {

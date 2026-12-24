@@ -47,6 +47,11 @@ pub enum MenuItem {
     StartAtLogin,
     Quit,
     StartServer,
+    /// The line that says how many questions wait.
+    Waiting,
+    /// The line that says how many launched sessions run.
+    Running,
+    Settings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +78,33 @@ pub struct MenuState {
     pub open_at_login: bool,
 }
 
+/// What Prism does now, which the tray menu says in lines above its fixed items; a line without text is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Activity {
+    waiting: usize,
+    waiting_place: Option<String>,
+    running: usize,
+    running_place: Option<String>,
+}
+
+impl Activity {
+    pub fn waiting(&self) -> Option<String> {
+        match self.waiting {
+            0 => None,
+            1 => Some("1 question waits for you".into()),
+            count => Some(format!("{count} questions wait for you")),
+        }
+    }
+
+    pub fn running(&self) -> Option<String> {
+        match self.running {
+            0 => None,
+            1 => Some("1 session running".into()),
+            count => Some(format!("{count} sessions running")),
+        }
+    }
+}
+
 /// The entry's lines that the shell acts on; it ignores every other one.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -82,6 +114,7 @@ enum Line {
     Show { url: String },
     Confirm { url: String },
     Attention { waiting: Vec<Waiting> },
+    Running { count: usize, place: Option<String> },
     Set {
         #[serde(rename = "openAtLogin")]
         open_at_login: bool,
@@ -111,6 +144,7 @@ pub struct Shell {
     settings: Settings,
     launch: Launch,
     notifier: Notifier,
+    activity: Activity,
     server: Server,
     /// The URL of the last `ready` line, kept while the server is stopped, because its window can still close then.
     root: Option<String>,
@@ -133,6 +167,7 @@ impl Shell {
             settings,
             launch,
             notifier: Notifier::new(),
+            activity: Activity::default(),
             server: Server::Unstarted,
             root: None,
             window_open: false,
@@ -148,6 +183,11 @@ impl Shell {
     /// The URL of the last `ready` line, against which the app gives each URL that its window is asked to show to [`crate::route`].
     pub fn root(&self) -> Option<&str> {
         self.root.as_deref()
+    }
+
+    /// What the tray menu says that Prism does now, which the app reads after each event and draws when it changed.
+    pub fn activity(&self) -> &Activity {
+        &self.activity
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
@@ -192,14 +232,13 @@ impl Shell {
                 self.focused = focused;
                 Vec::new()
             }
-            Event::NoticeChosen { place } => match self.server {
-                Server::Ready => vec![open_at(Some(&place))],
-                Server::Unstarted | Server::Starting => {
-                    self.held_place = Some(place);
-                    Vec::new()
-                }
-                Server::Stopped { .. } => Vec::new(),
-            },
+            Event::NoticeChosen { place } => self.open_place(place),
+            Event::Menu(MenuItem::Waiting) => self.open_listed(self.activity.waiting_place.clone()),
+            Event::Menu(MenuItem::Running) => self.open_listed(self.activity.running_place.clone()),
+            Event::Menu(MenuItem::Settings) => {
+                let shown = self.window_place.as_deref().filter(|_| self.window_open).or(self.settings.last_place.as_deref());
+                self.open_place(settings_place(shown.unwrap_or_default()))
+            }
             Event::LoginState(enabled) => self.login_state(enabled),
         }
     }
@@ -220,7 +259,16 @@ impl Shell {
         match line {
             Line::Ready { url } => self.ready(url),
             Line::Open { url } | Line::Show { url } | Line::Confirm { url } => vec![Effect::ShowWindow { url }],
-            Line::Attention { waiting } => self.notifier.update(&waiting, self.focused).into_iter().map(Effect::Notify).collect(),
+            Line::Attention { waiting } => {
+                self.activity.waiting = waiting.len();
+                self.activity.waiting_place = waiting.first().map(|item| list_place(&item.place));
+                self.notifier.update(&waiting, self.focused).into_iter().map(Effect::Notify).collect()
+            }
+            Line::Running { count, place } => {
+                self.activity.running = count;
+                self.activity.running_place = place;
+                Vec::new()
+            }
             Line::Set { open_at_login } => vec![register_login(open_at_login)],
             Line::Stopped { .. } => Vec::new(),
         }
@@ -266,6 +314,25 @@ impl Shell {
         }
     }
 
+    fn open_place(&mut self, place: String) -> Vec<Effect> {
+        match self.server {
+            Server::Ready => vec![open_at(Some(&place))],
+            Server::Unstarted | Server::Starting => {
+                self.held_place = Some(place);
+                Vec::new()
+            }
+            Server::Stopped { .. } => Vec::new(),
+        }
+    }
+
+    /// Opens the place that a line of the menu names, or the app where it was when the line has none.
+    fn open_listed(&mut self, place: Option<String>) -> Vec<Effect> {
+        match place {
+            Some(place) => self.open_place(place),
+            None => self.open(),
+        }
+    }
+
     fn place(&self, url: &str) -> Option<String> {
         place_of(url, self.root.as_deref()?)
     }
@@ -283,6 +350,7 @@ impl Shell {
 
     fn stopped(&mut self, reason: String) -> Vec<Effect> {
         self.server = Server::Stopped { reason };
+        self.activity = Activity::default();
         self.held_open = false;
         self.held_place = None;
         vec![self.menu()]
@@ -312,6 +380,28 @@ impl Shell {
     fn desktop(&self) -> Effect {
         Effect::Send(json!({ "type": "desktop", "openAtLogin": self.settings.open_at_login }))
     }
+}
+
+/// The place of the list that a waiting item is in, without the item.
+fn list_place(place: &str) -> String {
+    let (path, query) = place.split_once('?').unwrap_or((place, ""));
+    let kept: Vec<&str> = query.split('&').filter(|part| !part.is_empty() && !part.starts_with("item=")).collect();
+    with_query(path, &kept)
+}
+
+/// The place with Settings open over it.
+fn settings_place(place: &str) -> String {
+    let (path, query) = place.split_once('?').unwrap_or((place, ""));
+    let mut parts: Vec<&str> = query.split('&').filter(|part| !part.is_empty() && !part.starts_with("desktop=")).collect();
+    parts.push("desktop=settings");
+    with_query(path, &parts)
+}
+
+fn with_query(path: &str, parts: &[&str]) -> String {
+    if parts.is_empty() {
+        return path.into();
+    }
+    format!("{path}?{}", parts.join("&"))
 }
 
 fn open_at(place: Option<&str>) -> Effect {

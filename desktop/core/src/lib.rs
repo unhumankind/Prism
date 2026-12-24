@@ -5,7 +5,7 @@ mod quit;
 mod shell;
 
 pub use quit::{PendingQuit, QuitAnswer};
-pub use shell::{Effect, Event, Launch, MenuItem, MenuState, Shell};
+pub use shell::{Activity, Effect, Event, Launch, MenuItem, MenuState, Shell};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -97,6 +97,15 @@ pub fn asks_to_quit(url: &str) -> bool {
 // The server moves `?desktop=quit` below the workspace it opens, so the quit place is known by its query and not by its path.
 fn is_quit_place(url: &Url) -> bool {
     url.query_pairs().any(|(name, value)| name == "desktop" && value == "quit")
+}
+
+/// The script that shows a URL of the server in an open window: a page that can show it without loading again takes the event that it
+/// dispatches, and any other page, one of another workspace among them, loads the URL.
+pub fn show_script(url: &str) -> String {
+    let url = Value::from(url);
+    format!(
+        "(url => {{ if (document.dispatchEvent(new CustomEvent('prism-desktop-open', {{ cancelable: true, detail: {{ url }} }}))) location.href = url; }})({url})"
+    )
 }
 
 /// Creates a folder that only its owner can enter, and makes one that is there already such a folder.

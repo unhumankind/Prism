@@ -39,7 +39,7 @@ A build that cannot finish says why on a line that starts with `desktop build:`.
 3. Install it: open `dist/desktop/Prism-<version>-darwin-arm64.dmg`, or `darwin-x64` on an Intel Mac, and drag **Prism** to **Applications**.
 4. Open **Prism** from **Applications**.
 5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the menu bar item, and install the new `.dmg` over the old app.
-6. To remove it, turn off **Start at login**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and move **Prism** from **Applications** to the Trash.
+6. To remove it, turn off **Start at login** in Settings under **Desktop app**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and move **Prism** from **Applications** to the Trash.
 
 The app needs macOS 13.5 or later.
 
@@ -62,7 +62,7 @@ The app needs macOS 13.5 or later.
 3. Install it: run `dist\desktop\Prism-<version>-win32-x64.exe`, which installs for your user only and asks for no administrator.
 4. Open **Prism** from the Start menu.
 5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the tray item, and run the new installer.
-6. To remove it, turn off **Start at login**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and uninstall **Prism** under **Settings**, **Apps**, **Installed apps**.
+6. To remove it, turn off **Start at login** in Settings under **Desktop app**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and uninstall **Prism** under **Settings**, **Apps**, **Installed apps**.
    The uninstaller's choice to delete the app's data removes only the app's own settings and web view data, which [What stays on disk](#what-stays-on-disk) names.
 
 ## Linux
@@ -90,7 +90,7 @@ The app needs macOS 13.5 or later.
 4. Open **Prism** from your applications menu, or run `prism-desktop`.
 5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the tray item, and run `sudo apt-get install --reinstall ./dist/desktop/Prism-<version>-linux-x64.deb`.
    `--reinstall` matters, because a newer build often has the same version, and `apt-get` then keeps the old one without it.
-6. To remove it, turn off **Start at login**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and run `sudo apt-get remove prism`.
+6. To remove it, turn off **Start at login** in Settings under **Desktop app**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and run `sudo apt-get remove prism`.
 
 On GNOME, the tray item shows only with an extension such as [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/), which Ubuntu includes.
 Without the tray item, open the window by starting Prism again, and quit with **Quit Prism…** in Settings under **Desktop app**.
@@ -104,14 +104,23 @@ If you replace or remove the app while a session runs, Prism can miss how that s
 ## Use the app
 
 Closing the window keeps Prism's server, your launched sessions, and the questions they wait on running.
-The item in the menu bar on macOS, or in the system tray on Windows and Linux, stays and offers:
+The item in the menu bar on macOS, or in the system tray on Windows and Linux, stays.
+On macOS, Prism shows its Dock icon only while its window is open, so without a window it is also missing from the app switcher.
+If the menu bar has no room for the item, open Prism again from **Applications** or Spotlight to get the window back.
 
+The item offers:
+
+- **3 questions wait for you** opens Attention, and shows only while a question waits.
+  It counts every workspace that Prism lists, and opens the workspace of the first question.
+- **2 sessions running** opens the Agents page, and shows only while a launched session runs.
 - **Open Prism** opens the window at the place you last viewed.
-- **Start at login** starts Prism's server when you log in, with no window open; it is off until you turn it on, and Settings has the same switch under **Desktop app**.
+- **Settings…** opens Prism's Settings in the window.
 - **Quit Prism** stops the server after its pending store syncs and closes the app.
   While a launched session runs, a dialog first names each one, and the server goes on until you choose **Quit Prism** there.
   The sessions themselves go on after the quit.
 - **Start Prism's server** appears when the server has stopped by itself, below the reason.
+
+To start Prism's server when you log in, with no window open, turn on **Start at login** in Settings under **Desktop app**; it is off until you do.
 
 While no Prism window is in front, a system notification tells you when a question waits for you, and choosing it opens that question.
 Questions that arrive together, or that already wait when Prism starts, share one notification, which opens the first of them.

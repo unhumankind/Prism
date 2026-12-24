@@ -1629,8 +1629,40 @@ const desktopApp = createDesktopApp({
   writeHeaders,
   canWrite: () => Boolean(writeSession()),
   toast: showToast,
-  onFound: () => showNotifySetting()
+  onFound: () => showNotifySetting(),
+  openSettings: () => openSettings()
 });
+
+/**
+ * Shows a URL that the desktop app opens in its window without loading the page again, and answers false for one that only a load can show:
+ * a page of another workspace or server, any other parameter, and every page while this one can only read, since the URL brings a write grant.
+ * An open dialog also keeps the load, which leaves the dialog behind.
+ */
+function showDesktopPlace(url: URL) {
+  if (url.origin !== location.origin || !writeSession() || document.querySelector("dialog:modal")) return false;
+  const names = [...url.searchParams.keys()];
+  const desktop = url.searchParams.get("desktop");
+  if (desktop !== null) return [appRoot, location.pathname].includes(url.pathname) && desktopApp.openNamed(desktop);
+  const ref = url.searchParams.get("artifact");
+  const item = url.searchParams.get("item");
+  if (url.pathname !== location.pathname || !ref || names.some((name) => name !== "artifact" && name !== "item") || (item && ref !== "attention")) return false;
+  if (item) void openAttentionAt(item);
+  else openRef(ref);
+  return true;
+}
+
+async function openAttentionAt(item: string) {
+  (await import("./views/attention.js")).selectItem(item);
+  openRef("attention");
+}
+
+// The desktop app dispatches this event for each place it opens, and loads the URL itself when no page takes the event.
+function takeDesktopPlaces() {
+  document.addEventListener("prism-desktop-open", (event: any) => {
+    const url = event.detail?.url;
+    if (typeof url === "string" && showDesktopPlace(new URL(url))) event.preventDefault();
+  });
+}
 
 let showSettingsSection: (name: string) => void = () => {};
 
@@ -4512,6 +4544,7 @@ async function initialize() {
     renderTabs();
     await showArtifact(selectedPath);
   }
+  takeDesktopPlaces();
   // Shown action lists check their listing when the records change, and otherwise every 30 s while the event stream is joined and every few seconds while it is down.
   void createPoller({ interval: () => sessionConnected ? ACTION_JOINED_MS : ACTION_CHECK_MS, run: () => {
     if (connection !== "stopped") document.dispatchEvent(new CustomEvent("prism:poll"));
