@@ -11,7 +11,8 @@ import { settled } from "./fixtures/wait.mjs";
 
 // After an update, the person can go back to the release they ran before, after one native confirmation, while both releases write the
 // same store format; across a raise of the store format Prism offers no way back and says that the older release could only read the
-// store. Going back holds the newer release off until a later one appears, and the personal server moves back with its harness.
+// store. Going back holds the newer release off until a later one appears, and the personal server moves back with its harness. While
+// the desktop app started the personal server, which runs the release bundled with the app, Prism offers no way back.
 // Contract: the keep-sessions-current scope, clauses 19 to 21.
 
 const skip = POSIX ? false : "the stub harnesses and dialogs are POSIX scripts";
@@ -48,16 +49,26 @@ test("20 across a raise of the store format the app offers no way back and says 
   assert.deepEqual(machine.dialogs(), []);
 });
 
-test("19 no update to this release, no way back; and a server the desktop app started offers none", { skip }, async (context) => {
+test("19 no update to this release, no way back", { skip }, async (context) => {
   const machine = await harnessMachine(context);
   const none = await served(context, machine, { record: null });
   assert.equal((await none.read()).body.back, null);
   const other = await served(context, machine, { record: updated({ to: "0.0.2" }) });
   assert.equal((await other.read()).body.back, null, "an update to another release than this one");
+});
+
+test("19 a server the desktop app started offers no way back, says why, and refuses going back", { skip }, async (context) => {
+  const machine = await harnessMachine(context);
+  await machine.setState("claude", readmeInstall(RELEASE));
   const desktop = await served(context, machine, { env: { PRISM_STARTED_BY: "desktop" } });
-  const answer = (await desktop.read()).body.back;
-  assert.equal(answer.offered, false);
-  assert.equal(typeof answer.reason, "string");
+  const reason = "The Prism desktop app started your personal Prism server and keeps its own release, so Prism offers no way back.";
+  assert.deepEqual((await desktop.read()).body.back, { release: PREVIOUS, offered: false, reason });
+  const refused = await desktop.back({ release: PREVIOUS });
+  assert.deepEqual([refused.status, refused.body?.code, refused.body?.message], [409, "back_not_offered", reason]);
+  assert.deepEqual(machine.dialogs(), []);
+  assert.equal(machine.state("claude").plugin.release, RELEASE);
+  assert.equal(machine.commands().filter((line) => !line.includes(" list")).length, 0);
+  assert.equal((await readUpdate(desktop.folder.directory)).declined, null);
 });
 
 test("19 going back asks once, installs the previous release into each harness the update changed, and holds this release off", { skip }, async (context) => {
