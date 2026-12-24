@@ -19,6 +19,7 @@ const HEALTH_TIMEOUT_MS = 2000;
 const RETRY_MS = 100;
 const QUIT_PLACE = "?desktop=quit";
 const ATTENTION_MS = 60 * 1000;
+const RUNNING_MS = 15 * 1000;
 
 type Message = Record<string, unknown>;
 
@@ -44,9 +45,9 @@ function replaceWaitMs() {
   return Number.isFinite(value) && value >= 0 ? value : REPLACE_WAIT_MS;
 }
 
-function attentionMs() {
-  const value = Number(process.env.PRISM_DESKTOP_ATTENTION_MS);
-  return Number.isFinite(value) && value > 0 ? value : ATTENTION_MS;
+function everyMs(name: string, usual: number) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : usual;
 }
 
 // Asks the personal server that answers in the folder, whoever started it, to close with a hand-off, once for each server.
@@ -145,6 +146,7 @@ export async function runDesktopEntry() {
     stopping ??= (async () => {
       log.info("desktop_stopping", { reason });
       clearInterval(attentionTimer);
+      clearInterval(runningTimer);
       if (closeServer) await app.close({ handoff: false });
       await app.closed;
       // A record that the server wrote in its last seconds is pushed by a detached process, since this one exits now.
@@ -183,8 +185,31 @@ export async function runDesktopEntry() {
     } finally {
       checking = false;
     }
-  }, attentionMs());
+  }, everyMs("PRISM_DESKTOP_ATTENTION_MS", ATTENTION_MS));
   attentionTimer.unref();
+
+  // How many launched sessions run, and the Agents page of the latest one whose checkout the app lists, which the shell's menu shows. It goes
+  // to the shell whenever it changes, checked every PRISM_DESKTOP_RUNNING_MS; the shell starts knowing of none.
+  let lastRunning = JSON.stringify({ count: 0, place: null });
+  let counting = false;
+  const checkRunning = async () => {
+    if (counting || stopping) return;
+    counting = true;
+    try {
+      const launches = await runningLaunches();
+      const running = { count: launches.length, place: launches.map((launch) => app.agentsPlace(launch.project)).find((place) => place !== null) ?? null };
+      if (!stopping && JSON.stringify(running) !== lastRunning) {
+        lastRunning = JSON.stringify(running);
+        await send({ type: "running", ...running });
+      }
+    } catch (error) {
+      log.warn("desktop_running_failed", errorFields(error));
+    } finally {
+      counting = false;
+    }
+  };
+  const runningTimer = setInterval(() => void checkRunning(), everyMs("PRISM_DESKTOP_RUNNING_MS", RUNNING_MS));
+  runningTimer.unref();
 
   async function answer(line: string) {
     let message: unknown;
@@ -214,7 +239,10 @@ export async function runDesktopEntry() {
   }
 
   if (quitAsked) quit();
-  else await send({ type: "ready", url: root, release: version });
+  else {
+    await send({ type: "ready", url: root, release: version });
+    void checkRunning();
+  }
 
   // Messages are answered one at a time, in the order they came, so each answer follows the one before it.
   let queue: Promise<unknown> = Promise.resolve();

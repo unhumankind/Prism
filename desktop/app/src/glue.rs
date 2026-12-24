@@ -1,6 +1,6 @@
 //! Carries out the shell's effects, on a thread of its own: Tauri hands each call to the main thread, which must not wait for itself.
 
-use prism_desktop_core::{route, Effect, Event, MenuItem, MenuState, Notice, PendingQuit, QuitAnswer, Route, Settings, Shell};
+use prism_desktop_core::{route, show_script, Activity, Effect, Event, MenuItem, MenuState, Notice, PendingQuit, QuitAnswer, Route, Settings, Shell};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
-use tauri::menu::{CheckMenuItem, Menu, MenuItem as Item, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem as Item, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -22,8 +22,14 @@ use tauri_plugin_opener::OpenerExt;
 pub const WINDOW: &str = "main";
 const TRAY: &str = "tray";
 const PLACE: &str = "place";
-const MENU: [(&str, MenuItem); 4] =
-    [("open", MenuItem::Open), ("start-at-login", MenuItem::StartAtLogin), ("quit", MenuItem::Quit), ("start-server", MenuItem::StartServer)];
+const MENU: [(&str, MenuItem); 6] = [
+    ("waiting", MenuItem::Waiting),
+    ("running", MenuItem::Running),
+    ("open", MenuItem::Open),
+    ("settings", MenuItem::Settings),
+    ("quit", MenuItem::Quit),
+    ("start-server", MenuItem::StartServer),
+];
 
 #[cfg(target_os = "macos")]
 const DOCK_ICON_SETTLES: Duration = Duration::from_millis(1200);
@@ -79,6 +85,8 @@ pub struct Glue {
     /// The open window's URL when it was last read, for a window that goes without being asked.
     window_url: Option<String>,
     entry: Option<ChildStdin>,
+    /// What the tray menu shows now.
+    menu: Option<(MenuState, Activity)>,
     /// The platform's request to quit, which macOS holds a log-out for until it is answered.
     pending: PendingQuit,
     exiting: bool,
@@ -99,6 +107,7 @@ impl Glue {
             root: Arc::default(),
             window_url: None,
             entry: None,
+            menu: None,
             pending: PendingQuit::default(),
             exiting: false,
             #[cfg(target_os = "macos")]
@@ -129,6 +138,12 @@ impl Glue {
                 if event == Event::PlatformQuit {
                     self.pending.asked();
                 }
+                // Settings opens over the page that the window shows now.
+                if event == Event::Menu(MenuItem::Settings) {
+                    if let Some(url) = self.read_window_url() {
+                        self.handle(Event::WindowAt { url });
+                    }
+                }
                 self.handle(event);
             }
             Input::Line(line) => {
@@ -155,6 +170,10 @@ impl Glue {
         }
         for effect in effects {
             self.carry_out(effect);
+        }
+        if let Some((state, _)) = self.menu.as_ref().filter(|(_, activity)| activity != self.shell.activity()) {
+            let state = state.clone();
+            self.carry_out(Effect::Menu(state));
         }
     }
 
@@ -248,7 +267,7 @@ impl Glue {
         }
         let url = Url::parse(url)?;
         if let Some(window) = self.window() {
-            window.navigate(url)?;
+            window.eval(show_script(url.as_str()))?;
             return focus(&window);
         }
         let (app, root) = (self.app.clone(), self.root.clone());
@@ -333,10 +352,11 @@ impl Glue {
         }
     }
 
-    fn show_menu(&self, state: MenuState) -> Result<(), Failure> {
-        let app = self.app.clone();
+    fn show_menu(&mut self, state: MenuState) -> Result<(), Failure> {
+        let (app, activity) = (self.app.clone(), self.shell.activity().clone());
+        self.menu = Some((state.clone(), activity.clone()));
         self.app.run_on_main_thread(move || {
-            if let Err(error) = draw_menu(&app, &state) {
+            if let Err(error) = draw_menu(&app, &state, &activity) {
                 eprintln!("prism-desktop: the tray menu: {error}");
             }
         })?;
@@ -402,11 +422,22 @@ fn stays(app: &AppHandle, url: &str, root: &Mutex<String>) -> bool {
 }
 
 /// Draws the tray item's menu, and the item itself the first time.
-fn draw_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<()> {
+fn draw_menu(app: &AppHandle, state: &MenuState, activity: &Activity) -> tauri::Result<()> {
     let item = |choice, text: &str| Item::with_id(app, menu_id(choice), text, true, None::<&str>);
     let menu = Menu::new(app)?;
+    let lines = [(MenuItem::Waiting, activity.waiting()), (MenuItem::Running, activity.running())];
+    for (choice, text) in &lines {
+        if let Some(text) = text {
+            menu.append(&item(*choice, text)?)?;
+        }
+    }
+    if lines.iter().any(|(_, text)| text.is_some()) {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     menu.append(&item(MenuItem::Open, "Open Prism")?)?;
-    menu.append(&CheckMenuItem::with_id(app, menu_id(MenuItem::StartAtLogin), "Start at login", true, state.open_at_login, None::<&str>)?)?;
+    if !state.start_server {
+        menu.append(&item(MenuItem::Settings, "Settings…")?)?;
+    }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&item(MenuItem::Quit, "Quit Prism")?)?;
     if state.status.is_some() || state.start_server {

@@ -1,5 +1,5 @@
 // The Prism desktop app on the review page: its Settings section, with start at login, its release, and Quit Prism…, and the dialog that asks
-// before Prism quits, which the desktop app opens at `?desktop=quit`. Only a server that the desktop app started has the routes behind
+// before Prism quits, which the desktop app opens at `?desktop=quit`, as it opens Settings at `?desktop=settings`. Only a server that the desktop app started has the routes behind
 // them, so on any other server the page shows none of this.
 import { escapeHtml } from "./util.js";
 
@@ -43,7 +43,7 @@ export function sessionRow(session: any, now = Date.now()) {
  * Runs the desktop app's parts of the page. request(route, options) fetches a route of the app's root and resolves to its response, toast
  * shows a message, and onFound runs once the page learns that the desktop app started its server.
  */
-export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFound }: any) {
+export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFound, openSettings }: any) {
   const part = (id: string) => document.getElementById(id) as any;
   const login = part("settings-desktop-login");
   const dialog = part("quit-dialog");
@@ -183,19 +183,36 @@ export function createDesktopApp({ request, writeHeaders, canWrite, toast, onFou
   });
   part("quit-dialog-keep").addEventListener("click", () => dialog.close());
   confirm.addEventListener("click", () => void quit());
-  // However the dialog closes, the address stops asking for it, so a reload does not ask again.
-  dialog.addEventListener("prism-close", (event: any) => {
+  function leaveAddress() {
     const url = new URL(location.href);
-    if (event.target !== dialog || !url.searchParams.has("desktop")) return;
+    if (!url.searchParams.has("desktop")) return;
     url.searchParams.delete("desktop");
     history.replaceState(history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  }
+  // However the dialog closes, the address stops asking for it, so a reload does not ask again.
+  dialog.addEventListener("prism-close", (event: any) => {
+    if (event.target === dialog) leaveAddress();
   });
+
+  /** Opens what a `desktop` address parameter names: the quit dialog or Settings. Answers whether it names one of them. */
+  function openNamed(name: string | null) {
+    if (name === "quit") void openQuit();
+    else if (name === "settings") openSettings();
+    else return false;
+    return true;
+  }
 
   return {
     refresh,
     /** Whether the desktop app started this server, as far as the page has read. */
     found: () => answer !== null,
-    /** Reads the desktop app's state as the page loads, and asks whether to quit when the address says so. */
-    start: () => new URLSearchParams(location.search).get("desktop") === "quit" ? openQuit() : refresh()
+    openNamed,
+    /** Reads the desktop app's state as the page loads, and opens what the address asks for. */
+    start: () => {
+      const name = new URLSearchParams(location.search).get("desktop");
+      // Settings is shown once, so the address leaves it at once and the place that the desktop app keeps never names it.
+      if (name === "settings") leaveAddress();
+      if (!openNamed(name)) void refresh();
+    }
   };
 }
