@@ -77,8 +77,7 @@ test("clause 81: a gate is answered from the keyboard alone", { skip }, async (c
   const browser = await launch(context);
   const page = await openPage(browser, opened.at(-1));
   await waitForView(page);
-  // The list's Mine and Everyone switch is a radio group too, and shows only where Git names a person, so the question's own choice is found by its element.
-  const choice = page.locator("#artifact prism-choice").first();
+  const choice = page.locator("#artifact").getByRole("radiogroup", { name: "Your answer" });
   await choice.getByRole("radio").first().focus();
   await page.keyboard.press("Space");
   let sent = false;
@@ -154,7 +153,7 @@ test("clauses 77, 79: the slice page shows its lifecycle, claim, and sub-tabs, a
   assert.match(steps[0], /done/i, "requirements are done");
   const tabs = view.getByRole("tablist", { name: "Slice" });
   // A tab may end with its count, such as the review ledger's open findings or the slice folder's files.
-  assert.deepEqual((await tabs.getByRole("tab").allInnerTexts()).map((text) => text.trim().replace(/\s+\d+$/, "")), ["Requirements", "Design", "Views", "Verification", "Review", "Files"]);
+  assert.deepEqual((await tabs.getByRole("tab").allInnerTexts()).map((text) => text.trim().replace(/\s+\d+$/, "")), ["Inbox", "Requirements", "Design", "Views", "Verification", "Review", "Files"]);
   const bar = page.locator("#page-bar");
   assert.equal(await bar.getByRole("button", { name: "Copy link", exact: true }).count(), 1);
   const side = bar.getByRole("button", { name: "Side panel", exact: true });
