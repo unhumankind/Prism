@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { PLUGIN_ROOT, pluginVersion } from "./plugin-root.mjs";
-import { alignHarnesses, harnessEnvironment, harnessOf, harnessOfPluginFolder, type HarnessEntry, listHarnesses, resultOf } from "./review/harness-plugins.mjs";
+import { alignHarnesses, harnessEnvironment, HARNESSES, harnessOf, harnessOfPluginFolder, type HarnessEntry, listHarnesses, resultOf } from "./review/harness-plugins.mjs";
 import { reviewAppDirectory } from "./review/review-app-discovery.mjs";
 import { inCloudSession } from "./session/claude-account.mjs";
 import { resolveDefinition } from "./session/launch-hosts.mjs";
@@ -315,49 +315,87 @@ export async function runReleaseUpdate({ env = process.env, now = () => new Date
 
 const PREVIEW_REASON = "This Prism runs a preview, which only the channel switch changes.";
 const CLOUD_REASON = "This Prism runs in a cloud session, where Prism updates its harness on its own or not at all.";
-const desktopReason = (newer: string) => `The Prism desktop app started your personal Prism server, so update the desktop app to release ${newer}; it then offers to align your plugins.`;
+const desktopReason = (newer: string) => `The Prism desktop app started your personal Prism server, so update the desktop app to release ${newer} with these steps; it then offers to align your plugins.`;
 
-/**
- * Whether the personal server offers Update: only the server that a plugin started, of a stable release, outside a cloud session, with a
- * newer release; otherwise the first reason that applies, or null when there is simply no newer release.
- */
-export function updateOffer({ running, newer, startedBy, env = process.env }: { running: string | null; newer: string | null; startedBy: string; env?: NodeJS.ProcessEnv }) {
-  if (!isStable(running)) return { offered: false, reason: PREVIEW_REASON };
-  if (newer === null) return { offered: false, reason: null };
-  if (startedBy !== "plugin") return { offered: false, reason: desktopReason(newer) };
-  if (inCloudSession(env)) return { offered: false, reason: CLOUD_REASON };
-  return { offered: true, reason: null };
+/** The steps of the desktop app guide that replace the app with a build of release `release`, for the platform and processor of this machine. */
+export function desktopUpdateSteps(release: string, platform: NodeJS.Platform = process.platform, processor: string = process.arch) {
+  const arch = processor === "arm64" ? "arm64" : "x64";
+  const mac = platform === "darwin";
+  const windows = platform === "win32";
+  return [
+    `In your checkout of Prism, run git fetch --tags and git checkout prism--v${release}.`,
+    "Build the desktop app there with npm ci --prefix scripts/native-build --ignore-scripts, npm ci --prefix src/native-runtime --ignore-scripts, npm ci --prefix desktop --ignore-scripts, npm run build:native, and npm run build:desktop.",
+    `Let your launched sessions end, then choose Quit Prism in the ${mac ? "menu bar item" : "tray item"}.`,
+    mac ? `Open dist/desktop/Prism-${release}-darwin-${arch}.dmg and drag Prism to Applications over the old app.`
+      : windows ? `Run dist\\desktop\\Prism-${release}-win32-x64.exe.`
+      : `Install the new build with sudo apt-get install --reinstall ./dist/desktop/Prism-${release}-linux-${arch}.deb.`,
+    mac ? "Open Prism from Applications." : windows ? "Open Prism from the Start menu." : "Open Prism from your applications menu, or run prism-desktop."
+  ];
 }
 
-/** The record of an update in the application folder: the release it left, that release's store format, the release it went to, and the harnesses that updated. */
-export interface UpdateRecord { schemaVersion: 1; from: string; to: string; fromStoreFormat: number; harnesses: string[]; at: string; declined: string | null }
+/** A harness that an update to the release left failed, with the reason recorded for it. */
+export interface RetryHarness { id: string; name: string; failure: string }
 
-/** The record of the last update, or null when it is missing or unreadable. */
+/** The harnesses, in list order, that the update to `release` that `record` holds left failed, while no going back declined it. */
+export function failedHarnesses(record: UpdateRecord | null, release: string | null): RetryHarness[] {
+  if (record === null || release === null || record.to !== release || record.declined !== null) return [];
+  return HARNESSES.filter(({ id }) => Object.hasOwn(record.failed, id)).map(({ id, name }) => ({ id, name, failure: record.failed[id] }));
+}
+
+/**
+ * The Update that the personal server offers, for the update's release: the newer release; else, on the server that a plugin started, its
+ * own release while the update to it left a harness failed, so that harness can be retried after the server moved; else none. It is
+ * offered only on the server that a plugin started, of a stable release, outside a cloud session; otherwise it says the first reason that
+ * applies, or none when there is no release to update to, and a server the desktop app started names the steps that update the desktop app.
+ */
+export function updateOffer({ running, newer, startedBy, record = null, env = process.env, platform = process.platform, processor = process.arch }: { running: string | null; newer: string | null; startedBy: string; record?: UpdateRecord | null; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; processor?: string }) {
+  const own = startedBy === "plugin";
+  const release = newer ?? (own && isStable(running) && failedHarnesses(record, running).length > 0 ? running : null);
+  const declined = { offered: false, release, retry: [] as RetryHarness[], steps: [] as string[] };
+  if (!isStable(running)) return { ...declined, reason: PREVIEW_REASON };
+  if (release === null) return { ...declined, reason: null };
+  if (!own) return { ...declined, reason: desktopReason(release), steps: newer === null ? [] : desktopUpdateSteps(newer, platform, processor) };
+  if (inCloudSession(env)) return { ...declined, reason: CLOUD_REASON };
+  return { offered: true, reason: null, release, retry: failedHarnesses(record, release), steps: [] as string[] };
+}
+
+/**
+ * The record of an update in the application folder: the release it left, that release's store format, the release it went to, the
+ * harnesses that updated, and the reason each harness whose latest change toward that release failed.
+ */
+export interface UpdateRecord { schemaVersion: 1; from: string; to: string; fromStoreFormat: number; harnesses: string[]; failed: Record<string, string>; at: string; declined: string | null }
+
+/** The record of the last update, or null when it is missing or unreadable; a record without failed reads as failing no harness. */
 export async function readUpdateRecord(directory: string): Promise<UpdateRecord | null> {
   try {
     const value = JSON.parse(await readFile(path.join(directory, UPDATE_FILE), "utf8"));
     if (!isObject(value) || value.schemaVersion !== SCHEMA_VERSION || !isStable(value.from) || !isStable(value.to) || !Number.isSafeInteger(value.fromStoreFormat)) return null;
     const harnesses = Array.isArray(value.harnesses) ? value.harnesses.filter((id: unknown): id is string => typeof id === "string") : [];
-    return { schemaVersion: SCHEMA_VERSION, from: value.from, to: value.to, fromStoreFormat: value.fromStoreFormat, harnesses, at: typeof value.at === "string" ? value.at : "", declined: isStable(value.declined) ? value.declined : null };
+    const failed = Object.fromEntries(Object.entries(isObject(value.failed) ? value.failed : {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    return { schemaVersion: SCHEMA_VERSION, from: value.from, to: value.to, fromStoreFormat: value.fromStoreFormat, harnesses, failed, at: typeof value.at === "string" ? value.at : "", declined: isStable(value.declined) ? value.declined : null };
   } catch {
     return null;
   }
 }
 
 /**
- * Writes the record of an update from `from` to `to`, private to the person, adding `harnesses` to those that an earlier update or retry to
- * the same release recorded; an update to another release starts a new record.
+ * Writes the record of an update from `from` to `to`, private to the person. An update or retry to the `to` of a record that no going back
+ * declined keeps its `from` and `fromStoreFormat`, adds each harness in `harnesses` and drops it from `failed`, drops each in `cleared` from
+ * `failed`, and adds each of `failed` with its reason; an update to another release starts a new record.
  */
-export async function recordUpdate(directory: string, { from, to, harnesses, now = new Date() }: { from: string; to: string; harnesses: string[]; now?: Date }) {
+export async function recordUpdate(directory: string, { from, to, harnesses = [], failed = {}, cleared = [], now = new Date() }: { from: string; to: string; harnesses?: string[]; failed?: Record<string, string>; cleared?: string[]; now?: Date }) {
   const previous = await readUpdateRecord(directory);
-  const same = previous !== null && previous.to === to && previous.from === from;
+  const same = previous !== null && previous.to === to && previous.declined === null;
   const kept = same ? previous.harnesses : [];
+  const dropped = new Set([...harnesses, ...cleared]);
+  const keptFailed = Object.fromEntries(Object.entries(same ? previous.failed : {}).filter(([id]) => !dropped.has(id)));
   const record: UpdateRecord = {
     schemaVersion: SCHEMA_VERSION,
-    from,
+    from: same ? previous.from : from,
     to,
     fromStoreFormat: same ? previous.fromStoreFormat : STORE_FORMAT,
     harnesses: [...kept, ...harnesses.filter((id) => !kept.includes(id))],
+    failed: { ...keptFailed, ...failed },
     at: now.toISOString(),
     declined: null
   };

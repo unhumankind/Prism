@@ -58,7 +58,7 @@ import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from
 import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
 import { confirmHarnessChange, confirmHarnessUpdate, harnessChangeText, harnessUpdateText } from "../session/launch-confirmation.mjs";
 import { LaunchError } from "../session/launch-records.mjs";
-import { declinedRelease, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, planUpdate, readReleaseCheck, recordUpdate, releaseLockHeld, releaseUpdatesSetting, remainingSteps, updateOffer, updateResult, withReleaseLock } from "../release-updates.mjs";
+import { declinedRelease, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, planUpdate, readReleaseCheck, readUpdateRecord, recordUpdate, releaseLockHeld, releaseUpdatesSetting, remainingSteps, updateOffer, updateResult, withReleaseLock } from "../release-updates.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -615,7 +615,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
     const record = await readReleaseCheck(directory);
     const newer = setting === "off" ? null : newerRelease({ latest: record?.latest ?? null, running: serverRelease(), declined: await declinedRelease(directory) });
-    const update = updateOffer({ running: serverRelease(), newer, startedBy, env: process.env });
+    const update = updateOffer({ running: serverRelease(), newer, startedBy, record: await readUpdateRecord(directory), env: process.env });
     return { release: serverRelease(), setting, settingSource: source, checkedAt: record?.checkedAt ?? null, newer, failure: record?.failure ?? null, update, back: null };
   }
 
@@ -698,9 +698,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
   }
 
-  // Update installs the newer release into the harnesses the request names, or every harness with the Prism plugin, after one confirmation
-  // outside the browser; each harness changes as an alignment changes it, a failure does not stop the next, and a retry names the harness
-  // that failed. It holds the machine's release lock, so no background install runs beside it.
+  // Update installs the update's release into the harnesses the request names, or by default every harness with the Prism plugin, after
+  // one confirmation outside the browser; each harness changes as an alignment changes it, a failure does not stop the next, and a retry
+  // names the harness that failed. After the server moved to the release of an update that left harnesses failed, the update's release is
+  // the server's own and only those harnesses are retried. It holds the machine's release lock, so no background install runs beside it.
   async function updateHarnessPlugins(request: any, response: any) {
     if (refuseChange(request, response)) return;
     let body;
@@ -715,15 +716,21 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       sendJson(response, 409, { code: "update_not_offered", message: listing.update.reason ?? "Prism has no newer release to update to." });
       return;
     }
-    if (body.release !== listing.newer) {
-      sendJson(response, 409, { code: "release_changed", message: `The newer release is ${listing.newer}, not release ${body.release}; read the release again.` });
+    const release = listing.update.release!;
+    if (body.release !== release) {
+      sendJson(response, 409, { code: "release_changed", message: `Prism updates to release ${release}, not release ${body.release}; read the release again.` });
       return;
     }
-    const release = listing.newer!;
-    const ids: string[] | null = body.harnesses === undefined ? null : [...new Set<string>(body.harnesses)];
+    const retrying = release === serverRelease();
+    const failed = listing.update.retry.map(({ id }) => id);
+    const ids: string[] | null = body.harnesses === undefined ? (retrying ? failed : null) : [...new Set<string>(body.harnesses)];
     const unknown = ids?.find((id) => !harnessOf(id));
     if (unknown !== undefined) {
       sendJson(response, 400, { code: "unknown_harness", message: `Prism knows no harness ${unknown}.` });
+      return;
+    }
+    if (retrying && ids!.some((id) => !failed.includes(id))) {
+      sendJson(response, 409, { code: "harness_not_failed", message: `Prism retries only the harnesses that the update to release ${release} left failed.` });
       return;
     }
     // Checked and taken with no await between, so two requests never both change harnesses.
@@ -738,6 +745,9 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         const entries = await listHarnesses({ release, directory, env });
         const plan = planUpdate(entries, release, ids);
         const changing = plan.filter((item) => item.kind === "change");
+        // A harness that already has the release no longer waits for a retry toward it.
+        const cleared = plan.filter((item) => item.kind === "current").map(({ entry }) => entry.id);
+        if (changing.length === 0 && retrying && cleared.length > 0) await recordUpdate(directory, { from: serverRelease(), to: release, cleared });
         if (changing.length > 0) {
           const text = harnessUpdateText({
             release,
@@ -750,7 +760,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
             if (!(error instanceof LaunchError)) throw error;
             return { status: 409, body: { code: error.code, message: error.message } };
           }
-          await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: [] });
+          await recordUpdate(directory, { from: serverRelease(), to: release, cleared });
         }
         // Each harness that updated is recorded at once, so the record names it even when this server moves or stops before the last change ends.
         const changed = new Map<string, ReturnType<typeof updateResult>>();
@@ -760,6 +770,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
           const result = updateResult(item, outcome ?? null, after, release);
           changed.set(item.entry.id, result);
           if (result.outcome === "updated") await recordUpdate(directory, { from: serverRelease(), to: release, harnesses: [result.id] });
+          else await recordUpdate(directory, { from: serverRelease(), to: release, failed: { [result.id]: result.message } });
         }
         const results = plan.map((item) => changed.get(item.entry.id) ?? updateResult(item, null, undefined, release));
         return { status: 200, body: { results } };
