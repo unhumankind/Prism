@@ -1,0 +1,18 @@
+name: Rehearse the release's Mac checks
+
+# Temporary: removed before this branch is reviewed. Checks the published 0.51.0 and publishes nothing.
+on:
+  push:
+    branches: [claude/project-thread-cme0tu]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: "Rehearsal: verify on Macs"
+    uses: ./.github/workflows/verify-mac.yml
+    with:
+      source_ref: ${{ github.sha }}
+      package_ref: prism--v0.51.0
+      package_sha: 6152f4f365afb1e36e573193d730955eac4d0ec3
