@@ -1,8 +1,10 @@
 //! The desktop shell's policy and behavior, which need no window and no process: the shell's own settings file, where a URL opens, the
 //! place a window shows, which waiting items notify, and in [`Shell`] what each platform event asks of the platform.
 
+mod quit;
 mod shell;
 
+pub use quit::{PendingQuit, QuitAnswer};
 pub use shell::{Effect, Event, Launch, MenuItem, MenuState, Shell};
 
 use serde::Deserialize;
@@ -77,8 +79,7 @@ pub fn route(url: &str, root: &str) -> Route {
 /// A URL outside the server and the quit dialog's have none, so the shell never opens a window at them again.
 pub fn place_of(url: &str, root: &str) -> Option<String> {
     let (url, root) = (Url::parse(url).ok()?, Url::parse(root).ok()?);
-    // The server moves `?desktop=quit` below the workspace it opens, so the quit place is known by its query and not by its path.
-    if !inside(&url, &root) || url.query_pairs().any(|(name, value)| name == "desktop" && value == "quit") {
+    if !inside(&url, &root) || is_quit_place(&url) {
         return None;
     }
     let path = &url.path()[root.path().len()..];
@@ -86,6 +87,25 @@ pub fn place_of(url: &str, root: &str) -> Option<String> {
         Some(query) => format!("{path}?{query}"),
         None => path.into(),
     })
+}
+
+/// Whether a URL of the server shows the quit dialog, which asks about running sessions.
+pub fn asks_to_quit(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| is_quit_place(&url))
+}
+
+// The server moves `?desktop=quit` below the workspace it opens, so the quit place is known by its query and not by its path.
+fn is_quit_place(url: &Url) -> bool {
+    url.query_pairs().any(|(name, value)| name == "desktop" && value == "quit")
+}
+
+/// Creates a folder that only its owner can enter, and makes one that is there already such a folder.
+#[cfg(unix)]
+pub fn private_folder(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    const OWNER: u32 = 0o700;
+    fs::DirBuilder::new().recursive(true).mode(OWNER).create(folder)?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(OWNER))
 }
 
 // Parsing has resolved the dot segments of both paths, also percent-encoded ones, so a path cannot leave the root it starts with.

@@ -103,7 +103,16 @@ fn run(context: Context, bundle: Bundle) -> Result<(), String> {
     let second = send.clone();
     let menu = send.clone();
     let window = send.clone();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Tauri takes APPIMAGE for the app's own path, also when it comes from the AppImage that started this app, such as a terminal. Prism
+    // ships none, so Tauri gets the environment without it, while the entry still gets the app's own environment unchanged.
+    #[cfg(target_os = "linux")]
+    let builder = {
+        let mut env = Env::default();
+        (env.appimage, env.appdir) = (None, None);
+        builder.manage(env)
+    };
+    let app = builder
         // First, so a second start hands over before it does anything else.
         .plugin(tauri_plugin_single_instance::init(move |_, _, _| second(Input::Event(Event::SecondInstance))))
         .plugin(tauri_plugin_notification::init())

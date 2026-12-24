@@ -1,6 +1,6 @@
 //! Carries out the shell's effects, on a thread of its own: Tauri hands each call to the main thread, which must not wait for itself.
 
-use prism_desktop_core::{route, Effect, Event, MenuItem, MenuState, Notice, Route, Settings, Shell};
+use prism_desktop_core::{route, Effect, Event, MenuItem, MenuState, Notice, PendingQuit, QuitAnswer, Route, Settings, Shell};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -71,12 +71,14 @@ pub struct Glue {
     /// The open window's URL when it was last read, for a window that goes without being asked.
     window_url: Option<String>,
     entry: Option<ChildStdin>,
+    /// The platform's request to quit, which macOS holds a log-out for until it is answered.
+    pending: PendingQuit,
     exiting: bool,
 }
 
 impl Glue {
     pub fn new(app: AppHandle, shell: Shell, settings: PathBuf, sender: Sender<Input>, receiver: Receiver<Input>) -> Glue {
-        Glue { app, shell, settings, sender, receiver, waiting: VecDeque::new(), root: Arc::default(), window_url: None, entry: None, exiting: false }
+        Glue { app, shell, settings, sender, receiver, waiting: VecDeque::new(), root: Arc::default(), window_url: None, entry: None, pending: PendingQuit::default(), exiting: false }
     }
 
     pub fn run(mut self) {
@@ -96,7 +98,12 @@ impl Glue {
 
     fn take(&mut self, input: Input) {
         match input {
-            Input::Event(event) => self.handle(event),
+            Input::Event(event) => {
+                if event == Event::PlatformQuit {
+                    self.pending.asked();
+                }
+                self.handle(event);
+            }
             Input::Line(line) => {
                 if let Some(url) = self.read_window_url() {
                     self.handle(Event::WindowAt { url });
@@ -123,6 +130,12 @@ impl Glue {
     }
 
     fn carry_out(&mut self, effect: Effect) {
+        let answer = self.pending.answer(&effect);
+        match answer {
+            Some(QuitAnswer::Stay) => answer_platform(false),
+            Some(QuitAnswer::AskAgain) => self.waiting.push_back(Input::Event(Event::PlatformQuit)),
+            Some(QuitAnswer::Go) | None => {}
+        }
         let done = match effect {
             Effect::Spawn { program, args, cwd } => self.spawn(&program, &args, &cwd),
             Effect::Send(message) => self.send(&message),
@@ -134,7 +147,12 @@ impl Glue {
             Effect::Notify(notice) => self.notify(notice),
             Effect::Exit => {
                 self.exiting = true;
-                self.app.exit(0);
+                // The platform that asked ends the app itself once it hears the answer, and then goes on with what it asked for.
+                if answer == Some(QuitAnswer::Go) {
+                    answer_platform(true);
+                } else {
+                    self.app.exit(0);
+                }
                 Ok(())
             }
         };
@@ -207,8 +225,13 @@ impl Glue {
         let in_window = move |url: &Url| stays(&app, url.as_str(), &root);
         let (sender, new_window) = (self.sender.clone(), in_window.clone());
         self.window_url = Some(url.to_string());
+        let data = self.app.path().app_local_data_dir()?;
+        // The web view keeps each address it loads there, the server's secret one among them, in files that other accounts can read.
+        #[cfg(target_os = "linux")]
+        prism_desktop_core::private_folder(&data).map_err(|error| format!("{}: {error}", data.display()))?;
         WebviewWindowBuilder::new(&self.app, WINDOW, WebviewUrl::External(url))
             .title("Prism")
+            .data_directory(data)
             .inner_size(1280.0, 860.0)
             .min_inner_size(480.0, 360.0)
             // The page takes dropped files and moves items itself, as it does in a browser.
@@ -276,6 +299,14 @@ impl Glue {
         self.app.notification().builder().title(notice.title).body(notice.body).extra(PLACE, notice.place).show()?;
         Ok(())
     }
+}
+
+/// Answers the platform's request to quit. Only macOS waits for an answer.
+fn answer_platform(quits: bool) {
+    #[cfg(target_os = "macos")]
+    crate::macos::answer_termination(quits);
+    #[cfg(not(target_os = "macos"))]
+    let _ = quits;
 }
 
 fn focus(window: &WebviewWindow) -> Result<(), Failure> {
