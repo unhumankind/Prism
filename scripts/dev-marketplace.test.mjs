@@ -17,7 +17,7 @@ test("the development marketplace serves the checkout under the published plugin
   assert.deepEqual(await read(path.join(directory, "prism/mcp_config.json")), await read(path.join(checkout, "mcp_config.json")));
   assert.deepEqual(await read(path.join(directory, "prism/hooks.json")), await read(path.join(checkout, "hooks.json")));
   assert.ok(existsSync(path.join(directory, "prism/hooks/hooks.json")));
-  assert.ok(!existsSync(path.join(directory, "prism/.git")));
+  for (const left of [".git", "dist/native", "dist/desktop", "desktop/target"]) assert.ok(!existsSync(path.join(directory, "prism", left)), left);
   const skillLink = path.join(directory, "prism/.claude/skills/add-dependency");
   if (existsSync(skillLink) && (await lstat(skillLink)).isSymbolicLink()) {
     assert.ok(!path.isAbsolute(await readlink(skillLink)), "copied symlinks stay relative inside the marketplace");
