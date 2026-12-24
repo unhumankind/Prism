@@ -1,0 +1,22 @@
+name: Rehearse a stranded job
+
+# Temporary: removed before this branch is reviewed. One job on the version that is short of machines, and one that waits for it.
+on:
+  push:
+    branches: [claude/project-thread-cme0tu]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & test (macOS arm64)
+    runs-on: macos-15
+    steps:
+      - run: sw_vers
+  after:
+    name: After it
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
