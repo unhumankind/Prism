@@ -11,6 +11,7 @@ import { configureStoreGit, storePathsWritten, storeSynced } from "./store-reads
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { CHANNEL_FILE, pluginChannel, previewBranchForm, previewBranchPattern } from "../channel.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
 import { STORE_PROTOCOLS, withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -786,6 +787,7 @@ export async function commitStoreFiles(base: any, { message, files }: any) {
   return withFileLock(syncPath(base, "sync"), async () => {
     const top = await git(base, ["rev-parse", "--show-toplevel"]);
     if (!top.ok || path.resolve(top.text) !== path.resolve(base) || await gitTooOld()) return false;
+    if (await previewBranchRefusal(base)) return false;
     const run = { own: { message, files: new Set(files) }, lockTried: true };
     return commitLocal(base, await identity(base), run);
   }, undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
@@ -2243,10 +2245,31 @@ async function pushBranch(base: string, remote: any, destination: string, { setU
   return result;
 }
 
+/**
+ * In a preview, the status of a sync that must not run because the clone is not on the preview branch of the channel's pull request, or tracks another branch; null where the sync may run.
+ * The refused sync commits, fetches, merges, and pushes nothing, and the record files written stay on disk.
+ */
+async function previewBranchRefusal(base: string) {
+  const channel = pluginChannel();
+  if (channel.channel !== "preview") return null;
+  const form = previewBranchForm(channel.pullRequest);
+  const refuse = (found: string) => ({ state: "preview_branch_required", message: `This Prism is a preview, which syncs a store clone only on its branch ${form}, and ${found}, so nothing was committed, fetched, merged, or pushed; the records written stay on disk.` });
+  if (channel.pullRequest === null) return refuse(`its ${CHANNEL_FILE} cannot be read`);
+  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  if (!branch) return refuse("the clone is on no branch");
+  if (!previewBranchPattern(channel.pullRequest).test(branch)) return refuse(`the clone is on the branch ${branch}`);
+  // The branch syncs to itself alone, so a clone that tracks another branch would merge or push the stable branch.
+  const upstream = await upstreamOf(base);
+  if (upstream && upstream.merge !== `refs/heads/${branch}`) return refuse(`the clone's branch ${branch} tracks ${upstream.merge.replace(/^refs\/heads\//, "")}`);
+  return null;
+}
+
 async function sync(base: string, options: any) {
   const top = await git(base, ["rev-parse", "--show-toplevel"]);
   if (top.missing) return writeStatus(base, { state: "not_a_repository", message: "Git is not available, so the record store is not synced." });
   if (!top.ok || path.resolve(top.text) !== path.resolve(base)) return writeStatus(base, { state: "not_a_repository", message: "The record store is not the top of a Git checkout, so it is not synced." });
+  const off = await previewBranchRefusal(base);
+  if (off) return writeStatus(base, off);
   const tooOld = await gitTooOld();
   if (tooOld) return writeStatus(base, { state: "git_failed", message: tooOld });
   const author = await identity(base);

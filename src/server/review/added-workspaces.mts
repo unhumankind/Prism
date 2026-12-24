@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import os from "node:os";
 import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
+import { inPreview } from "../channel.mjs";
 import { cloneAddedStore } from "../workflow/record-store-remote.mjs";
 import { localStoreChanges, moveUnderSyncLock, runGit, syncRecordStoreNow } from "../workflow/record-store-sync.mjs";
 import { firstRoadmapBytes, workspaceNameProblem } from "../workflow/roadmap.mjs";
@@ -197,6 +198,8 @@ export async function createAddedWorkspaces({ directory, storesDirectory = () =>
     if (create && (!remote || /^file:\/\//i.test(url))) throw fail(400, "url_invalid", NOT_A_SERVER);
     return serial(async () => {
       if (!remote || /^file:\/\//i.test(url)) {
+        // A preview runs unmerged code, so it never reads or writes the person's own folder store; it uses only the prepared clone of a store named by a Git remote.
+        if (inPreview()) throw fail(409, "store_unavailable", "This Prism is a preview of a pull request, which uses only the prepared clone of a record store named by a Git remote, so it adds no local folder as a store.");
         const identity = await folderStore(url);
         if (!identity) throw fail(400, "url_invalid", "That is no store address: give an HTTPS or SSH URL, a host:path address, or the absolute path of a folder.");
         await remember(identity, url, seenUrls);
