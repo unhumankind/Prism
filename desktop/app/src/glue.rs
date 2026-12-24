@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem as Item, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
@@ -23,6 +25,9 @@ const PLACE: &str = "place";
 const MENU: [(&str, MenuItem); 4] =
     [("open", MenuItem::Open), ("start-at-login", MenuItem::StartAtLogin), ("quit", MenuItem::Quit), ("start-server", MenuItem::StartServer)];
 
+#[cfg(target_os = "macos")]
+const DOCK_ICON_SETTLES: Duration = Duration::from_millis(1200);
+
 type Failure = Box<dyn std::error::Error>;
 
 /// What reaches the glue's thread.
@@ -35,6 +40,9 @@ pub enum Input {
     WindowGone,
     /// A page of the server that the window's page asked to open in another window.
     Show(String),
+    /// The Dock icon can go now, unless a window has opened since.
+    #[cfg(target_os = "macos")]
+    HideDockIcon,
 }
 
 /// The tray menu's choice with this id.
@@ -74,11 +82,28 @@ pub struct Glue {
     /// The platform's request to quit, which macOS holds a log-out for until it is answered.
     pending: PendingQuit,
     exiting: bool,
+    /// When the window last brought the Dock icon back.
+    #[cfg(target_os = "macos")]
+    dock_shown: Option<Instant>,
 }
 
 impl Glue {
     pub fn new(app: AppHandle, shell: Shell, settings: PathBuf, sender: Sender<Input>, receiver: Receiver<Input>) -> Glue {
-        Glue { app, shell, settings, sender, receiver, waiting: VecDeque::new(), root: Arc::default(), window_url: None, entry: None, pending: PendingQuit::default(), exiting: false }
+        Glue {
+            app,
+            shell,
+            settings,
+            sender,
+            receiver,
+            waiting: VecDeque::new(),
+            root: Arc::default(),
+            window_url: None,
+            entry: None,
+            pending: PendingQuit::default(),
+            exiting: false,
+            #[cfg(target_os = "macos")]
+            dock_shown: None,
+        }
     }
 
     pub fn run(mut self) {
@@ -115,6 +140,8 @@ impl Glue {
             Input::CloseWindow => self.close_window(),
             Input::WindowGone => self.window_gone(),
             Input::Show(url) => self.carry_out(Effect::ShowWindow { url }),
+            #[cfg(target_os = "macos")]
+            Input::HideDockIcon => self.hide_dock_icon(),
         }
     }
 
@@ -232,7 +259,9 @@ impl Glue {
         // The web view keeps each address it loads there, the server's secret one among them, in files that other accounts can read.
         #[cfg(target_os = "linux")]
         prism_desktop_core::private_folder(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-        WebviewWindowBuilder::new(&self.app, WINDOW, WebviewUrl::External(url))
+        #[cfg(target_os = "macos")]
+        self.show_dock_icon()?;
+        let window = WebviewWindowBuilder::new(&self.app, WINDOW, WebviewUrl::External(url))
             .title("Prism")
             .data_directory(data)
             .inner_size(1280.0, 860.0)
@@ -248,6 +277,10 @@ impl Glue {
             })
             .build()?;
         self.handle(Event::WindowOpened);
+        // An app that had no Dock icon is not the active one, so its window would open behind the others.
+        if cfg!(target_os = "macos") {
+            focus(&window)?;
+        }
         Ok(())
     }
 
@@ -269,6 +302,34 @@ impl Glue {
     fn window_gone(&mut self) {
         if let Some(url) = self.window_url.take() {
             self.handle(Event::WindowClosed { url });
+        }
+        #[cfg(target_os = "macos")]
+        self.hide_dock_icon();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn show_dock_icon(&mut self) -> Result<(), Failure> {
+        self.dock_shown = Some(Instant::now());
+        self.app.set_dock_visibility(true)?;
+        Ok(())
+    }
+
+    /// Leaves only the menu bar item while no window is open. Tauri ignores a request to hide the icon in the second after it was shown,
+    /// because macOS can then keep two of them, so an earlier one waits.
+    #[cfg(target_os = "macos")]
+    fn hide_dock_icon(&self) {
+        if self.window().is_some() {
+            return;
+        }
+        let wait = self.dock_shown.map_or(Duration::ZERO, |shown| DOCK_ICON_SETTLES.saturating_sub(shown.elapsed()));
+        if !wait.is_zero() {
+            let sender = self.sender.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let _ = sender.send(Input::HideDockIcon);
+            });
+        } else if let Err(error) = self.app.set_dock_visibility(false) {
+            eprintln!("prism-desktop: the Dock icon: {error}");
         }
     }
 

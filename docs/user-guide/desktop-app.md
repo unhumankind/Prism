@@ -104,7 +104,11 @@ If you replace or remove the app while a session runs, Prism can miss how that s
 ## Use the app
 
 Closing the window keeps Prism's server, your launched sessions, and the questions they wait on running.
-The item in the menu bar on macOS, or in the system tray on Windows and Linux, stays and offers:
+The item in the menu bar on macOS, or in the system tray on Windows and Linux, stays.
+On macOS, Prism shows its Dock icon only while its window is open, so without a window it is also missing from the app switcher.
+If the menu bar has no room for the item, open Prism again from **Applications** or Spotlight to get the window back.
+
+The item offers:
 
 - **Open Prism** opens the window at the place you last viewed.
 - **Start at login** starts Prism's server when you log in, with no window open; it is off until you turn it on, and Settings has the same switch under **Desktop app**.

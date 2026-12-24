@@ -132,6 +132,13 @@ fn run(context: Context, bundle: Bundle) -> Result<(), String> {
         })
         .build(context)
         .map_err(|error| error.to_string())?;
+    // An app that starts with no window, as at login, shows only its menu bar item from the first moment.
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        app.set_dock_visibility(!hidden);
+        app
+    };
     app.run(move |_, event| match event {
         // The last window closed, or the platform asks: only the shell's own exit, which carries a code, ends the app.
         RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
