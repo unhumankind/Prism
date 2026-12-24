@@ -87,7 +87,8 @@ async function prepareStore(store: StableClone, previewStores: string, pullReque
   }
   const work = path.join(previewStores, `.${store.name}.switch-${randomBytes(4).toString("hex")}`);
   try {
-    await git(previewStores, "clone", "-q", "--no-checkout", "--", store.origin, work);
+    // A preview clone keeps each record byte for byte, as Prism's own store clones do, whatever line-ending settings the person's Git has.
+    await git(previewStores, "clone", "-q", "--no-checkout", "--config", "core.autocrlf=false", "--config", "core.eol=lf", "--config", "core.longpaths=true", "--config", "core.symlinks=false", "--", store.origin, work);
     await git(work, "fetch", "-q", "origin");
     const tip = await storeTip(work, store.tracked);
     // A preview branch that an earlier switch to this pull request published keeps the preview's records, so it is taken up as it is.
