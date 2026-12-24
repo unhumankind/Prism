@@ -28,7 +28,7 @@ test("a job without a failed test shows its failure and error lines", () => {
 
 test("the report names the commit and run, gives each failed job its lines, and lists the jobs that show none", () => {
   const report = failureReport({
-    run: { head_sha: "0123456789abcdef", head_commit: { message: "fix: a change\n\nbody" }, run_number: 7, html_url: "https://example.invalid/run/7", run_attempt: 2 },
+    run: { name: "CI", head_sha: "0123456789abcdef", head_commit: { message: "fix: a change\n\nbody" }, run_number: 7, html_url: "https://example.invalid/run/7", run_attempt: 2 },
     jobs: [
       { name: "Tests (Windows, 1/4)", html_url: "https://example.invalid/job/1", conclusion: "failure", log },
       { name: "Static checks", html_url: "https://example.invalid/job/2", conclusion: "success" },

@@ -1,0 +1,25 @@
+name: Test the native runtime
+description: Installs, builds, and tests the native runtime from its sources on the runner. The checkout and Node.js come first.
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned build dependencies without scripts
+      shell: bash
+      run: |
+        npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+        npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+    - name: Build the runtime from TypeScript
+      shell: bash
+      run: npm run build:native
+    - name: Patch the embedded SDK
+      shell: bash
+      run: node dist/native-runtime/patch-codegraph.mjs "src/native-runtime/node_modules/@colbymchenry/codegraph-$(node -p 'process.platform + "-" + process.arch')/lib/dist"
+    - name: Stage native dependencies
+      shell: bash
+      run: npm run stage:native
+    - name: Test parsers, language relationships, and containment
+      shell: bash
+      run: |
+        node --liftoff-only --test --test-reporter=tap --test-timeout=120000 test/native-runtime/*.test.mjs
+        node --test --test-reporter=tap --test-timeout=120000 scripts/native-build/*.test.mjs test/server/native-semantics.test.mjs test/server/conservation.test.mjs

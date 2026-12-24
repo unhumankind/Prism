@@ -1,0 +1,73 @@
+name: Mac checks
+
+# The desktop app and the native runtime on a real Mac: for a pull request that changes either, and every night on main.
+# A pull request runs on an Intel Mac, because GitHub is often short of Apple silicon ones and cancels a job that gets none within about 15 minutes.
+# The night and each release (verify-mac.yml) cover Apple silicon.
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'scripts/build-desktop.mjs'
+      - 'scripts/desktop-mac-smoke.mjs'
+      - 'src/server/desktop/**'
+      - 'src/server/desktop-entry.mts'
+      - 'src/native-runtime/**'
+      - 'scripts/native-build/**'
+      - 'scripts/build-native-runtime.mjs'
+      - '.github/actions/test-native-runtime/**'
+      - '.github/workflows/mac-checks.yml'
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: ${{ github.event_name == 'pull_request' && 'Desktop app and runtime (macOS x64)' || 'Desktop app and runtime (macOS arm64)' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+
+      - uses: ./.github/actions/test-native-runtime
+      - name: Test the packaged runtime without external indexers
+        env:
+          PRISM_NATIVE_RELEASE_BASE: https://github.com/${{ github.repository }}/releases/download/unreleased
+        run: |
+          node scripts/build-native-runtime.mjs
+          node scripts/native-build/smoke.mjs dist/native
+          node scripts/native-build/mcp-smoke.mjs dist/native
+
+      # A failed runtime test leaves the desktop app still worth checking.
+      - name: Install the desktop build's tools
+        if: ${{ !cancelled() }}
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo --version
+          npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Test the desktop crates
+        if: ${{ !cancelled() }}
+        run: cargo test --manifest-path desktop/Cargo.toml --workspace --locked
+      - name: Build the desktop app
+        id: build
+        if: ${{ !cancelled() }}
+        run: npm run build:desktop
+      - name: Open the desktop app and quit it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/desktop-mac-smoke.mjs dist/desktop "$RUNNER_TEMP/screenshots"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: desktop-mac-screenshot
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore

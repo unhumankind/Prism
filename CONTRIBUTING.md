@@ -227,7 +227,7 @@ A test file that the pull request adds or edits runs on both systems whatever is
 The model-turn smoke test on the latest Codex runs only in the nightly and release runs, since its failures come from Codex releases rather than from a pull request.
 A browser failure on Windows in a file the pull request did not touch, or a failed whole-app check, therefore can show first on `main` or in the nightly run, which `Report main failures` records like any failure on `main`.
 Leave out the same files locally with `--skip browser`, `--skip ui-sweep`, or both, and keep some of them with `--keep`, as in `node scripts/test-shard.mjs --shard 2/8 --skip browser,ui-sweep --keep my-page-browser.test.mjs --list`.
-When `CI` fails on `main`, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
+When `CI` or `Mac checks` fails on `main`, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
 Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a `CI` attempt during the last seven days on a commit that later passed `CI`, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
@@ -264,6 +264,15 @@ node scripts/test-shard.mjs --desktop --list
 ```
 
 While you change the desktop shell's crate, `cargo test --manifest-path desktop/Cargo.toml` runs its own tests, which need only the Rust toolchain.
+
+### Checks on a real Mac
+
+Most of CI runs on Linux and Windows, because GitHub is often short of Apple silicon Macs and cancels a job that gets none within about 15 minutes.
+`Mac checks` (`mac-checks.yml`) tests the native runtime on a Mac, builds the desktop app there, opens it from its `.dmg`, waits for its window, and asks it to quit.
+It runs on an Intel Mac for a pull request that changes the desktop app or the native runtime, and on an Apple silicon Mac every night on `main`.
+Its `desktop-mac-screenshot` artifact shows the window it opened.
+A release adds one Apple silicon and one Intel job, which [Cutting a release](#cutting-a-release) describes.
+No check clicks the app's menu bar item or its notifications, or logs out of the Mac, so try those by hand when you change them.
 
 The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
 The run writes the table of the system it runs on: run the first command on Linux, and the second on Windows, with the concurrency that CI uses there.
@@ -524,7 +533,8 @@ ONNX Runtime stays pinned to `1.22.0` because the `1.30.0` package omits the Int
 `src/native-runtime/.npmrc` sets `install-links=true`, so npm copies the stub into `node_modules` instead of linking it, and the runtime archive contains a real directory.
 The smoke tests run the packaged Node helper without external executables.
 The MCP smoke test also checks native estimates, offline reuse, responsive discovery, and source changes.
-The release workflow builds and tests all five target platforms for the release pull request, and publishes nothing then.
+Packing compiles nothing for a machine, so CI packs both macOS archives on Linux, from the packages that `npm ci --os=darwin --cpu=arm64` (or `x64`) installs, with `node scripts/build-native-runtime.mjs --platform darwin-arm64` (or `darwin-x64`).
+The release workflow packs all five target platforms for the release pull request, tests the Linux and Windows ones, and publishes nothing then.
 After the merge it rebuilds the bundles from the release tag and uploads them, with the pinned model files, as assets of that release.
 Each release's package carries a manifest that names those assets, and its `modelMirror` points the runtime at the model files before it falls back to Hugging Face.
 No separate runtime release, publication branch, or manual manifest copy is involved.
@@ -533,7 +543,7 @@ An empty bundle manifest leaves semantic preparation unavailable and preserves l
 Use a host-owned `PRISM_NATIVE_ASSET_MANIFEST` path for local archive tests.
 Project files cannot select that manifest.
 
-Before a release becomes stable, CI runs the package's default manifest on all five platforms against the public assets.
+Before a release becomes stable, CI runs the package's default manifest on all five platforms, two of them Macs, against the public assets.
 Those checks include semantic discovery, retained receipts, and managed-addition readiness without a manifest override.
 Run `node scripts/native-build/mcp-smoke.mjs --default` to verify the manifest on `main` locally.
 
@@ -682,7 +692,7 @@ Anything you want to appear there belongs in a commit subject.
 
 The `Release readiness` status checks the pull request and publishes nothing.
 It refuses a version that is already tagged and a branch that does not contain `main`'s tip.
-It builds and tests the runtime on all five platforms and runs package validation.
+It packs the runtime of all five platforms, tests it on Linux and Windows, and runs package validation.
 It builds the release package and installs it in Claude Code and Codex through a catalog pinned to it, served from a local repository in place of GitHub.
 Wait for `Release readiness` to pass before you merge the release pull request.
 Release-please computes the version from commit prefixes, so the proposed version needs a review.
@@ -696,10 +706,11 @@ Both catalog entries on `main` pin the package tag and its commit, so a push to 
 After the merge, the release workflow publishes in this order, and each step runs only when the steps before it passed:
 
 1. Release-please tags the merge commit `v<version>` and creates a draft GitHub Release.
-2. CI validates the tagged commit, rebuilds the runtime bundles from it on all five platforms, and uploads them and the model files to the draft.
+2. CI validates the tagged commit, rebuilds the runtime bundles of all five platforms from it, and uploads them and the model files to the draft.
 3. CI builds the package with a runtime manifest that names those assets, commits it to the `package` line, and tags it.
-4. On all five platforms, CI installs the package from GitHub in Claude Code and Codex through a catalog pinned to it and calls a Prism tool through each host.
+4. On Linux and Windows, CI installs the package from GitHub in Claude Code and Codex through a catalog pinned to it and calls a Prism tool through each host.
 5. CI makes the Release a prerelease, which makes its assets public without making it the latest Release, and runs the package's default runtime from them on all five platforms.
+   The two Macs, one with Apple silicon and one with Intel, also install the package in both hosts and test the runtime here, so a fault that only a Mac shows appears at this step.
 6. CI makes the Release stable and latest.
 7. CI commits `chore: install <version>` to `main`, which pins both catalog entries to the package and sets `main`'s runtime manifest to the release's.
 
