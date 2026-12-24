@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,7 +35,8 @@ function executable(file: string) {
 
 /** The file that runs a program of PATH, as a shell finds it, or null. */
 export function findOnPath(program: string, env: NodeJS.ProcessEnv = process.env) {
-  const extensions = process.platform === "win32" ? ["", ...(env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
+  // Windows runs a file by its extension, so a program's .cmd or .exe comes before an extensionless script of the same name, such as npm's shell shim.
+  const extensions = process.platform === "win32" ? [...(env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean), ""] : [""];
   for (const folder of (env.PATH || env.Path || "").split(path.delimiter).filter(Boolean)) {
     for (const extension of extensions) {
       const file = path.join(folder, `${program}${extension}`);
@@ -57,6 +58,21 @@ export function findHarnesses(env: NodeJS.ProcessEnv = process.env) {
   return { found, missing };
 }
 
+/** The interpreter and its arguments that a script's #! line names, with /usr/bin/env resolved to the program it names, or null. */
+function interpreterOf(file: string): string[] | null {
+  let line: string;
+  try {
+    line = readFileSync(file, "utf8").split(/\r?\n/, 1)[0] ?? "";
+  } catch {
+    return null;
+  }
+  if (!line.startsWith("#!")) return null;
+  const words = line.slice(2).trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  if (/(^|[\\/])env$/.test(words[0]) && words[1]) words.shift();
+  return words;
+}
+
 export interface Ran { code: number; stdout: string; stderr: string; command: string }
 
 const RUN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -66,8 +82,10 @@ export function runHarness(harness: Harness, args: string[], env: NodeJS.Process
   const command = [harness.program, ...args].join(" ");
   // A Windows command script runs only through the shell, which takes one quoted command line.
   const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(harness.file);
-  const file = shell ? `"${harness.file}"` : harness.file;
-  const argv = shell ? args.map((arg) => `"${arg.replace(/"/g, '""')}"`) : args;
+  // Windows cannot start an extensionless script itself, so one that names its interpreter on a #! line runs through that interpreter.
+  const script = process.platform === "win32" && !path.extname(harness.file) ? interpreterOf(harness.file) : null;
+  const file = shell ? `"${harness.file}"` : script ? script[0] : harness.file;
+  const argv = shell ? args.map((arg) => `"${arg.replace(/"/g, '""')}"`) : script ? [...script.slice(1), harness.file, ...args] : args;
   return new Promise((resolve) => {
     let stdout = "", stderr = "";
     const child = spawn(file, argv, { env, shell, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
