@@ -649,6 +649,13 @@ The Release becomes stable before the pin commit, because that commit starts rel
 Release runs queue rather than overlap, so a push during a release is planned only after the release is stable.
 Users receive the version only at step 7: Claude Code because the version string changes, and Codex at its next `codex plugin marketplace upgrade`, because the catalog changes.
 
+Steps 4 and 5 check macOS arm64 on both macOS 15 and macOS 26, because GitHub is at times short of those machines and cancels a job that none picks up within about 15 minutes.
+One version that passes is enough when the other got no machine, and the run then still shows as failed or cancelled although the release is published.
+A version that ran and failed always stops the release.
+When a job got no machine and nothing makes up for it, the `Retry stranded release` workflow runs the cancelled jobs again as soon as the run ends, up to the run's tenth attempt.
+It does the same for a readiness run, and it leaves a run alone after a real failure, after a person cancelled it, or once a newer release run exists.
+To stop the retries, cancel both that workflow's run and the release run.
+
 If a step fails because of a flaky runner, rerun the failed jobs.
 A rerun uses the workflow and scripts of the tagged commit, so it cannot pick up a fix.
 To ship a fix, recover the version instead:
