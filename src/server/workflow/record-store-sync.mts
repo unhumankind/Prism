@@ -817,6 +817,91 @@ export async function takeHandChanges(base: string, files: string[]) {
   return taken.map(({ path: file, change }) => ({ path: file, change }));
 }
 
+// The saved copy that a store-relative savedAs, as statuses name it, or an absolute path inside the store names: { savedAs, stamp, file }, or null for any other path.
+async function savedCopyOf(base: string, argument: any) {
+  if (typeof argument !== "string" || !argument) return null;
+  const root = path.resolve(base);
+  const relative = path.relative(root, path.resolve(root, argument));
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+  const parts = relative.split(path.sep);
+  const file = parts.slice(3).join("/");
+  if (parts[0] !== SYNC_DIRECTORY || parts[1] !== "conflicts" || !STAMP.test(parts[2] ?? "") || !file || parts.slice(3).some((name) => unsafeName(name))) return null;
+  const { shareable } = await storeLayout();
+  if (!shareable(file) || isQuietConflict(file) || await outsideStore(base, file)) return null;
+  const info = await lstat(path.join(root, ...parts)).catch(() => null);
+  if (!info?.isFile()) return null;
+  return { savedAs: parts.join("/"), stamp: parts[2], file };
+}
+
+/**
+ * Take saved copies of the store at base back as this machine's own: savedCopies are store-relative paths, as sync statuses name them, or absolute paths inside the store, of copies a sync saved.
+ * Each copy's bytes are recorded as an own write and written over the file at its path under that file's write lock, and the copy is removed:
+ * [{ path, change: "changed", from }] in the given order, from naming the copy store-relative.
+ * It refuses with code saved_copy_unknown and path, the first argument that names no saved copy, and with code store_format_newer while the store's format is newer than this release understands;
+ * a refusal takes no copy.
+ */
+export async function takeSavedCopies(base: string, savedCopies: string[]) {
+  const copies = [];
+  for (const argument of savedCopies) {
+    const copy = await savedCopyOf(base, argument);
+    if (!copy) throw Object.assign(new Error(`${argument} is no saved copy in the record store, so no change was taken.`), { code: "saved_copy_unknown", path: argument });
+    copies.push(copy);
+  }
+  const check = await checkStoreFormat(base);
+  if (check.refused) throw new StoreFormatError(check);
+  const root = path.resolve(base);
+  const taken = [];
+  for (const { savedAs, stamp, file } of copies) {
+    const source = path.join(root, ...savedAs.split("/"));
+    const target = path.join(root, ...file.split("/"));
+    await mkdir(path.dirname(target), { recursive: true });
+    await withFileLock(target, async () => {
+      const bytes = await readFile(source);
+      await writeOwnWriteRecord(base, [{ path: file, sha256: sha256Of(bytes) }]);
+      await withoutOwnWrites(() => writeAtomically(target, bytes));
+    }, undefined, { reentrant: true });
+    await rm(source, { force: true });
+    // The stamp's folders that the copy leaves empty go, and with the last copy the stamp's note and pending notice.
+    const stampFolder = syncPath(base, "conflicts", stamp);
+    for (let folder = path.dirname(source); folder.startsWith(stampFolder); folder = path.dirname(folder)) if (!(await rmdir(folder).then(() => true, () => false))) break;
+    if (!(await lstat(stampFolder).then(() => true, () => false))) await Promise.all([aboutPath(base, stamp), syncPath(base, NOTICES, stamp)].map((note) => rm(note, { force: true })));
+    taken.push({ path: file, change: "changed", from: savedAs });
+  }
+  return taken;
+}
+
+/**
+ * The hand changes of the store at base: { differences, setAside }, differences being the unexplained differences that the next sync would set aside or write back, [{ path, change }] sorted by path,
+ * with change changed, added, or removed, and setAside the copies that syncs set aside because they differed on disk without a change of Prism's and that still wait, [{ path, savedAs, at }] newest first.
+ * While record files that this release cannot read wait, no difference is listed, since no sync settles any then.
+ */
+export async function listHandChanges(base: string) {
+  const setAside = [];
+  const abouts = new Map<string, any>();
+  for (const copy of await listSavedCopies(base)) {
+    const stamp = copy.savedAs.split("/")[2];
+    if (!abouts.has(stamp)) abouts.set(stamp, await readAbout(base, stamp));
+    if (abouts.get(stamp).setAside.has(copy.path)) setAside.push({ path: copy.path, savedAs: copy.savedAs, at: copy.at });
+  }
+  const read = await readOwnWrites(base);
+  if (read.unreadable.length) return { differences: [], setAside };
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const branch = (await partition(head.ok && head.text ? await treeFiles(base, head.text) : new Map())).shared;
+  const withheld = new Map();
+  const oversized = new Map();
+  const files = await localFiles(base, branch, withheld, oversized);
+  const explained = async (file: string) => {
+    const recorded = read.explains.get(file);
+    return Boolean(recorded && [...recorded].some(Boolean) && recorded.has(await fileSha256(path.join(base, ...file.split("/")))));
+  };
+  const differences: { path: string; change: string }[] = [];
+  const candidates = [...[...files].filter(([file, entry]) => !sameEntry(branch.get(file), entry)).map(([file]) => file), ...[...oversized].filter(([, size]) => size !== null).map(([file]) => file)];
+  for (const file of candidates) if (!(await explained(file))) differences.push({ path: file, change: branch.has(file) ? "changed" : "added" });
+  for (const file of branch.keys()) if (!files.has(file) && !withheld.has(file) && !oversized.has(file) && !read.explains.get(file)?.has(null)) differences.push({ path: file, change: "removed" });
+  differences.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  return { differences, setAside };
+}
+
 /** The latest sync outcome of a store, or null before its first sync. */
 export async function readSyncStatus(base: string) {
   try { return parseStoreJson(await readFile(syncPath(base, "status.json"), "utf8")); }
@@ -1536,6 +1621,10 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
   if (notSetAside.length) run.notSetAside = [...(run.notSetAside ?? []).filter((entry: any) => !notSetAside.some((now) => now.path === entry.path)), ...notSetAside];
 }
 
+// What a message that names files set aside, or asks for a store file to be changed or removed by hand, says about the command that takes such a change in.
+export const TAKE_SAVED_NOTE = "If a person made one of these changes on purpose, run prism take-hand-change --saved with its saved copy in the project, or use Changes made outside Prism in the review app's store details.";
+const TAKE_HAND_NOTE = "A file removed or changed by hand reaches the store only after prism take-hand-change with its path.";
+
 const listedPaths = (files: string[]) => files.slice(0, 5).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
 const storeFiles = (count: number) => count === 1 ? "1 store file" : `${count} store files`;
 
@@ -1546,7 +1635,7 @@ function settledIn(status: any, run: any) {
   const notSetAside = [...(run.notSetAside ?? [])].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   if (!setAside.length && !restored.length && !notSetAside.length) return status;
   const notes = [];
-  if (setAside.length) notes.push(`The sync took the branch's version of ${storeFiles(setAside.length)} that differed on disk without a change that Prism made on this machine, and saved the disk's bytes: ${listedPaths(setAside.map((entry) => entry.path))}.`);
+  if (setAside.length) notes.push(`The sync took the branch's version of ${storeFiles(setAside.length)} that differed on disk without a change that Prism made on this machine, and saved the disk's bytes: ${listedPaths(setAside.map((entry) => entry.path))}. ${TAKE_SAVED_NOTE}`);
   if (restored.length) notes.push(`The sync wrote back ${storeFiles(restored.length)} that the branch holds and that the disk lacked without a removal that Prism made on this machine: ${listedPaths(restored)}.`);
   if (notSetAside.length) notes.push(`The sync left ${storeFiles(notSetAside.length)} that differed on disk without a change that Prism made on this machine as ${notSetAside.length === 1 ? "it is" : "they are"}, out of every commit, because it could not save the disk's bytes: ${notSetAside.slice(0, 5).map((entry) => `${entry.path}, because ${entry.reason}`).join("; ")}${notSetAside.length > 5 ? `; and ${notSetAside.length - 5} more` : ""}.`);
   return { ...status, ...(setAside.length ? { setAside } : {}), ...(restored.length ? { restored } : {}), ...(notSetAside.length ? { notSetAside } : {}), message: [status.message, ...notes].filter(Boolean).join(" ") };
@@ -2565,9 +2654,9 @@ function withheldIn(status: any, withheld: any) {
   const reasons = [...withheld.values()];
   const fixes = ([
     [(reason: string) => reason === TOO_LONG, "Give each file whose name or path is too long a shorter name in the store, and the next sync commits it."],
-    [(reason: string) => reason.includes(OVER_BOUND), "Make each file above its kind's bound smaller than that bound in the store, and the next sync commits it."],
+    [(reason: string) => reason.includes(OVER_BOUND), `Make each file above its kind's bound smaller than that bound in the store, and the next sync commits it. ${TAKE_HAND_NOTE}`],
     [(reason: string) => reason.startsWith(OBJECT_CHECK), "Fix each file that Git's object check refuses in the store, as its reason says, and the next sync commits it."],
-    [(reason: string) => reason.startsWith(OVER_COMMENTS), "Move each comment file that the sync did not commit out of its comment folder, keeping what it says if that matters, since no reader shows a comment of a folder that holds more comment files than an artifact's comments may hold, and no sync commits more of them; the folder's other comments then show again."]
+    [(reason: string) => reason.startsWith(OVER_COMMENTS), `Move each comment file that the sync did not commit out of its comment folder, keeping what it says if that matters, since no reader shows a comment of a folder that holds more comment files than an artifact's comments may hold, and no sync commits more of them; the folder's other comments then show again. ${TAKE_HAND_NOTE}`]
   ] as [(reason: string) => boolean, string][]).filter(([fits]) => reasons.some(fits)).map(([, fix]) => fix);
   // Only a sync that pushed, or had nothing to push, synced every other change; any other one committed them on this machine alone.
   const others = ["ok", "conflicts"].includes(value.state) ? "Every other change synced as usual." : "Every other change is committed on this machine only, and reaches the remote once a sync can push again.";
@@ -2664,7 +2753,7 @@ async function merge(base: string, author: any, options: any, run: any, remote: 
   if (over) {
     const fix = await takeOffAdvice(base, { upstream: false, known: await knownCommits(base, remote), paths: [over.path], holds: (_file: any, { size }: { size: number }) => size > over.bound,
       until: "each file while it stays above its bound", instead: oversizedFix(over.path) });
-    return { failed: `The store's branch holds ${await describeOversizedEntry(over)}, so the upstream was not merged and the branch was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix}`, conflicts: [] };
+    return { failed: `The store's branch holds ${await describeOversizedEntry(over)}, so the upstream was not merged and the branch was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix} ${TAKE_HAND_NOTE}`, conflicts: [] };
   }
   // Each side's change to an artifact merges at the location that the merge gives the artifact's identity, as if both sides had made it there.
   const placed = await placeByIdentity(base, original.shared, local.shared, upstreamFiles.shared);
@@ -3787,8 +3876,8 @@ async function unpushable(base: string, remote: any, { upstream = true, tip = "H
     instead: found.folder
       ? `move the comment files of ${shownPath(found.folder)} past the first ${commentsMax} by file name out of that folder in the store, keeping what they say if that matters, and the next sync commits their removal and pushes the branch`
       : oversizedFix(found.path) });
-  if (over) return `The store's branch holds ${await describeOversizedEntry(over)}, so it was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix}`;
-  return `A commit of the store's branch that the remote does not hold yet holds ${await describeOversizedEntry(before)}, so the branch was not pushed, since the remote would keep that file in its history for every clone to fetch. ${fix}`;
+  if (over) return `The store's branch holds ${await describeOversizedEntry(over)}, so it was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix} ${TAKE_HAND_NOTE}`;
+  return `A commit of the store's branch that the remote does not hold yet holds ${await describeOversizedEntry(before)}, so the branch was not pushed, since the remote would keep that file in its history for every clone to fetch. ${fix} ${TAKE_HAND_NOTE}`;
 }
 
 /**
@@ -3805,7 +3894,7 @@ async function wideBranchRefusal(base: string, remote: any, { upstream, sent, un
     : `remove files${unsafe.bytes ? ", or shorten their paths," : ""} from the store's branch with a commit made by hand until it holds at most ${max}; the next sync then pushes the branch`;
   const fix = await takeOffAdvice(base, { upstream, known: await knownCommits(base, remote), paths: [], holds: () => false, until, then, instead });
   const what = unsafe.files && !unsafe.bytes ? `more than ${max} files, ${TREE_BOUND}` : unsafe.long ? longEntry(unsafe.path) : wideTree(unsafe);
-  return `The store's branch holds ${what}, so it was not ${sent}, since every other machine's sync would then refuse the remote's branch. ${fix}`;
+  return `The store's branch holds ${what}, so it was not ${sent}, since every other machine's sync would then refuse the remote's branch. ${fix}${unsafe.long ? "" : ` ${TAKE_HAND_NOTE}`}`;
 }
 
 /**
@@ -3819,7 +3908,7 @@ async function pastTreeRefusal({ files }: { files: string[] }, kept = false) {
   return `The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, ${TREE_BOUND}, `
     + (kept ? "so the sync pushed nothing: it keeps the merge of the upstream that it made before another machine pushed first, and this machine's later changes stay on disk as they are, in no commit. "
       : "so the sync committed, merged, and pushed nothing, and every file stays on disk as it is. ")
-    + `Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change.`;
+    + `Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change. ${TAKE_HAND_NOTE}`;
 }
 
 // Take the commits that a sync made of this machine's changes off the branch, which still points at the last of them, so the branch and the index are as they were before the sync.

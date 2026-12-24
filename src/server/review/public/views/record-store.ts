@@ -145,9 +145,22 @@ function unsavedHtml(status: any, describe: any) {
   return unsaved.length ? `<p class="muted">Deleted locally while the upstream changed ${unsaved.map((item: any) => escapeHtml(recordName(item.path, describe))).join(", ")}; the upstream version was kept and nothing was saved.</p>` : "";
 }
 
+const CHANGES = { changed: "changed", added: "added", removed: "removed" } as Record<string, string>;
+
+// The store's changes made outside Prism, each with the action that keeps it as this machine's change, and the copies that syncs set aside, each with the action that takes it back.
+function handChangesHtml({ differences = [], setAside = [] }: { differences?: any[]; setAside?: any[] }) {
+  const listed = differences.length
+    ? `<ul class="conflict-list">${differences.map((item: any) => `<li data-hand-change="${escapeHtml(item.path)}"><code>${escapeHtml(item.path)}</code> · ${escapeHtml(CHANGES[item.change] ?? item.change)} <prism-button size="sm" data-take-hand-change="${escapeHtml(item.path)}">Keep as this machine's change</prism-button></li>`).join("")}</ul>`
+    : '<p class="muted">No file differs on disk without a change that Prism made on this machine.</p>';
+  const saved = setAside.length
+    ? `<p class="muted">Copies that syncs set aside</p><ul class="conflict-list">${setAside.map((item: any) => `<li data-set-aside="${escapeHtml(item.savedAs)}"><code>${escapeHtml(item.path)}</code> · saved ${escapeHtml(relativeTime(item.at))} <prism-button size="sm" data-take-saved="${escapeHtml(item.savedAs)}">Take back</prism-button></li>`).join("")}</ul>`
+    : "";
+  return `${listed}${saved}`;
+}
+
 // One status bar button names the store and, beside it, its sync state; both open the same details, so they are one control.
 // Its tone is the sync state's, and its tip says where the records live, then the sync message.
-export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syncLabel, dialog, fetchJson, openRecord, hasArtifact, describe = (path: any) => ({ label: path, kind: "Record" }) }: { storeButton: any; storeLabel: any; syncPart: any; syncLabel: any; dialog: any; fetchJson: any; openRecord: any; hasArtifact: any; describe?: any }) {
+export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syncLabel, dialog, fetchJson, takeHandChange = null, openRecord, hasArtifact, describe = (path: any) => ({ label: path, kind: "Record" }) }: { storeButton: any; storeLabel: any; syncPart: any; syncLabel: any; dialog: any; fetchJson: any; takeHandChange?: any; openRecord: any; hasArtifact: any; describe?: any }) {
   let store: any = null;
   let status: any = null;
   let workspace: any = null;
@@ -204,11 +217,15 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
         ${outside?.message ? `<p class="store-message" data-outside-changes>${escapeHtml(outside.message)}</p>` : ""}
         ${storeFacts(store, status, workspace, readOnly)}
         ${outsideFoldersHtml(outside)}
+        ${store.kind === "project" ? "" : `<section class="store-conflicts" data-hand-changes><h3>Changes made outside Prism</h3>
+          <p class="muted">The next sync gives these files the branch's version unless you keep them.</p>
+          <div data-hand-change-list><p class="muted">Loading…</p></div></section>`}
         ${store.kind === "project" ? "" : `<section class="store-conflicts"><h3>Saved conflicts</h3>
           <p class="muted">When two checkouts change the same record, the sync keeps the upstream version and saves the local one. Compare them to redo a lost change through an agent.</p>
           ${unsavedHtml(status, describe)}<div data-conflicts><p class="muted">Loading…</p></div></section>`}
       </div>`;
     if (!dialog.isOpen) dialog.show();
+    void loadHandChanges();
     const holder = content.querySelector("[data-conflicts]");
     if (!holder) return;
     let conflicts = [];
@@ -219,6 +236,27 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
     const first = holder.querySelector("prism-disclosure.conflict");
     first?.setAttribute("open", "");
     if (first) void loadConflict(first);
+  }
+
+  async function loadHandChanges() {
+    const holder = content.querySelector("[data-hand-change-list]");
+    if (!holder) return;
+    let listed;
+    try { listed = await fetchJson("./api/store/hand-changes"); } catch { holder.innerHTML = '<p class="error">The changes made outside Prism could not be listed.</p>'; return; }
+    holder.innerHTML = handChangesHtml(listed ?? {});
+    for (const button of holder.querySelectorAll("[data-take-hand-change], [data-take-saved]")) {
+      button.addEventListener("click", async () => {
+        if (!takeHandChange) return;
+        const file = button.getAttribute("data-take-hand-change");
+        button.setAttribute("disabled", "");
+        const answer = await takeHandChange(file !== null ? { files: [file] } : { savedAs: button.getAttribute("data-take-saved") }).catch(() => null);
+        if (answer?.ok) button.closest("li")?.remove();
+        else {
+          button.removeAttribute("disabled");
+          holder.insertAdjacentHTML("afterbegin", `<p class="error">${escapeHtml(answer?.body?.message ?? "The change could not be taken.")}</p>`);
+        }
+      });
+    }
   }
 
   async function loadConflict(details: any) {

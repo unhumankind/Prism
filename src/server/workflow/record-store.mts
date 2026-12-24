@@ -370,6 +370,14 @@ export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: 
 type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; folderChecks: FolderChecks | null };
 type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
+/**
+ * Where a project's records live, as recordStoreOf names it, without the check of the checkout's repository name, which may register the checkout and run a sync:
+ * a command that takes changes made by hand reads the store's files as they are before any sync settles them.
+ */
+export async function locateRecordStore(projectRootPath: string): Promise<RecordStore> {
+  return resolveStore(projectRootPath);
+}
+
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const store = await locateStore(projectRootPath);
   // Every write of Prism to an external store's shared files is recorded first, also while its sync is off, so a later sync commits only those.

@@ -314,6 +314,7 @@ test("a shared comment that grows past a comment's bound during a sync without a
   assert.deepEqual(Object.keys(reasons), [early], JSON.stringify(status.withheld));
   assert.match(reasons[early], /its comment folder holds more than 1000 comment files/, reasons[early]);
   assert.deepEqual(status.setAside.map((entry) => entry.path), [last], JSON.stringify(status));
+  assert.match(status.message, /run prism take-hand-change --saved with its saved copy/, status.message);
   assert.equal(git(b, ["cat-file", "-s", `HEAD:${last}`]), String(rec({ index: 999 }).length), "the branch keeps the shared comment's earlier version");
   assert.equal(git(remote, ["ls-tree", "--name-only", "main", `${folder}/`]).split("\n").length, 1000);
   assert.ok(git(remote, ["show", `main:${SLICE}`]).includes("Changed on b."));
@@ -332,6 +333,7 @@ test("a local comment whose name sorts before the 1000 that its folder already s
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.deepEqual((status.withheld ?? []).map((entry) => entry.path), [early]);
   assert.match(status.message, /Move each comment file that the sync did not commit out of its comment folder/, status.message);
+  assert.match(status.message, /A file removed or changed by hand reaches the store only after prism take-hand-change with its path\./, status.message);
   assert.doesNotMatch(status.message, /made by hand/, status.message);
   for (const tree of [git(b, ["ls-tree", "-r", "--name-only", "HEAD", `${folder}/`]), git(remote, ["ls-tree", "-r", "--name-only", "main", `${folder}/`])]) {
     assert.deepEqual(tree.split("\n"), shared, "every shared comment stays, and the early one is not committed");

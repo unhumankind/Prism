@@ -221,7 +221,9 @@ Every other difference takes the branch's version, whoever made it, such as a pe
 
 The sync's status lists each saved file under `setAside`, as `{ path, savedAs }` with `savedAs` relative to the store, each file written back under `restored`, and each file whose saved copy could not be written under `notSetAside`, as `{ path, reason }`; such a file stays on disk as it is and enters no commit, and a later sync sets it aside once its copy can be written.
 The message names the files, and the next tool result of each Prism server on the machine names each saved file once with the absolute path of its copy.
-A change made by hand in the store's clone reaches the store only once it is taken in before the next sync: `takeHandChanges(store, files)` from `dist/server/workflow/record-store-sync.mjs` records each named file as it is on disk, a change or a removal, as this machine's own.
+Both end by naming `prism take-hand-change --saved` and the review app's **Changes made outside Prism**, which take such a change back when a person made it on purpose.
+A change made by hand in the store's clone reaches the store only once it is taken in before the next sync, as [Take a change made by hand](#take-a-change-made-by-hand) describes.
+
 A sync removes each record it read once it pushed, or found no upstream to push to, and a record written since stays for the next sync; a record of a file that the sync withheld is carried into a new record, so the file stays this machine's change.
 A record left by a session that ended before any sync counts at the machine's next sync.
 A record file whose name ends in `.json` and that holds no record of schema version 1, as a newer Prism may write, stays in place, and the sync then commits, sets aside, merges, and pushes nothing and ends in state `own_writes_unreadable`, naming the files under `unreadable`.
@@ -237,7 +239,7 @@ When the remote no longer holds the branch, the commits that the store knows oth
 So the sync's own commits and merges that wait for a push stay and are pushed, Prism's own writes of the commits it took off are committed again, and every other change of those commits is set aside with a saved copy as described above.
 A missing record, or one that Prism cannot read, lists no commit.
 The commits that a sync held because the remote's store format was newer stay on the branch, so the sync that later merges them still brings them in.
-To share a change that you committed by hand, copy its saved copy back to its path and take it in with `takeHandChanges` before the next sync.
+To share a change that you committed by hand, take its saved copy back with `prism take-hand-change --saved` and the copy's path.
 Earlier Prism versions decided what a sync commits from `.prism-sync/disk-records.json` and `.prism-sync/disk.json`, which this version neither reads nor writes.
 Prism runs each Git command in the store with `core.autocrlf=false`, `core.eol=lf`, `core.safecrlf=false`, `core.longpaths=true`, and an empty `core.attributesFile` and `core.excludesFile` for that command only, without changing your Git configuration.
 On Windows, a store path can pass 260 characters, so a Git command that you run yourself in a store folder needs `git config core.longpaths true` in that folder, which a managed clone already has.
@@ -394,6 +396,29 @@ These problems make every record operation fail with `store_unavailable`, and th
 - This machine's Git is older than 2.25; update Git.
 
 The first record access from a checkout moves its existing records into the store, as described below.
+
+### Take a change made by hand
+
+A change made by hand in the store's clone, such as an edit or a removal, reaches the store as this machine's own change only once it is taken in before the next sync.
+Every message that asks you to change or remove a store file by hand, such as a stop at the bound on a store tree's files or a file above its kind's limit, says so.
+Run `prism take-hand-change <file>...` in a checkout whose configuration names the record store, naming each file by its path in the store or by its absolute path inside it:
+
+```bash
+prism take-hand-change initiatives/reports/state.json roadmap.json
+```
+
+It records each named file as it is on disk, a change or a removal, prints `taken: <path> (changed)` or `taken: <path> (removed)` for each, then, while the store's sync is on, runs one sync and prints `sync: <state>`.
+To take back a copy that a sync set aside, name the copy as the sync's status or message names it, or by its absolute path:
+
+```bash
+prism take-hand-change --saved .prism-sync/conflicts/2026-12-08T09-30-00-000Z/initiatives/reports/state.json
+```
+
+It writes the copy's bytes over the file at its path, records them, removes the copy, prints `taken: <path> (changed) from <saved copy>`, and syncs in the same way.
+When one argument names no file that the store shares, such as a path under `.git` or `.prism-sync` or outside the store, or no saved copy, the command takes none of the named files, runs no sync, prints why on standard error, and exits 1; it refuses in the same way in a project that names no record store, and while the store's format is newer than this Prism understands.
+Without a file it prints its usage and exits 2.
+The review app's store details offer the same under **Changes made outside Prism**, as [the review browser guide](review-browser.md#changes-made-outside-prism) describes.
+From code, `takeHandChanges(store, files)` and `takeSavedCopies(store, savedCopies)` from `dist/server/workflow/record-store-sync.mjs` do the same without the sync.
 
 ## Share records between checkouts on one machine
 

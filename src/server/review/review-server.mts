@@ -45,7 +45,7 @@ import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
-import { onRecordStoreSynced } from "../workflow/record-store-sync.mjs";
+import { listHandChanges, onRecordStoreSynced, scheduleRecordSync, takeHandChanges, takeSavedCopies } from "../workflow/record-store-sync.mjs";
 import { execGit } from "../git.mjs";
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -1138,6 +1138,49 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
   }
   const writableRequest = (request: any) => canWrite(request.headers["x-prism-write"]);
 
+  // Lists the store's changes made outside Prism and the copies that syncs set aside, which reading needs no write session for,
+  // or takes files or one set-aside copy as this machine's change behind the page-origin and write-session checks, and schedules a sync; a refusal changes nothing.
+  async function handChangesRoute(request: any, response: any) {
+    const store = await recordStoreOf(projectRoot).catch(() => null);
+    const external = Boolean(store?.external);
+    if (request.method === "GET") {
+      sendJson(response, 200, external ? await listHandChanges(store!.base) : { differences: [], setAside: [] });
+      return;
+    }
+    if (!fromPage(request)) {
+      sendJson(response, 403, { code: "origin_refused", message: "A change must come from the review page as JSON." });
+      return;
+    }
+    if (!writableRequest(request)) {
+      sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+      return;
+    }
+    let body;
+    try { body = await readJson(request); } catch (error) {
+      sendJson(response, 400, { code: "invalid_request", message: error.message });
+      return;
+    }
+    const files = Array.isArray(body?.files) ? body.files : null;
+    const savedAs = typeof body?.savedAs === "string" ? body.savedAs : null;
+    if ((files === null) === (savedAs === null) || (files !== null && !files.length)) {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of files, a list of store paths, or savedAs, one saved copy." });
+      return;
+    }
+    if (!external) {
+      sendJson(response, 409, { code: "store_not_configured", message: "This project names no record store, so no change was taken." });
+      return;
+    }
+    try {
+      const taken = files !== null ? await takeHandChanges(store!.base, files) : await takeSavedCopies(store!.base, [savedAs!]);
+      if (store!.sync) scheduleRecordSync(store!.base);
+      sendJson(response, 200, { taken });
+    } catch (error) {
+      if (error?.code === "not_a_store_file" || error?.code === "saved_copy_unknown") sendJson(response, 400, { code: error.code, message: error.message, path: error.path });
+      else if (error?.code === "store_format_newer") sendJson(response, 409, { code: error.code, message: error.message });
+      else throw error;
+    }
+  }
+
   // Archives one ended launched session, or every ended one the page lists, or unarchives one: behind the same page-origin and
   // write-session checks as an applied action, before anything is read or written. The mark stays on this machine and records no history.
   async function archiveRoute(request: any, response: any, archiving: boolean) {
@@ -2032,6 +2075,8 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/store/conflicts" && request.method === "GET") {
       // Saved local record versions are read-only here; a person redoes a lost change through an agent.
       send(response, 200, JSON.stringify({ conflicts: await listRecordStoreConflicts(projectRoot).catch(() => []), others: await listRecordStoreOtherCopies(projectRoot).catch(() => []) }), "application/json; charset=utf-8");
+    } else if (route === "/api/store/hand-changes" && (request.method === "GET" || request.method === "POST")) {
+      await handChangesRoute(request, response);
     } else if (route === "/api/store/conflict" && request.method === "GET") {
       const conflict = await readRecordStoreConflict(projectRoot, url.searchParams.get("savedAs")).catch(() => null);
       if (conflict) send(response, 200, JSON.stringify(conflict), "application/json; charset=utf-8");
@@ -2341,6 +2386,7 @@ export async function startReviewServer(options: any = {}) {
   const writeSessions = await createWriteSessions();
   const openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
   review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
+  let closing: Promise<void> | null = null;
   return {
     baseUrl,
     projectRoot,
@@ -2364,10 +2410,13 @@ export async function startReviewServer(options: any = {}) {
       return { url, opened, ...(opened ? {} : { openFailed: true }), ...review.getSession() };
     },
     close() {
+      // A second close, such as a test's own beside its cleanup step, waits for the first rather than failing on a server that no longer runs.
+      if (closing) return closing;
       review.closeViewers();
       // An open page reuses its keep-alive sockets to poll and to reopen its event stream, so a close that waited for them would last as long as the page.
       server.closeAllConnections?.();
-      return new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      closing = new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      return closing;
     }
   };
 }

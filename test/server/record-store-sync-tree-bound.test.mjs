@@ -75,7 +75,7 @@ async function stateOf(root) {
 }
 
 // The message of a sync that stopped at the bound on a store tree's files, with the count of the tree it would push, the bound, and the fix.
-const stopAt = (files, max) => new RegExp(`^The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, the most files that a store's tree may hold, so the sync committed, merged, and pushed nothing, and every file stays on disk as it is\\. Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change\\.$`);
+const stopAt = (files, max) => new RegExp(`^The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, the most files that a store's tree may hold, so the sync committed, merged, and pushed nothing, and every file stays on disk as it is\\. Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change\\. A file removed or changed by hand reaches the store only after prism take-hand-change with its path\\.$`);
 const remoteFiles = (remote) => git(remote, ["ls-tree", "-r", "--name-only", "main"]).split("\n");
 
 // Whether every commit of a branch's history holds at most max files, as no sync commits a tree past the bound.
