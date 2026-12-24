@@ -30,7 +30,7 @@ function desktopSteps(release) {
   const mac = process.platform === "darwin";
   const windows = process.platform === "win32";
   return [
-    `In your checkout of Prism, run git fetch --tags and git checkout prism--v${release}.`,
+    `In your checkout of Prism, run git fetch --tags and git checkout v${release}.`,
     "Build the desktop app there with npm ci --prefix scripts/native-build --ignore-scripts, npm ci --prefix src/native-runtime --ignore-scripts, npm ci --prefix desktop --ignore-scripts, npm run build:native, and npm run build:desktop.",
     `Let your launched sessions end, then choose Quit Prism in the ${mac ? "menu bar item" : "tray item"}.`,
     mac ? `Open dist/desktop/Prism-${release}-darwin-${arch}.dmg and drag Prism to Applications over the old app.`
