@@ -12,6 +12,7 @@ import {
   mustRun,
   PREVIEW_MARKETPLACE,
   PREVIEW_PLUGIN,
+  replaceFile,
   setCodexEnabled,
   STABLE_PLUGIN,
   type Harness,
@@ -212,9 +213,13 @@ async function switchToPreview(pullRequest: number, print: Printer, env: NodeJS.
       pullRequest,
       version: preview.version,
       commit: preview.commit,
-      harnesses: Object.fromEntries(moved.map((result) => [result.key, { stableDisabled: result.stableDisabled }]))
+      harnesses: Object.fromEntries([
+        // A harness that failed here and was on an earlier preview still runs it, so its earlier entry stays for channel stable.
+        ...results.filter((result) => !result.moved && earlier?.harnesses?.[result.key]).map((result) => [result.key, earlier!.harnesses[result.key]]),
+        ...moved.map((result) => [result.key, { stableDisabled: result.stableDisabled }])
+      ])
     };
-    await writeFile(recordFile(stable), `${JSON.stringify(record, null, 2)}\n`);
+    await replaceFile(recordFile(stable), `${JSON.stringify(record, null, 2)}\n`);
   }
   const failed = results.filter((result) => !result.moved);
   if (failed.length) {
@@ -228,17 +233,27 @@ async function switchToPreview(pullRequest: number, print: Printer, env: NodeJS.
 
 /** Moves one harness back: answers its name when it had the preview, null when it had none, or throws with the reason. */
 async function harnessToStable(harness: Harness, record: SwitchRecord | null, env: NodeJS.ProcessEnv) {
-  const enableStable = (record === null || record.harnesses?.[harness.key]?.stableDisabled === true);
+  const disabledBySwitch = record?.harnesses?.[harness.key]?.stableDisabled === true;
+  const enableStable = record === null || disabledBySwitch;
   if (harness.key === "claude-code") {
     const plugins = await claudePlugins(harness, env);
-    if (!plugins.preview.installed) return null;
+    if (!plugins.preview.installed) {
+      // A kept record of a run that removed the preview but could not enable stable again: this run enables it.
+      if (!disabledBySwitch || !plugins.stable.installed || plugins.stable.enabled) return null;
+      await mustRun(harness, ["plugin", "enable", STABLE_PLUGIN, "--scope", "user", "--json"], env);
+      return harness.name;
+    }
     await mustRun(harness, ["plugin", "uninstall", PREVIEW_PLUGIN, "--scope", "user", "--json"], env);
     if (enableStable && plugins.stable.installed && !plugins.stable.enabled) await mustRun(harness, ["plugin", "enable", STABLE_PLUGIN, "--scope", "user", "--json"], env);
     return harness.name;
   }
   const preview = await codexPlugin(harness, PREVIEW_MARKETPLACE, env);
-  if (!preview.installed) return null;
   const stable = await codexPlugin(harness, "prism", env);
+  if (!preview.installed) {
+    if (!disabledBySwitch || !stable.installed || stable.enabled) return null;
+    await setCodexEnabled(STABLE_PLUGIN, true, env);
+    return harness.name;
+  }
   await mustRun(harness, ["plugin", "remove", PREVIEW_PLUGIN, "--json"], env);
   if (enableStable && stable.installed && !stable.enabled) await setCodexEnabled(STABLE_PLUGIN, true, env);
   return harness.name;
@@ -290,6 +305,11 @@ export async function runChannel(args: string[], { out = (line: string) => proce
   if (inPreview()) {
     err("prism channel: this Prism is a preview; run the channel command from the stable Prism: node <stable Prism>/dist/server/cli.mjs channel pr <number> or channel stable.");
     return 2;
+  }
+  const stable = stableReviewAppDirectory(env);
+  if (previewFolder(stable) === path.resolve(stable)) {
+    err(`prism channel: Prism's stable app folder ${stable} ends in -preview, so a preview would share it and its store clones; nothing was changed. Set PRISM_REVIEW_APP_DIR to a folder whose name does not end in -preview.`);
+    return 1;
   }
   try {
     return pullRequest !== null ? await switchToPreview(pullRequest, out, env) : await switchToStable(out, env);
