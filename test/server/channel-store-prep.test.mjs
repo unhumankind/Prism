@@ -89,7 +89,7 @@ test("§13: a switch to another pull request replaces the preview clone and leav
   await writeFile(path.join(previewClone, "earlier-preview.md"), "earlier\n");
   const earlier = git(remote, "rev-parse", `refs/heads/${BRANCH()}`);
   const other = PULL_REQUEST + 1;
-  const github = await fakeGitHub(t, { pulls: { [other]: "c".repeat(40) }, statuses: { ["c".repeat(40)]: [{ context: "Preview", state: "success", description: `${VERSION().replace(`pr.${PULL_REQUEST}`, `pr.${other}`)} on preview/pr-${other} at ${"d".repeat(12)}` }] }, commits: { ["d".repeat(12)]: "d".repeat(40) } });
+  const github = await fakeGitHub(t, { pulls: { [other]: "c".repeat(40) }, statuses: { ["c".repeat(40)]: [{ context: "Preview", state: "success", description: `${VERSION().replace(`pr.${PULL_REQUEST}`, `pr.${other}`)} on preview/pr-${other} at ${"d".repeat(12)}` }] }, commits: { ["d".repeat(12)]: "d".repeat(40) }, branches: { [`preview/pr-${other}`]: "d".repeat(40) } });
   await machine.setPlans({ versions: { ["d".repeat(40)]: VERSION().replace(`pr.${PULL_REQUEST}`, `pr.${other}`) } });
   const result = await channel(machine, ["pr", String(other)], { env: { PRISM_GITHUB_API: github.url } });
   assert.equal(result.code, 0, output(result));
