@@ -1,0 +1,8 @@
+{
+  "name": "prism-desktop-build",
+  "private": true,
+  "description": "The pinned Tauri CLI that scripts/build-desktop.mjs builds the desktop app with",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

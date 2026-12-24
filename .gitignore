@@ -6,3 +6,5 @@ node_modules
 
 skills/**/*.png
 desktop/target/
+desktop/app/gen/
+desktop/app/resources/
