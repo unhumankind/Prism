@@ -276,6 +276,11 @@ jobs:
   release-verify-draft:
     name: "Release: verify draft"
     needs: [release-please, release-package]
+    # The verdict reads the run's jobs and their annotations to tell a job that got no runner from one that failed.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     uses: ./.github/workflows/verify-package.yml
     with:
       source_ref: ${{ needs.release-please.outputs.tag }}
@@ -287,6 +292,9 @@ jobs:
   release-prerelease:
     name: "Release: prerelease"
     needs: [release-please, release-verify-draft]
+    # A macOS version that got no runner leaves the check cancelled although its platform passed, so the verdict decides here and below,
+    # and each later job names its own condition because the default one skips a job after any cancelled job before it.
+    if: ${{ !cancelled() && needs.release-verify-draft.outputs.passed == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -300,6 +308,11 @@ jobs:
   release-verify-public:
     name: "Release: verify public"
     needs: [release-please, release-package, release-prerelease]
+    if: ${{ !cancelled() && needs.release-prerelease.result == 'success' }}
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     uses: ./.github/workflows/verify-package.yml
     with:
       source_ref: ${{ needs.release-please.outputs.tag }}
@@ -311,6 +324,7 @@ jobs:
   release-publish:
     name: "Release: publish"
     needs: [release-please, release-package, release-verify-public]
+    if: ${{ !cancelled() && needs.release-verify-public.outputs.passed == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
