@@ -46,7 +46,7 @@ function reasonOf(error: any) {
   return String(cause?.code ?? cause?.message ?? error?.message ?? error);
 }
 
-/** Reads the pull request's head, that commit's newest Preview status, and the full commit it names, or throws a ChannelRefusal. */
+/** Reads the pull request's head, that commit's newest Preview status, and the full commit it names, which must be the tip of preview/pr-<N>, or throws a ChannelRefusal. */
 export async function readPreview(pullRequest: number, env: NodeJS.ProcessEnv = process.env): Promise<ReadyPreview> {
   let head: string;
   try {
@@ -81,5 +81,14 @@ export async function readPreview(pullRequest: number, env: NodeJS.ProcessEnv = 
     throw unreadable(pullRequest, `the commit ${short}: ${reasonOf(error)}`);
   }
   if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit) || !commit.startsWith(short)) throw unreadable(pullRequest, `GitHub names no full commit for ${short}`);
+  const branch = `preview/pr-${pullRequest}`;
+  let tip: unknown;
+  try {
+    tip = (await getJson(env, `branches/${encodeURIComponent(branch)}`))?.commit?.sha;
+  } catch (error) {
+    if (error instanceof GitHubAnswer && error.status === 404) throw unreadable(pullRequest, `there is no branch ${branch}`);
+    throw unreadable(pullRequest, `the branch ${branch}: ${reasonOf(error)}`);
+  }
+  if (tip !== commit) throw unreadable(pullRequest, `the tip of ${branch} is ${typeof tip === "string" && tip ? tip.slice(0, 12) : "unnamed"}, not ${short}`);
   return { pullRequest, version, commit };
 }

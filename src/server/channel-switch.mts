@@ -223,11 +223,11 @@ async function switchToPreview(pullRequest: number, print: Printer, env: NodeJS.
   }
   const failed = results.filter((result) => !result.moved);
   if (failed.length) {
-    if (moved.length) print(`New sessions in ${listed(moved.map((result) => harnessName(result.key)))} get Prism ${preview.version}, the preview of #${pullRequest}; sessions that run now stay on stable Prism until they end.`);
+    if (moved.length) print(`New sessions in ${listed(moved.map((result) => harnessName(result.key)))} get Prism ${preview.version}, the preview of #${pullRequest}; sessions that run now stay on the Prism they started with until they end.`);
     else print(`Every harness stays on stable Prism.`);
     return 1;
   }
-  print(`New sessions get Prism ${preview.version}, the preview of #${pullRequest}; sessions that run now stay on stable Prism until they end.`);
+  print(`New sessions get Prism ${preview.version}, the preview of #${pullRequest}; sessions that run now stay on the Prism they started with until they end.`);
   return 0;
 }
 
