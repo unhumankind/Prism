@@ -43,7 +43,7 @@ test("a sync stopped by a busy index lock syncs again by itself once the lock is
   assert.equal(onRemote(remote), false);
   await rm(lock);
   const status = await settled(async () => ({ state: (await readSyncStatus(a))?.state, pushed: onRemote(remote) }), { state: "ok", pushed: true });
-  assert.deepEqual(status, { state: "ok", pushed: true });
+  assert.deepEqual(status, { state: "ok", pushed: true }, `last sync: ${JSON.stringify(await readSyncStatus(a))}`);
 });
 
 test("a lock that stays is tried only a bounded number of times and stays reported", async (context) => {
