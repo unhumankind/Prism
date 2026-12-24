@@ -7,7 +7,7 @@ description: "Build, install, use, replace, and remove the local alpha of the Pr
 
 The Prism desktop app opens the [review app](review-app/index.md) in a window of its own and runs Prism's server, with no harness and no plugin installed.
 It is a local alpha: there is no download to fetch and no automatic update, so you build it from a checkout on the machine that will run it.
-The build is not signed.
+The build carries no developer signature, only a local one on macOS.
 
 The app runs the same Prism server as the plugin of the same version.
 When a Prism server of a plugin session already runs on the machine, the app asks it to close and takes its place, and your plugin sessions then use the app's server.
@@ -114,6 +114,7 @@ The item in the menu bar on macOS, or in the system tray on Windows and Linux, s
 - **Start Prism's server** appears when the server has stopped by itself, below the reason.
 
 While no Prism window is in front, a system notification tells you when a question waits for you, and choosing it opens that question.
+Questions that arrive together, or that already wait when Prism starts, share one notification, which opens the first of them.
 
 The window shows only Prism; a link to anywhere else opens in your default browser.
 When Prism opens a page of its own that a browser would show in a new tab, such as the component catalog, the same window shows it, and **Back** in its right-click menu returns.

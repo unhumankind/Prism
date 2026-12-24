@@ -135,6 +135,7 @@ pub struct Notice {
 }
 
 /// Decides which waiting items notify: each one once for as long as it waits, and none that the person saw waiting in a focused window.
+/// Items that arrive together share one notice, as every item does that waits already when the app starts.
 #[derive(Debug, Clone, Default)]
 pub struct Notifier {
     listed: HashSet<String>,
@@ -145,21 +146,20 @@ impl Notifier {
         Notifier::default()
     }
 
-    /// Takes the items that wait now, and answers a notice for each one that the update before did not list while no window has focus.
+    /// Takes the items that wait now, and answers at most one notice, for those that the update before did not list while no window has focus.
     pub fn update(&mut self, waiting: &[Waiting], focused: bool) -> Vec<Notice> {
         let before = std::mem::replace(&mut self.listed, waiting.iter().map(|item| item.id.clone()).collect());
         if focused {
             return Vec::new();
         }
-        waiting
-            .iter()
-            .filter(|item| !before.contains(&item.id))
-            .map(|item| Notice {
-                id: item.id.clone(),
-                title: "A question waits for you".into(),
-                body: format!("{} · {}", item.title, item.project),
-                place: item.place.clone(),
-            })
-            .collect()
+        let new: Vec<&Waiting> = waiting.iter().filter(|item| !before.contains(&item.id)).collect();
+        let Some(first) = new.first() else {
+            return Vec::new();
+        };
+        let (title, more) = match new.len() {
+            1 => ("A question waits for you".into(), String::new()),
+            count => (format!("{count} questions wait for you"), format!(", and {} more", count - 1)),
+        };
+        vec![Notice { id: first.id.clone(), title, body: format!("{} · {}{more}", first.title, first.project), place: first.place.clone() }]
     }
 }

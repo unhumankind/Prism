@@ -19,7 +19,7 @@
     "linux": {
       "deb": { "section": "devel" }
     },
-    "macOS": { "minimumSystemVersion": "13.5" },
+    "macOS": { "minimumSystemVersion": "13.5", "signingIdentity": "-" },
     "windows": {
       "webviewInstallMode": { "type": "skip" },
       "nsis": { "installMode": "currentUser" }
