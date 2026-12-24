@@ -2003,6 +2003,11 @@ prism-list-item mark {
   overscroll-behavior: contain;
 }
 
+/* The body reaches the dialog's edges, which would cut off a ring around it, so its ring stands inside. */
+.prism-dialog-body:focus-visible {
+  outline-offset: calc(-1 * var(--prism-stroke-strong));
+}
+
 .prism-dialog-body > :first-child {
   margin-top: 0;
 }

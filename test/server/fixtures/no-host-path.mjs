@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 // its own stub first.
 // On Windows a folder is dropped whole, so the dialog program powershell.exe, which sits beside programs the suite needs, stays on
 // PATH; there the confirmation itself runs no dialog program outside the temporary directory under Node's test runner.
+// SHELL names a shell that reads no profile, so the desktop entry's read of the login environment cannot bring a host back to PATH.
 
 /** The hosts that Prism runs itself. */
 export const HOST_NAMES = Object.freeze(["claude", "codex", "agy"]);
@@ -66,6 +67,10 @@ for (const name of [
   "ANTIGRAVITY_CONVERSATION_ID"
 ]) delete process.env[name];
 
+// Nor does it take the tool list that Claude Code's and Antigravity's MCP definitions give the plugin's server, which a verification of
+// a release before Prism left it out of test commands passes on: a server that a test starts lists every tool unless the test names a list.
+delete process.env.PRISM_MCP_TOOLS;
+
 const key = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
 if (!process.env.PRISM_TEST_PATH_GUARDED) {
   process.env[key] = (process.env[key] ?? "").split(path.delimiter).filter(Boolean).map(withoutHidden).filter(Boolean).join(path.delimiter);
@@ -73,6 +78,15 @@ if (!process.env.PRISM_TEST_PATH_GUARDED) {
   // and every other process reads a file that no one writes, in a private folder of this run, rather than one that the person or an
   // earlier run left elsewhere.
   process.env.PRISM_ACP_AGENTS = path.join(mkdtempSync(path.join(os.tmpdir(), "prism-test-acp-")), "acp-agents.json");
+  // The desktop entry reads the login environment from the shell that SHELL names, and the person's shell profile would put the real
+  // hosts back on PATH. SHELL names a shell that reads no profile instead: it takes its login and interactive flags and runs the command
+  // in the guarded environment. A test of the login environment names its own shell.
+  if (process.platform !== "win32") {
+    const shell = path.join(mkdtempSync(path.join(os.tmpdir(), "prism-test-shell-")), "sh");
+    writeFileSync(shell, '#!/bin/sh\nwhile [ "$1" = -l ] || [ "$1" = -i ]; do shift; done\nexec /bin/sh "$@"\n');
+    chmodSync(shell, 0o755);
+    process.env.SHELL = shell;
+  }
   // A test file that the runner starts in its own process imports this again, and finds PATH already guarded.
   process.env.PRISM_TEST_PATH_GUARDED = "1";
 }

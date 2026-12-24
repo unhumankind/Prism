@@ -1327,6 +1327,11 @@ const PHONE_QUERY = "(max-width: 720px)";
 // A question chosen on a filtered page opens Everything with that question picked, so it can be answered there.
 let pendingSelection: any = null;
 
+/** Selects the item of Attention's list whose key is `key` the next time Attention draws, as a page opened with `item=<key>` asks. */
+export function selectItem(key: string) {
+  pendingSelection = key;
+}
+
 /** Opens Attention with the question `gate` selected and its answer form shown, as another page's Answer does. */
 export function openQuestion(ctx: any, gate: any) {
   if (gate) pendingSelection = `gate:${gate}`;
@@ -1811,7 +1816,8 @@ function buildOpenEntries(data: any, ctx: any, viewer: any, people: any[]) {
     })),
     ...(data.needsYou ?? []).map((item: any, index: number) => {
       if (item.type !== "gate") {
-        return { key: `note:${index}`, source: "note", at: timeOf(item), item, ...noteEntry(item, ctx) };
+        // A run's question keeps its key across listings, `run:<run id>/<group id>`, since the desktop app's notification opens it by that key.
+        return { key: item.type === "migration-question" ? `run:${item.run}/${item.group}` : `note:${index}`, source: "note", at: timeOf(item), item, ...noteEntry(item, ctx) };
       }
       const forMeta = addressedMeta(item, viewer);
       const row = item.launch && item.kind === "assistance"

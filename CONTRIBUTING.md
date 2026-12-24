@@ -68,6 +68,11 @@ src/                 # editable server, native helper, and hook sources
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
   hooks/             # session hook entry points
+desktop/             # the desktop app's Cargo workspace
+  core/              # the shell's policy and behavior, a crate with no window and no process
+  app/               # the Tauri app, glue around core that draws the window, tray item, and notifications
+  licenses/          # license texts of crates whose packages carry none
+  package.json       # the pinned Tauri CLI
 dist/                # generated runtime and browser assets, same layout as src/; built, not committed
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
@@ -143,6 +148,22 @@ agy plugin install path/to/prism
 
 Run `agy plugin install` again after changing `dist/`, `skills/`, `mcp_config.json`, or `hooks.json` so Antigravity picks up the updated copy.
 
+### The desktop app
+
+The desktop app is a Tauri shell in `desktop/` that runs the built server on the native runtime's Node.js, and [its user guide](docs/user-guide/desktop-app.md) lists what each platform needs to build it.
+Besides the packages above, install the pinned Tauri CLI, then build the download of the machine you are on into `dist/desktop/`, a `.dmg` on macOS, an installer on Windows, and the `.deb` alone on Linux:
+
+```bash
+npm ci --prefix desktop --ignore-scripts
+npm run build:desktop                       # or: npm run build:desktop -- --out <dir>
+```
+
+`scripts/build-desktop.mjs` checks the toolchain and that `dist/` is fresh, stages the release package's entries, Node.js, and the license texts under `desktop/app/resources/`, runs Tauri, and lists what it wrote in `downloads.json`.
+The app's version is the one in the plugin manifests, so nothing under `desktop/` carries a version of its own.
+Keep every decision in `desktop/core`, where `cargo test` reaches it without a window system, and keep `desktop/app` to turning platform events into its events and its effects into Tauri calls.
+Start a test build with its own `HOME`, because the app asks the Prism server of your sessions to close and takes its place.
+A server with a harness on its `PATH` can also start a real session by itself, such as a format migration of a project it lists, so keep harnesses out of that `PATH`.
+
 ## Validation
 
 ```bash
@@ -193,7 +214,7 @@ PRISM_REQUIRE_BROWSER=1 npm test
 Agents follow the [`ci-workflows`](.agents/skills/ci-workflows/SKILL.md) skill before renaming or changing workflows under `.github/workflows/`, and people follow the same conventions.
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, static-check, and smoke job passed.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, desktop, static-check, and smoke job passed.
 CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest `CI` run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
@@ -226,6 +247,23 @@ Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them loc
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
+
+A test file that needs the desktop app's toolchain runs in no shard either.
+CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit, the Rust toolchain, the Tauri CLI, and the GTK and WebKitGTK development packages, and runs only those files, and `ci-gate` waits for it.
+One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux, and another builds the `.deb` and checks the server inside.
+Name such a file in `DESKTOP_FILES` in `scripts/test-shard.mjs`, in the same change as the code it tests.
+The job sets `PRISM_REQUIRE_DESKTOP=1`, under which a missing browser or toolchain fails the run instead of skipping its tests.
+Run the desktop files locally the way CI does; on macOS and Windows leave out `--with-deps`:
+
+```bash
+npm install -g playwright@1.63.0
+npx playwright install --with-deps webkit
+npm ci --prefix desktop --ignore-scripts
+PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=2400000
+node scripts/test-shard.mjs --desktop --list
+```
+
+While you change the desktop shell's crate, `cargo test --manifest-path desktop/Cargo.toml` runs its own tests, which need only the Rust toolchain.
 
 The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
 The run writes the table of the system it runs on: run the first command on Linux, and the second on Windows, with the concurrency that CI uses there.
@@ -408,6 +446,7 @@ node scripts/review-demo/mockup-compare.mjs --out /tmp/mockup-compare
 
 It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/`, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open and the Agents page showing Archived with one session's details open, and, from the agent-facts pictures in `scripts/review-demo/mockups/agent-facts/`, the Agents page that names each agent by its own name and links its work item) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
 Its harness setup scenes, from `settings-harnesses` to `update-toast`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/harness-setup/` of the Harnesses section, the Settings button advising a change, Settings opened by that advice, and the update toast, and answer the page's harness routes in the browser, so no harness program runs and no harness changes.
+Its desktop app scenes, `desktop-settings`, `desktop-notify`, and `desktop-quit`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/desktop-app/` of the Desktop app section of Settings, the Notifications row, and the quit dialog, and answer the routes of a server that the desktop app started in the browser, so no desktop app runs and nothing quits.
 `--scenes`, `--widths`, `--themes`, and `--densities` narrow the run.
 Read every pair: the layout check finds broken layouts, but only this comparison shows a screen that works and still looks nothing like the design.
 Differences that come from the demo's data, or from mockup content that is deliberately out of scope, are expected; name them in the pull request.
@@ -516,11 +555,30 @@ A development-only dependency, used only by tests, build scripts, linters, or CI
 | No license, unknown, or custom terms | Not allowed until the maintainer approves it |
 
 A package with a choice of licenses, such as `(MIT OR GPL-3.0)`, is used under the allowed one.
-`npm run check:licenses` enforces this table on every package in the npm lockfiles, and CI runs it.
+`npm run check:licenses` enforces this table on every package in the npm lockfiles and every crate in the Cargo lockfiles, and CI runs it.
 It treats every package that is not development-only as shipped, including optional platform packages.
 [`scripts/dependency-licenses.json`](scripts/dependency-licenses.json) holds the exact lists the check uses, so change it together with this table.
-An exception the maintainer approves goes under `approved` in that file, keyed by package name with the reason as its value.
-Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build collects.
+Its `lockfiles` lists the npm lockfiles, and its `cargoLockfiles` lists the Cargo lockfiles, whose crates all count as shipped apart from the workspace's own.
+A Cargo lockfile names no licenses, so the check takes each crate's license from [`scripts/cargo-licenses.json`](scripts/cargo-licenses.json) and fails on a crate that the file does not name.
+After a change to a Cargo lockfile, record the licenses again, which needs `cargo`, and commit the file with the lockfile:
+
+```bash
+node scripts/check-dependency-licenses.mjs --record-cargo
+```
+
+An exception the maintainer approves goes under `approved` in `scripts/dependency-licenses.json`, keyed by package or crate name with the reason as its value.
+A license the maintainer approves for every crate goes under `approvedLicenses`, keyed by its SPDX identifier.
+Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build or the desktop build collects.
+The desktop build takes each crate's text from the crate, and fails on a crate that carries none until `desktop/licenses/` holds the text from its repository, unless the crate offers Apache-2.0.
+
+### Approved exceptions
+
+The maintainer approved these exceptions for the desktop app on 2026-12-09:
+
+- The crates `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`, and `option-ext`, under MPL-2.0, which Tauri compiles into the app unmodified.
+- The license `Unicode-3.0`, a permissive data license, for any crate.
+- The GTK and WebKitGTK libraries, under LGPL, as separate, unmodified shared libraries that users can replace.
+  The maintainer approved this one for an AppImage, and no download uses it while Linux ships the `.deb` alone.
 
 ## Writing skills
 

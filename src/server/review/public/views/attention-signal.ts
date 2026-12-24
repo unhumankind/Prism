@@ -26,8 +26,10 @@ export function notificationText(count: number, project: any) {
   return { title: count === 1 ? "A question waits for you" : `${count} questions wait for you`, body: `Prism · ${project}` };
 }
 
-// What the Attention page offers for system notifications, from the browser's permission for this page.
-export function notifyControl(permission: any) {
+// What the Attention page offers for system notifications, from the browser's permission for this page;
+// on a server that the desktop app started, the desktop app notifies, so the page asks for no permission.
+export function notifyControl(permission: any, desktop = false) {
+  if (desktop) return '<span class="notify-control muted">The Prism desktop app notifies you when a question waits while no Prism window is in front.</span>';
   if (permission === "granted") return '<span class="notify-control muted">On for new questions while a Prism page is in the background.</span>';
   if (permission === "denied") return '<span class="notify-control muted">Blocked for this page in the browser settings.</span>';
   if (permission === "default") return '<span class="notify-control"><prism-button size="sm" data-notify>Notify me about new questions</prism-button></span>';

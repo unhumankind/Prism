@@ -32,11 +32,12 @@ Follow these conventions and check every coupled file whenever you change a work
 | `build-dist` | `Build dist` | Compiles `dist/` once and uploads the `built-dist` artifact |
 | `test-shards` | `Tests (Linux\|Windows, <shard>/<total>)` | Runs four Linux shards on Node 24 and eight Windows shards on Node 22 |
 | `timing-tests` | `Timing tests (Linux\|Windows)` | Runs `TIMING_FILES` alone so concurrent shard work does not skew latency bounds |
+| `desktop-tests` | `Desktop tests (Linux)` | Runs `DESKTOP_FILES` alone with Playwright's WebKit, the Rust toolchain, the GTK and WebKitGTK development packages, the Tauri CLI, and `PRISM_REQUIRE_DESKTOP` |
 | `static-checks` | `Static checks` | Builds `dist/` locally and checks manifests, SDM, licenses, test waits, store access, and scripts |
 | `host-smoke` | `Host smoke (Linux\|Windows)` | Installs Claude Code and Codex, smoke-tests Codex packaging on Linux, and runs `node scripts/host-smoke.mjs claude codex` |
 | `codex-latest-smoke` | `Codex latest smoke` | Tests a Codex model turn against `@openai/codex@latest` only on nightly and release runs |
 | `store-compat` | `Store compatibility` | Runs `scripts/store-compat.mjs` `check-samples` and `cross-release` against the release `.claude-plugin/marketplace.json` pins, on every run with no condition |
-| `ci-gate` | `CI gate` | Aggregates `build-dist`, `test-selection`, `static-checks`, `host-smoke`, `test-shards`, `timing-tests`, and `store-compat` for pull requests |
+| `ci-gate` | `CI gate` | Aggregates `build-dist`, `test-selection`, `static-checks`, `host-smoke`, `test-shards`, `timing-tests`, `desktop-tests`, and `store-compat` for pull requests |
 
 ## Naming conventions
 
@@ -53,6 +54,7 @@ Follow these conventions and check every coupled file whenever you change a work
 - Renaming the `CI` workflow `name:` requires updating `workflows: [CI]` in [`.github/workflows/report-main-failure.yml`](../../../.github/workflows/report-main-failure.yml), comments in `.github/workflows/flake-log.yml`, and prose in [`scripts/report-ci-failure.mjs`](../../../scripts/report-ci-failure.mjs), [`scripts/flake-log.mjs`](../../../scripts/flake-log.mjs), and [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
 - Renaming `ci-gate`, `test-shards`, or `ci-gate`'s `needs:` requires updating [`test/server/review-ci-browser.test.mjs`](../../../test/server/review-ci-browser.test.mjs), while keeping the two `"clause 83: ..."` test titles unchanged because [`docs/plans/review-app-places/kept-tests.json`](../../../docs/plans/review-app-places/kept-tests.json) freezes them.
 - Updating contributor skills under `.agents/skills/` stays out of released plugin packages because [`scripts/release-package.mjs`](../../../scripts/release-package.mjs) packages `.agents/plugins` rather than `.agents`.
+- Renaming `desktop-tests`, or changing its WebKit install, its `PRISM_REQUIRE_DESKTOP`, or its `--desktop` run, requires updating the frozen [`test/server/desktop-webkit-browser.test.mjs`](../../../test/server/desktop-webkit-browser.test.mjs) through a contract change.
 - Renaming `store-compat` or its `Store compatibility` name, or changing how it finds the pinned release or the `store-format` label, requires updating the frozen [`test/server/store-compat-ci.test.mjs`](../../../test/server/store-compat-ci.test.mjs) through a contract change.
 - The `store-compat` job asks for `pull-requests: read`, so each `release.yml` job that calls `validate.yml` grants it too, because a reusable workflow's jobs may ask only for what the caller grants.
 - The `Preview` commit status and the `preview/pr-<number>` branch are what the channel switch reads, and `scripts/host-smoke.mjs` installs `prism@<catalog name>`, so the preview's `prism-preview` catalog name in `scripts/release-package.mjs` and those names change together.

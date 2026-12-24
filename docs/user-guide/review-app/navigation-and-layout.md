@@ -11,7 +11,7 @@ The browser follows the operating system's light or dark setting and changes wit
 It shows compact density by default.
 The review app keeps the theme and density for you, so every project and every later session shows the same choice.
 The **Settings** button, the gear at the start of the status bar, or Ctrl+, (Cmd+, on a Mac) opens Settings, and the same key closes it.
-Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This computer** (Prism's own runs, Coding agents, Harnesses), and **Prism** (About Prism).
+Settings lists its sections down its left side in groups: **You** (Appearance, Layout, Personal), **This computer** (Prism's own runs, Coding agents, Harnesses, and, when the Prism desktop app started the server, Desktop app), and **Prism** (About Prism).
 A workspace's own settings open from its gear in the workspace switcher, as [Workspace settings](settings-and-harnesses.md#workspace-settings) describes, and the record store's details open from the store button in the status bar.
 It keeps one size whichever section shows, and a section longer than the dialog scrolls inside it.
 
@@ -37,6 +37,10 @@ On a phone Settings fills the window and opens on its list of sections; choosing
   When the chosen host is no longer found, or the stored choice cannot be read, a run starts on the first host Prism finds with its default model and says why, and with no host found it does not start.
 - **Coding agents** lists the [ACP agents](acp-agents.md) that Prism can launch or install, as [Coding agents in Settings](acp-agents.md#coding-agents-in-settings) describes.
 - **Harnesses** shows the Prism plugin of each coding tool and sets it up at the server's release, as [Harnesses in Settings](settings-and-harnesses.md#harnesses-in-settings) describes.
+- **Desktop app**, which only a server that the Prism desktop app started shows, turns **Start at login** on or off, names the app's version, and offers **Quit Prism…**.
+  Changing Start at login needs a tab that [can make changes](settings-and-harnesses.md#which-tabs-can-make-changes), and the choice then shows what the desktop app applied.
+  **Quit Prism…** asks first: the dialog lists each running launched session with its title, host, how long it has run, and project, or says that no session runs, and nothing stops until you choose **Quit Prism**; **Keep running** closes it.
+  Quitting stops Prism's server after its store syncs finish and ends no session's own process, but the sessions lose the server that they use for their gates and records.
 - **About Prism** names the version of Prism that runs the review app and whether a Prism plugin or the Prism desktop app started your personal Prism server.
   While a session whose Prism plugin is of another release is connected, it also lists them under **Sessions on another release**, each with its harness client and version, or **Unknown client**, its project folder, or **No project**, its plugin release, and the sentence that says how to align the two releases.
   For a plugin newer than the server, that sentence gives the `prism restart-server` command to run in a terminal, with the full path of that plugin's `dist/server/cli.mjs`.

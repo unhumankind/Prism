@@ -7,7 +7,9 @@ import "../hostless-path.mjs";
 // and at 390 pixels in the light theme; the agents scene compares the Agents page with its pictures at 1440 and 390 pixels in both themes; the topbar scene compares the closed phone top bar at 390 and 320 pixels (pass --widths 390,320).
 // The harness setup scenes, from settings-harnesses to update-toast, compare the Harnesses section, the advising Settings button, and the update toast with the approved
 // pictures in scripts/review-demo/mockups/harness-setup/, at 1440 pixels in both themes and at 390 pixels in the light theme, answering the harness routes in the browser.
-// A run of any of these seeds the demo with agents at work, which the other scenes then show too.
+// The desktop app scenes, desktop-settings, desktop-notify, and desktop-quit, compare the Desktop app section, the Notifications row, and the quit dialog of a server that the
+// desktop app started with the approved pictures in scripts/review-demo/mockups/desktop-app/, at the same widths and themes, answering that server's routes in the browser.
+// A run of any scene in AGENT_SCENES seeds the demo with agents at work, which the other scenes then show too.
 // The output folder holds one `<scene>-<width>-<theme>-<density>.png` per combination, the mockup on the left and the app on the right, and an index.html that shows them in pairs.
 // Playwright is not a dependency of this repository; the comparison uses an installed copy, local or global.
 import { execFileSync } from "node:child_process";
@@ -75,6 +77,42 @@ const harnessScene = (name, caption, { listing = HARNESSES, align, writable, ope
   ref: "roadmap",
   picture: (width, theme) => harnessPicture(`${name}-${width}-${theme}.png`),
   prepare: (page) => harnessRoutes(page, { listing, align, writable }),
+  open
+});
+
+// The desktop app scenes answer, in the browser, what a server that the desktop app started answers, with the approved pictures' release and
+// sessions, so no desktop app runs and nothing quits; the tab holds a stand-in write session, as the desktop app's window holds a real one.
+const DESKTOP_RELEASE = "0.43.0";
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+async function desktopRoutes(page) {
+  // The demo's server refuses the stand-in session and the page then drops it, so its removal is held back for the shot.
+  await page.addInitScript(() => {
+    sessionStorage.setItem("prism-write-session", "mockup-compare");
+    Storage.prototype.removeItem = () => {};
+  });
+  const json = (route, body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/releases", (route) => json(route, { release: DESKTOP_RELEASE, startedBy: "desktop", sessions: [] }));
+  await page.route("**/api/desktop", (route) => json(route, { openAtLogin: false, version: DESKTOP_RELEASE, running: [
+    { id: "launch-00000000000000a1", title: "Harden request retries", project: "/Users/michael/SoftwareProjects/demo", host: "Claude Code", startedAt: minutesAgo(12) },
+    { id: "launch-00000000000000a2", title: "Export activity reports", project: "/Users/michael/SoftwareProjects/exports", host: "Codex", startedAt: minutesAgo(3) }
+  ] }));
+}
+
+// Opens Settings at one section, chosen from the list as a person does, so a phone shows the section too.
+async function openSection(page, name) {
+  await page.click("#settings-button");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("treeitem", { name }).click();
+  await dialog.getByRole("region", { name }).waitFor({ timeout: 5000 });
+  return dialog;
+}
+
+const desktopScene = (name, caption, { search, open }) => ({
+  caption,
+  ref: "roadmap",
+  search,
+  picture: (width, theme) => agentPicture(`${name}-${width}-${theme}.png`, "desktop-app"),
+  prepare: desktopRoutes,
   open
 });
 
@@ -207,6 +245,17 @@ const SCENES = {
     listing: UPDATED,
     open: (page) => page.locator("prism-toast[shown]").filter({ hasText: `Prism updated to release ${HARNESS_RELEASE}` }).waitFor({ timeout: 5000 })
   }),
+  "desktop-settings": desktopScene("desktop-settings", "Settings at Desktop app: start at login, the release, and Quit Prism", { open: (page) => openSection(page, "Desktop app") }),
+  "desktop-notify": desktopScene("desktop-notify", "Settings at Appearance on a desktop server: the desktop app notifies", {
+    async open(page) {
+      const dialog = await openSection(page, "Appearance");
+      await dialog.getByText("The Prism desktop app notifies you").waitFor({ timeout: 5000 });
+    }
+  }),
+  "desktop-quit": desktopScene("desktop-quit", "The quit dialog with two running sessions", {
+    search: { desktop: "quit" },
+    open: (page) => page.getByRole("dialog", { name: "Quit Prism?" }).waitFor({ timeout: 5000 })
+  }),
   archived: {
     caption: "The Agents page showing Archived, one session's details open",
     ref: "agents",
@@ -265,11 +314,13 @@ async function shootApp(browser, project, { scene, width, theme }) {
   const visit = async () => {
     const url = new URL("review", project.url);
     url.searchParams.set("artifact", SCENES[scene].ref);
+    for (const [key, value] of Object.entries(SCENES[scene].search ?? {})) url.searchParams.set(key, value);
     await page.goto(url.href);
     await page.waitForSelector('#artifact[aria-busy="false"]', { timeout: 15000 });
     // The demo tab can only read, and the mockups show the page without notices, so the read-only banner is dismissed before the shot.
     const readOnly = page.locator("#read-only:not([hidden])").getByRole("button", { name: "Dismiss" });
-    if (await readOnly.count()) await readOnly.click();
+    // A scene whose address opens a dialog covers the banner, so the button is clicked without a pointer.
+    if (await readOnly.count()) await readOnly.evaluate((element) => element.click());
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(500);
   };
