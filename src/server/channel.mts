@@ -50,8 +50,10 @@ export function previewFolder(folder: string) {
  * A process that this plugin launches, which may load the plugin of either channel, takes this folder, so a preview plugin appends -preview again and a stable plugin keeps the stable folder.
  */
 export function stableFolder(folder: string) {
+  // The stable channel hands its folder on exactly as it was given.
+  if (!inPreview()) return folder;
   const resolved = path.resolve(folder);
-  return inPreview() && path.basename(resolved).endsWith(PREVIEW_SUFFIX) ? resolved.slice(0, -PREVIEW_SUFFIX.length) : resolved;
+  return path.basename(resolved).endsWith(PREVIEW_SUFFIX) ? resolved.slice(0, -PREVIEW_SUFFIX.length) : resolved;
 }
 
 /** The folder this channel uses in place of a stable folder: the folder itself in the stable channel, else its preview folder. */
