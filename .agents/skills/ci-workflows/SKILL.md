@@ -32,7 +32,7 @@ Follow these conventions and check every coupled file whenever you change a work
 | `build-dist` | `Build dist` | Compiles `dist/` once and uploads the `built-dist` artifact |
 | `test-shards` | `Tests (Linux\|Windows, <shard>/<total>)` | Runs four Linux shards on Node 24 and eight Windows shards on Node 22 |
 | `timing-tests` | `Timing tests (Linux\|Windows)` | Runs `TIMING_FILES` alone so concurrent shard work does not skew latency bounds |
-| `desktop-tests` | `Desktop tests (Linux)` | Runs `DESKTOP_FILES` alone with Playwright's WebKit, the Rust toolchain, and `PRISM_REQUIRE_DESKTOP` |
+| `desktop-tests` | `Desktop tests (Linux)` | Runs `DESKTOP_FILES` alone with Playwright's WebKit, the Rust toolchain, the GTK and WebKitGTK development packages, the Tauri CLI, and `PRISM_REQUIRE_DESKTOP` |
 | `static-checks` | `Static checks` | Builds `dist/` locally and checks manifests, SDM, licenses, test waits, store access, and scripts |
 | `host-smoke` | `Host smoke (Linux\|Windows)` | Installs Claude Code and Codex, smoke-tests Codex packaging on Linux, and runs `node scripts/host-smoke.mjs claude codex` |
 | `codex-latest-smoke` | `Codex latest smoke` | Tests a Codex model turn against `@openai/codex@latest` only on nightly and release runs |

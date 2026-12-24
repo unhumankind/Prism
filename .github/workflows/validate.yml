@@ -334,7 +334,7 @@ jobs:
   desktop-tests:
     name: Desktop tests (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -347,7 +347,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.npm
-          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json') }}
+          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json', 'desktop/package-lock.json') }}
           restore-keys: |
             npm-native-build-${{ runner.os }}-
 
@@ -357,12 +357,18 @@ jobs:
           npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
           npm run build:native
 
-      # This step reads nothing under desktop/, so it passes before the shell's crates are there.
       - name: Install the Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           cargo --version
+
+      # The app's own build needs the development files of its web view, tray item, and icons, and the Tauri CLI packs the downloads.
+      - name: Install the desktop build's packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev file
+          npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
 
       - name: Install Playwright for the browser tests
         run: |
@@ -375,7 +381,7 @@ jobs:
       - name: Test the desktop files
         env:
           PRISM_REQUIRE_DESKTOP: "1"
-        run: node scripts/test-shard.mjs --desktop -- --test-timeout=1200000
+        run: node scripts/test-shard.mjs --desktop -- --test-timeout=2400000
 
   static-checks:
     name: Static checks
