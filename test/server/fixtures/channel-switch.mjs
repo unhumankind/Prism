@@ -187,9 +187,10 @@ export async function stableInstalled(machine, { claude = true, codex = true, en
 
 /**
  * A stand-in for GitHub's REST API: pulls maps a number to its head sha or to a status code, statuses maps a head sha to its
- * statuses newest first, commits maps a short sha to the full one; status overrides every answer with that code. It records each request.
+ * statuses newest first, commits maps a short sha to the full one, branches maps a branch name to its tip sha or to a status code;
+ * status overrides every answer with that code. It records each request.
  */
-export async function fakeGitHub(context, { pulls = { [PULL_REQUEST]: HEAD }, statuses = { [HEAD]: [SUCCESS()] }, commits = { [SHA.slice(0, 12)]: SHA }, status = null } = {}) {
+export async function fakeGitHub(context, { pulls = { [PULL_REQUEST]: HEAD }, statuses = { [HEAD]: [SUCCESS()] }, commits = { [SHA.slice(0, 12)]: SHA }, branches = { [`preview/pr-${PULL_REQUEST}`]: SHA }, status = null } = {}) {
   const requests = [];
   const server = http.createServer((request, response) => {
     requests.push({ method: request.method, url: request.url, authorization: request.headers.authorization ?? null });
@@ -210,6 +211,14 @@ export async function fakeGitHub(context, { pulls = { [PULL_REQUEST]: HEAD }, st
     if (rest[0] === "commits" && rest.length === 2) {
       const full = commits[rest[1]] ?? (rest[1].length === 40 ? rest[1] : undefined);
       return full ? send(200, { sha: full }) : send(422, { message: "No commit found for SHA" });
+    }
+    if (rest[0] === "branches" && rest.length >= 2) {
+      // GitHub answers a branch named with its slash encoded or not, and 404 "Branch not found" for a missing one.
+      const name = rest.slice(1).map(decodeURIComponent).join("/");
+      const tip = branches[name];
+      if (tip === undefined) return send(404, { message: "Branch not found" });
+      if (typeof tip === "number") return send(tip, { message: "planned" });
+      return send(200, { name, commit: { sha: tip } });
     }
     return send(404, { message: "Not Found" });
   });

@@ -66,7 +66,10 @@ test("§11 §12: a pull request without a successful preview changes nothing and
     { name: "no pull request", github: { pulls: {} }, message: new RegExp(`no pull request #${PULL_REQUEST} in ${REPOSITORY}`) },
     { name: "GitHub fails", github: { status: 500 }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) },
     { name: "unreadable status", github: { statuses: { [HEAD]: [{ context: "Preview", state: "success", description: "something else" }] } }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) },
-    { name: "unknown commit", github: { commits: {} }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) }
+    { name: "unknown commit", github: { commits: {} }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) },
+    { name: "commit not the preview branch's tip", github: { branches: { [`preview/pr-${PULL_REQUEST}`]: "c".repeat(40) } }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) },
+    { name: "no preview branch", github: { branches: {} }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) },
+    { name: "preview branch unreadable", github: { branches: { [`preview/pr-${PULL_REQUEST}`]: 500 } }, message: new RegExp(`could not read the preview of #${PULL_REQUEST} from GitHub`) }
   ];
   for (const { name, github: plan, message } of cases) {
     await t.test(name, async (t) => {
@@ -90,7 +93,7 @@ test("§11 §12: a pull request without a successful preview changes nothing and
   });
 });
 
-test("§11: the switch reads the pull request, its head's Preview status, and the commit, with a token when one is set", async (t) => {
+test("§11: the switch reads the pull request, its head's Preview status, the commit, and the preview branch's tip, with a token when one is set", async (t) => {
   const github = await fakeGitHub(t);
   const machine = await switchMachine(t, { github });
   await stableInstalled(machine);
@@ -100,6 +103,7 @@ test("§11: the switch reads the pull request, its head's Preview status, and th
   assert.ok(paths.includes(`/repos/${REPOSITORY}/pulls/${PULL_REQUEST}`), "the pull request was read");
   assert.ok(paths.some((route) => route.startsWith(`/repos/${REPOSITORY}/commits/${HEAD}/status`)), "the head's statuses were read");
   assert.ok(paths.includes(`/repos/${REPOSITORY}/commits/${SHA.slice(0, 12)}`), "the short commit was resolved");
+  assert.ok(paths.includes(`/repos/${REPOSITORY}/branches/preview%2Fpr-${PULL_REQUEST}`), "the preview branch's tip was read");
   assert.ok(github.requests.every((request) => request.method === "GET"), "GitHub is only read");
   assert.ok(github.requests.every((request) => request.authorization === "Bearer token-from-gh"), "GH_TOKEN is sent before GITHUB_TOKEN");
 });
@@ -139,10 +143,10 @@ test("§15 §16 §18 §20: a switch writes the preview catalog, moves both harne
   });
   assert.match(output(result), /Claude Code/);
   assert.match(output(result), /Codex/);
-  assert.match(output(result), new RegExp(`New sessions get Prism ${VERSION().replace(/\./g, "\\.")}, the preview of #${PULL_REQUEST}; sessions that run now stay on stable Prism until they end\\.`));
+  assert.match(output(result), new RegExp(`New sessions get Prism ${VERSION().replace(/\./g, "\\.")}, the preview of #${PULL_REQUEST}; sessions that run now stay on the Prism they started with until they end\\.`));
 });
 
-test("§16: a switch to a newer build updates the preview and leaves the disabled stable plugin as it is", async (t) => {
+test("§16 §20: a switch to a newer build updates the preview, leaves the disabled stable plugin as it is, and never says open sessions run stable Prism", async (t) => {
   const github = await fakeGitHub(t);
   const machine = await switchMachine(t, { github });
   await stableInstalled(machine);
@@ -159,6 +163,8 @@ test("§16: a switch to a newer build updates the preview and leaves the disable
   assert.equal(machine.state("claude").plugins["prism@prism-preview"].release, VERSION(2));
   assert.match(await readFile(machine.codexConfig, "utf8"), /\[plugins\."prism@prism"\]\nenabled = false\n/);
   assert.equal((await readJson(path.join(machine.folder.directory, "preview-switch.json"))).harnesses["claude-code"].stableDisabled, true, "the record still says the switch disabled stable");
+  assert.match(output(result), /sessions that run now stay on the Prism they started with until they end\./);
+  assert.doesNotMatch(output(result), /stay on stable Prism/, "open sessions run the earlier preview, not stable Prism");
 });
 
 test("§16: Codex's prism-preview marketplace from another folder is removed before the catalog is added", async (t) => {
@@ -195,7 +201,7 @@ test("§16 §20: a harness whose program is missing is skipped and named, and no
   });
 });
 
-test("§17: a preview that fails to install leaves the stable plugin enabled in that harness and the other harness still switches", async (t) => {
+test("§17 §20: a preview that fails to install leaves the stable plugin enabled in that harness and the other harness still switches", async (t) => {
   const github = await fakeGitHub(t);
   const machine = await switchMachine(t, { github });
   await stableInstalled(machine);
@@ -209,6 +215,7 @@ test("§17: a preview that fails to install leaves the stable plugin enabled in 
   assert.equal(machine.state("claude").plugins["prism@prism-preview"], undefined);
   assert.equal(machine.state("codex").plugins["prism@prism-preview"].release, VERSION(), "Codex still switched");
   assert.equal((await readJson(path.join(machine.folder.directory, "preview-switch.json"))).harnesses["claude-code"], undefined, "the record lists only switched harnesses");
+  assert.match(output(result), new RegExp(`New sessions in Codex get Prism ${VERSION().replace(/\./g, "\\.")}, the preview of #${PULL_REQUEST}; sessions that run now stay on the Prism they started with until they end\\.`), "§20: the moved harnesses are named");
   await t.test("Codex", async (t) => {
     const github = await fakeGitHub(t);
     const codexMachine = await switchMachine(t, { github, harnesses: ["codex"] });

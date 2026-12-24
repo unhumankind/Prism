@@ -11,12 +11,13 @@ import { defer, removeLast } from "./fixtures/teardown.mjs";
 import { channel, fakeGitHub, output, PULL_REQUEST, readJson, SHA, stableInstalled, switchMachine, VERSION } from "./fixtures/channel-switch.mjs";
 import { prepareDirectory, writeDiscovery } from "../../dist/server/review/review-app-discovery.mjs";
 
-// The channel switch where an earlier run left a harness half moved, and where the stable app folder's own name would make the preview
-// share it, through the channel command against the stub harnesses and stand-in GitHub of the acceptance tests.
+// Frozen acceptance tests of the channel-switch slice of pull-request-previews/preview-channel: the channel switch where an earlier run left
+// a harness half moved (§18, §21), and where the stable app folder's own name would make the preview share it (§22), through the channel
+// command against the stub harnesses and stand-in GitHub of channel-switch.test.mjs.
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
 
-test("a stable app folder whose name ends in -preview is refused before GitHub, any harness, store clone, or server is touched", async (t) => {
+test("§22: a stable app folder whose name ends in -preview is refused before GitHub, any harness, store clone, or server is touched", async (t) => {
   const github = await fakeGitHub(t);
   const machine = await switchMachine(t, { github });
   await stableInstalled(machine);
@@ -52,7 +53,7 @@ test("a stable app folder whose name ends in -preview is refused before GitHub, 
   assert.equal(git(clone, "status", "--porcelain"), "");
 });
 
-test("a later switch that fails in a harness still on an earlier preview keeps its entry, and channel stable re-enables its stable plugin", async (t) => {
+test("§18 §21: a later switch that fails in a harness still on an earlier preview keeps its entry, and channel stable re-enables its stable plugin", async (t) => {
   const github = await fakeGitHub(t);
   const machine = await switchMachine(t, { github });
   await stableInstalled(machine);
@@ -72,7 +73,7 @@ test("a later switch that fails in a harness still on an earlier preview keeps i
   assert.equal(machine.state("claude").plugins["prism@prism"].enabled, true);
 });
 
-test("channel stable that removed the preview but could not enable stable finishes when it is run again", async (t) => {
+test("§21: channel stable that removed the preview but could not enable stable finishes when it is run again", async (t) => {
   const github = await fakeGitHub(t);
   const machine = await switchMachine(t, { github });
   await stableInstalled(machine);
@@ -91,4 +92,17 @@ test("channel stable that removed the preview but could not enable stable finish
   assert.equal(machine.state("claude").plugins["prism@prism"].enabled, true);
   assert.match(output(again), /Back on stable Prism .* in Claude Code;/);
   assert.equal(await exists(path.join(machine.folder.directory, "preview-switch.json")), false, "the record is removed");
+});
+
+test("§21: channel stable with no record and no preview leaves a stable plugin the person disabled as it is", async (t) => {
+  const github = await fakeGitHub(t);
+  const machine = await switchMachine(t, { github });
+  await stableInstalled(machine, { enabled: false });
+  const configBefore = await readFile(machine.codexConfig, "utf8");
+  const result = await channel(machine, ["stable"]);
+  assert.equal(result.code, 0, output(result));
+  assert.match(output(result), /No harness runs a preview/);
+  assert.deepEqual(machine.changes(), []);
+  assert.equal(machine.state("claude").plugins["prism@prism"].enabled, false);
+  assert.equal(await readFile(machine.codexConfig, "utf8"), configBefore);
 });
