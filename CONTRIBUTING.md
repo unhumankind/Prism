@@ -667,7 +667,7 @@ A pull request that changes the native runtime also gets its bundles on a prerel
 The workflow installs the preview from GitHub in Claude Code and Codex, then sets the `Preview` commit status on the head to its version and commit.
 Closing the pull request deletes the branch and its prereleases.
 Pull requests from forks get no preview, because their token cannot write to this repository.
-Do not install a preview on a machine with real records until the channel switch, which keeps a preview's server and store apart from the stable plugin's, ships.
+Switch to a preview with `node <stable Prism>/dist/server/cli.mjs channel pr <number>` and back with `channel stable`, which keep a preview's server and store clones apart from the stable plugin's, rather than installing `prism@prism-preview` by hand.
 
 ## Cutting a release
 

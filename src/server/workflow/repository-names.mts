@@ -24,8 +24,9 @@ export const portableRepositoryName = (name: string) => typeof name === "string"
 const REGISTRATION_MAX_BYTES = 64 * 1024;
 // The refusals of a checkout's repository name, which every record operation reports while the checkout stays refused.
 export const REPOSITORY_REFUSALS = Object.freeze(["repository_name_missing", "repository_name_invalid", "repository_remote_registered", "repository_name_taken", "repository_unconfirmed"]);
-// The sync outcomes after which the store holds the registration that won, or holds it only locally because nothing else shares the store's remote.
-const CONFIRMING = new Set(["ok", "conflicts", "no_upstream", "not_a_repository"]);
+// The sync outcomes after which the store holds the registration that won, or holds it only locally because nothing else shares the store's remote,
+// or because a preview's clone is not on its preview branch and so shares nothing with the remote.
+const CONFIRMING = new Set(["ok", "conflicts", "no_upstream", "not_a_repository", "preview_branch_required"]);
 
 const git = (root: string, args: string[]) => new Promise<string | null>((resolve) => {
   execGit(["-C", root, ...args], { timeout: 10000 }, (error, stdout) => resolve(error ? null : stdout.trim()));
