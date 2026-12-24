@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.51.0](https://github.com/unhumankind/Prism/compare/v0.50.0...v0.51.0) (2026-12-24)
+
+
+### Added
+
+* add work-item Inbox tab to initiative and slice pages ([#758](https://github.com/unhumankind/Prism/issues/758)) ([6ccc07b](https://github.com/unhumankind/Prism/commit/6ccc07b5db8748e9485510d406d55b63f81c3e4a))
+* redesign Attention inbox grouping and add team addressing ([8f4cad9](https://github.com/unhumankind/Prism/commit/8f4cad9ae0149d7a3f14bceb6257f6bffc7b5a50))
+
+
+### Fixed
+
+* **antigravity:** match simultaneous identical calls to their conversations in order ([#759](https://github.com/unhumankind/Prism/issues/759)) ([225990d](https://github.com/unhumankind/Prism/commit/225990ddd72418a3e9674109355eb3b5f4acdc5a)), closes [#749](https://github.com/unhumankind/Prism/issues/749)
+* **notes:** store where a note goes together with the note ([#756](https://github.com/unhumankind/Prism/issues/756)) ([7d996f8](https://github.com/unhumankind/Prism/commit/7d996f86d8f6fcf18e9f2c4bcd0a380d9cd7045e)), closes [#755](https://github.com/unhumankind/Prism/issues/755)
+* **store-sync:** start a busy-lock retry as soon as the failed sync ends, and treat Windows lock refusals as busy ([#761](https://github.com/unhumankind/Prism/issues/761)) ([939d105](https://github.com/unhumankind/Prism/commit/939d105d61f89dadd01c800a46b1a7f3206de1bc))
+* **store-sync:** sync again when another Git process holds a lock file for a moment ([#760](https://github.com/unhumankind/Prism/issues/760)) ([9819288](https://github.com/unhumankind/Prism/commit/9819288757cab263391d87657b5dbfca88b890d3))
+
 ## [0.50.0](https://github.com/unhumankind/Prism/compare/v0.49.0...v0.50.0) (2026-12-21)
 
 
