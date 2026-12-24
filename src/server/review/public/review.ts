@@ -662,9 +662,11 @@ function confirmAction({ title, message }: { title: string; message: any }) {
   });
 }
 
+const grantInAddress = () => new URLSearchParams(location.hash.slice(1)).get("write");
+
 // Exchanges a grant in the address fragment once, and removes the fragment without a new history entry so a reload or a copied address holds no grant.
 async function takeWriteGrant() {
-  const grant = new URLSearchParams(location.hash.slice(1)).get("write");
+  const grant = grantInAddress();
   if (!grant) return;
   history.replaceState(history.state, "", `${location.pathname}${location.search}`);
   try {
@@ -4079,6 +4081,10 @@ function watchDrawerWidth() {
 }
 
 async function initialize() {
+  // The desktop app opens each link in its one window. When that window already shows the address, only the fragment changes and nothing loads, so the page loads again to take the grant.
+  window.addEventListener("hashchange", () => {
+    if (grantInAddress()) location.reload();
+  });
   await takeWriteGrant();
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
