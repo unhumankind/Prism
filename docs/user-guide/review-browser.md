@@ -1599,9 +1599,10 @@ Prism keeps which sentences each session heard in `release-told.json` in its sta
 
 ### Update every harness
 
-An update goes to the newer release, and otherwise, on a server that a Prism plugin started, to the server's own release while the last update to it left a harness failed, so that harness can be retried after the server moved.
+An update goes to the newer release, and otherwise, on a server that a Prism plugin started, to the server's own release while the last update to it left failed a harness that `retry` lists, so that harness can be retried after the server moved.
 Your personal Prism server offers it when a Prism plugin started it, it runs a release of the form `<major>.<minor>.<patch>`, it does not run in a cloud session, and there is such a release.
 `GET api/release-updates` answers `update` as `{ "offered", "reason", "release", "retry", "steps" }`: `release` is the update's release or `null`, and while offered `reason` is `null` and `retry` lists, in the order Settings shows the harnesses, each harness that the update to that release left failed with its `id`, `name`, and recorded `failure`.
+`retry` leaves out a failed harness whose installed plugin is now a preview or a release later than the update's, so with no other failed harness a server that moved to the release offers no update.
 Otherwise `offered` is `false`, `retry` is empty, and `reason` is the first that applies:
 
 - A server that runs a preview: `This Prism runs a preview, which only the channel switch changes.`, and its `newer` is always `null`.
@@ -1611,7 +1612,7 @@ Otherwise `offered` is `false`, `retry` is empty, and `reason` is the first that
 
 For a server that the desktop app started and a newer release, `steps` lists the desktop app guide's steps that replace the app with a build of that release, for your computer, and it is empty otherwise:
 
-1. `In your checkout of Prism, run git fetch --tags and git checkout prism--v<N>.`, so the build is exactly that release.
+1. `In your checkout of Prism, run git fetch --tags and git checkout v<N>.`, so the build is exactly that release.
 2. `Build the desktop app there with npm ci --prefix scripts/native-build --ignore-scripts, npm ci --prefix src/native-runtime --ignore-scripts, npm ci --prefix desktop --ignore-scripts, npm run build:native, and npm run build:desktop.`
 3. `Let your launched sessions end, then choose Quit Prism in the menu bar item.` on macOS, and `in the tray item.` elsewhere.
 4. On macOS `Open dist/desktop/Prism-<N>-darwin-<arch>.dmg and drag Prism to Applications over the old app.`, on Windows `Run dist\desktop\Prism-<N>-win32-x64.exe.`, and elsewhere `Install the new build with sudo apt-get install --reinstall ./dist/desktop/Prism-<N>-linux-<arch>.deb.`, where `<arch>` is `arm64` on an ARM processor and `x64` otherwise.
@@ -1626,7 +1627,7 @@ After you confirm, Prism changes each harness in order with the same catalog and
 The answer lists one result per harness in the order Settings shows them, with the release the harness reports afterwards:
 
 - `updated`, with `<harness> now has the Prism plugin of release <N>.` and the steps left to you: in Claude Code, `Start a new Claude Code session to load the newer skills.`, and in Codex, `Trust Prism's hooks again through /hooks in Codex.` and `Start a new Codex session to load the newer skills.`
-- `failed`, with the failed command and the harness's own last error line, and no steps; send the same request naming that harness to retry it, or after the server moved to the release, the request with no harnesses.
+- `failed`, with the failed command and the harness's own last error line, or, for a harness that fails before any command runs, such as one whose program can no longer run, the reason Prism cannot change it, and no steps; send the same request naming that harness to retry it, or after the server moved to the release, the request with no harnesses.
 - `unchanged`, for a harness on a preview: `<harness> has the Prism preview <P>, which Prism leaves unchanged.`
 - `unchanged`, for a harness that already has the release: `<harness> already has the Prism plugin of release <N>, which Prism leaves unchanged.`, and for one that has a later release, which the dialog does not name either: `<harness> has the Prism plugin of release <L>, later than release <N>, which Prism leaves unchanged.`
 

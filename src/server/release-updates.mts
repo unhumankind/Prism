@@ -337,7 +337,7 @@ export function desktopUpdateSteps(release: string, platform: NodeJS.Platform = 
   const mac = platform === "darwin";
   const windows = platform === "win32";
   return [
-    `In your checkout of Prism, run git fetch --tags and git checkout prism--v${release}.`,
+    `In your checkout of Prism, run git fetch --tags and git checkout v${release}.`,
     "Build the desktop app there with npm ci --prefix scripts/native-build --ignore-scripts, npm ci --prefix src/native-runtime --ignore-scripts, npm ci --prefix desktop --ignore-scripts, npm run build:native, and npm run build:desktop.",
     `Let your launched sessions end, then choose Quit Prism in the ${mac ? "menu bar item" : "tray item"}.`,
     mac ? `Open dist/desktop/Prism-${release}-darwin-${arch}.dmg and drag Prism to Applications over the old app.`
@@ -350,27 +350,49 @@ export function desktopUpdateSteps(release: string, platform: NodeJS.Platform = 
 /** A harness that an update to the release left failed, with the reason recorded for it. */
 export interface RetryHarness { id: string; name: string; failure: string }
 
-/** The harnesses, in list order, that the update to `release` that `record` holds left failed, while no going back declined it. */
-export function failedHarnesses(record: UpdateRecord | null, release: string | null): RetryHarness[] {
-  if (record === null || release === null || record.to !== release || record.declined !== null) return [];
-  return HARNESSES.filter(({ id }) => Object.hasOwn(record.failed, id)).map(({ id, name }) => ({ id, name, failure: record.failed[id] }));
+// The ids, in list order, of the harnesses that the update to `release` that `record` holds left failed, while no going back declined it.
+const failedIds = (record: UpdateRecord | null, release: string | null) =>
+  record === null || release === null || record.to !== release || record.declined !== null ? [] : HARNESSES.filter(({ id }) => Object.hasOwn(record.failed, id)).map(({ id }) => id);
+
+/**
+ * The harnesses, in list order, that the update to `release` that `record` holds left failed, while no going back declined it, leaving out
+ * a harness whose installed plugin, as `installed` maps its id to the release it reports, is now a preview or a stable release past `release`.
+ */
+export function failedHarnesses(record: UpdateRecord | null, release: string | null, installed: Record<string, string | null> = {}): RetryHarness[] {
+  const moved = (id: string) => {
+    const now = installed[id] ?? null;
+    return now !== null && (!isStable(now) || compareReleases(now, release!) > 0);
+  };
+  return failedIds(record, release).filter((id) => !moved(id)).map((id) => ({ id, name: harnessOf(id)!.name, failure: record!.failed[id] }));
+}
+
+/**
+ * The release of the Prism plugin that each harness the update to `release` left failed now reports, or null when it reports none, so that
+ * a retry leaves out a harness that has since moved to a preview or past `release`; the listing runs only for those harnesses.
+ */
+export async function failedInstalls({ record, release, directory, env = process.env }: { record: UpdateRecord | null; release: string | null; directory: string; env?: NodeJS.ProcessEnv }) {
+  const ids = failedIds(record, release);
+  if (ids.length === 0) return {} as Record<string, string | null>;
+  const entries = await listHarnesses({ release: release!, directory, env, only: ids });
+  return Object.fromEntries(entries.map((entry) => [entry.id, entry.plugin?.release ?? null])) as Record<string, string | null>;
 }
 
 /**
  * The Update that the personal server offers, for the update's release: the newer release; else, on the server that a plugin started, its
- * own release while the update to it left a harness failed, so that harness can be retried after the server moved; else none. It is
+ * own release while the update to it left failed a harness that the retry lists, so that harness can be retried after the server moved;
+ * else none. `installed` maps each failed harness to the release it reports now, so the retry leaves out one on a preview or a later release. It is
  * offered only on the server that a plugin started, of a stable release, outside a cloud session; otherwise it says the first reason that
  * applies, or none when there is no release to update to, and a server the desktop app started names the steps that update the desktop app.
  */
-export function updateOffer({ running, newer, startedBy, record = null, env = process.env, platform = process.platform, processor = process.arch }: { running: string | null; newer: string | null; startedBy: string; record?: UpdateRecord | null; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; processor?: string }) {
+export function updateOffer({ running, newer, startedBy, record = null, installed = {}, env = process.env, platform = process.platform, processor = process.arch }: { running: string | null; newer: string | null; startedBy: string; record?: UpdateRecord | null; installed?: Record<string, string | null>; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; processor?: string }) {
   const own = startedBy === "plugin";
-  const release = newer ?? (own && isStable(running) && failedHarnesses(record, running).length > 0 ? running : null);
+  const release = newer ?? (own && isStable(running) && failedHarnesses(record, running, installed).length > 0 ? running : null);
   const declined = { offered: false, release, retry: [] as RetryHarness[], steps: [] as string[] };
   if (!isStable(running)) return { ...declined, reason: PREVIEW_REASON };
   if (release === null) return { ...declined, reason: null };
   if (!own) return { ...declined, reason: desktopReason(release), steps: newer === null ? [] : desktopUpdateSteps(newer, platform, processor) };
   if (inCloudSession(env)) return { ...declined, reason: CLOUD_REASON };
-  return { offered: true, reason: null, release, retry: failedHarnesses(record, release), steps: [] as string[] };
+  return { offered: true, reason: null, release, retry: failedHarnesses(record, release, installed), steps: [] as string[] };
 }
 
 /**

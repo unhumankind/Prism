@@ -58,7 +58,7 @@ import { alignHarnesses, harnessOf, listHarnesses, resultOf, shownHarness } from
 import { noteStart, recordAligned, recordDismissed, settledHarnessSetup } from "./harness-setup-record.mjs";
 import { confirmHarnessChange, confirmHarnessUpdate, harnessChangeText, harnessUpdateText } from "../session/launch-confirmation.mjs";
 import { LaunchError } from "../session/launch-records.mjs";
-import { declinedRelease, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, planUpdate, readReleaseCheck, readUpdateRecord, recordUpdate, releaseLockHeld, releaseUpdatesSetting, remainingSteps, updateOffer, updateResult, withReleaseLock } from "../release-updates.mjs";
+import { declinedRelease, failedInstalls, LOOKUP_TIMEOUT_MS, lookUpIfDue, lookupDue, newerRelease, planUpdate, readReleaseCheck, readUpdateRecord, recordUpdate, releaseLockHeld, releaseUpdatesSetting, remainingSteps, updateOffer, updateResult, withReleaseLock } from "../release-updates.mjs";
 
 const LEASE_MS = 3 * 60 * 1000;
 const IDLE_MS = 30 * 60 * 1000;
@@ -615,7 +615,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
     const record = await readReleaseCheck(directory);
     const newer = setting === "off" ? null : newerRelease({ latest: record?.latest ?? null, running: serverRelease(), declined: await declinedRelease(directory) });
-    const update = updateOffer({ running: serverRelease(), newer, startedBy, record: await readUpdateRecord(directory), env: process.env });
+    const updateRecord = await readUpdateRecord(directory);
+    // Only the server that a plugin started retries, so only it lists what the failed harnesses report now.
+    const installed = startedBy === "plugin" ? await failedInstalls({ record: updateRecord, release: newer ?? serverRelease(), directory, env }) : {};
+    const update = updateOffer({ running: serverRelease(), newer, startedBy, record: updateRecord, installed, env: process.env });
     return { release: serverRelease(), setting, settingSource: source, checkedAt: record?.checkedAt ?? null, newer, failure: record?.failure ?? null, update, back: null };
   }
 
@@ -747,7 +750,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         const changing = plan.filter((item) => item.kind === "change");
         // A harness that already has the release no longer waits for a retry toward it.
         const cleared = plan.filter((item) => item.kind === "current").map(({ entry }) => entry.id);
-        if (changing.length === 0 && retrying && cleared.length > 0) await recordUpdate(directory, { from: serverRelease(), to: release, cleared });
+        // A harness that fails before any command runs, such as one whose program can no longer run, is recorded failed like any other.
+        const failedFirst = Object.fromEntries(plan.filter((item) => item.kind === "failed").map(({ entry, reason }) => [entry.id, reason!]));
+        const failing = Object.keys(failedFirst).length > 0;
+        if (changing.length === 0 && ((retrying && cleared.length > 0) || failing)) await recordUpdate(directory, { from: serverRelease(), to: release, cleared, failed: failedFirst });
         if (changing.length > 0) {
           const text = harnessUpdateText({
             release,
@@ -760,7 +766,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
             if (!(error instanceof LaunchError)) throw error;
             return { status: 409, body: { code: error.code, message: error.message } };
           }
-          await recordUpdate(directory, { from: serverRelease(), to: release, cleared });
+          await recordUpdate(directory, { from: serverRelease(), to: release, cleared, failed: failedFirst });
         }
         // Each harness that updated is recorded at once, so the record names it even when this server moves or stops before the last change ends.
         const changed = new Map<string, ReturnType<typeof updateResult>>();
