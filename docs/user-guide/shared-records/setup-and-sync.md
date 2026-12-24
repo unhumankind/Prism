@@ -47,6 +47,15 @@ Its personal server, settings, logs, and `stores` folder live there, apart from 
 A preview never clones a store: a record access whose clone is missing from the preview's `stores` folder is refused with `store_unavailable`, and the message names the command of the stable Prism that prepares the clone on the preview's own branch.
 A preview also refuses with `store_unavailable`, and writes nothing, a store named as a local folder, a folder store added as a workspace, and a project that names no record store and keeps its records in the checkout, because it uses only the prepared clone of a store named by a Git remote.
 
+### Switching to a preview and back
+
+Run `node <stable Prism>/dist/server/cli.mjs channel pr <N>` from the stable plugin to move Claude Code and Codex onto the preview of pull request `<N>` of `unhumankind/Prism`, and `channel stable` to move them back.
+The switch reads the pull request's `Preview` status from GitHub, with `GH_TOKEN` or `GITHUB_TOKEN` when one is set, and stops without changing anything while the preview was never requested, is still building, or failed.
+Before any preview code runs, it pushes a restore tag `prism-restore/<machine>/pr-<N>/<time>` and a branch `prism-preview/<machine>/pr-<N>` at the tip of each store's stable branch, and leaves the preview's clone of the store on that branch; the stable branch and the stable clone are never changed.
+It then disables the stable plugin in each harness, installs `prism@prism-preview` from a catalog it writes under the application folder, and records what it changed in `preview-switch.json` there.
+`channel stable` removes the preview, enables the stable plugin again where the switch disabled it, stops the preview's personal server, and removes the record.
+A Claude Code or Codex session that is already open keeps the plugin it started with, so only sessions started after either command use the new channel; restart an open session to move it.
+
 ### Automatic sync behavior
 
 Store sync is on by default for a remote store, so Prism keeps the clone in step with the remote without you running Git in it:
