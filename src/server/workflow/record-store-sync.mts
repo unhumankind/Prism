@@ -2236,12 +2236,13 @@ async function pushBranch(base: string, remote: any, destination: string, commit
     const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     if (!head.ok || head.text !== pushed) return { ok: false, moved: true, stderr: "The store's branch moved while it was synced, as a commit made outside a sync moves it, so it was not pushed." };
     result = await git(base, ["-c", "push.followTags=false", ...(REMOTE_NAME.test(remote) ? ["-c", `remote.${remote}.mirror=false`] : []),
-      "push", "--quiet", "--no-follow-tags", "--no-recurse-submodules", ...helper, ...(setUpstream && byName ? ["--set-upstream"] : []), target, `${pushed}:${destination}`]);
+      "push", "--quiet", "--no-follow-tags", "--no-recurse-submodules", ...helper, target, `${pushed}:${destination}`]);
     if (!result.ok) return result;
     if (!byName && named && destination.startsWith("refs/heads/")) await required(base, ["update-ref", `refs/remotes/${remote}/${destination.slice("refs/heads/".length)}`, pushed]);
   }
   if (named) await recordShared(base, remote, [pushed]);
-  if (setUpstream && !byName) {
+  // Git's --set-upstream sets nothing for a push of a commit id, so the upstream is written for every remote, named or not.
+  if (setUpstream) {
     await required(base, ["config", `branch.${setUpstream}.remote`, remote]);
     await required(base, ["config", `branch.${setUpstream}.merge`, destination]);
   }
