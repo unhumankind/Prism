@@ -32,7 +32,8 @@ export const LOWEST_STRENGTH = "recorder-word";
 /** The fields a gate operation or setting change never carries, since only the review app's page and a sign-in record them. */
 export const REFUSED_FIELDS = Object.freeze(["resolver", "strength", "identity", "answer", "via"]);
 export const RESOLUTION_REFUSED_MESSAGE = "Only the review app's page records a person's answer in a review app, and only a sign-in records a proven resolution; an agent records a quoted answer with quote, a policy with decide, or a closing with reason.";
-const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
+/** The reason a gate that the person withdrew in the review browser closes with, which marks it as withdrawn rather than resolved. */
+export const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
 const CHAT_ALLOW_PREFIX = "The user allowed this command in chat, as recorded by the agent: \"";
 // The newest history entries an initiative's coordination state keeps, as its HISTORY_LIMIT.
 const HISTORY_KEPT = 200;

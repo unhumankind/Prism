@@ -15,7 +15,7 @@ import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
 import { reviewAppReach } from "../session/review-app-reach.mjs";
-import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, WITHDRAWN_REASON, workItemGates } from "./gate-resolutions.mjs";
 import { agentAutonomyEntry, appendAutonomyEntry, readAutonomyEntries, settingResolutionOf, undoAutonomyEntry } from "./setting-resolutions.mjs";
 import { parseAddressedTo } from "./gate-askers.mjs";
 
@@ -709,10 +709,7 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
       if (operation.reason !== undefined && (!reason || reason.length > REASON_LIMIT)) {
         throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
       }
-      // Only a session's take closes a gate with the take's reason, so a resolve never writes it.
-      if (reason === TAKEN_REASON) {
-        throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
-      }
+      refuseReservedReason(reason, index);
       if (!next[position].answer && !reason) {
         throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give the person's words from the conversation as quote, or a reason why the question no longer applies.`);
       }
@@ -736,6 +733,14 @@ function applyGateOperations(pending: any, operations: any, standing = null, aut
     }
   });
   return { pending: next, opened, closed, superseded: superseded.sort(), decided, quoted };
+}
+
+// Only a session's take and the person's withdrawal in a review app close a gate with these reasons, which readers tell them by, so an agent's operation never writes either.
+function refuseReservedReason(reason: string, index: number) {
+  const recorded = reason === TAKEN_REASON ? "when a session takes an answer" : reason === WITHDRAWN_REASON ? "when the person withdraws a question in a review app" : null;
+  if (recorded) {
+    throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records ${recorded}; give your own reason.`);
+  }
 }
 
 // Under autonomy a run decides by itself what that autonomy covers: full autonomy an undoable step, kept as a closed decision gate
@@ -778,9 +783,7 @@ function decidedGate(operation: any, index: number, autonomy: string, prism = fa
   if (!boundedText(operation.reason, REASON_LIMIT)) {
     throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
   }
-  if (operation.reason.trim() === TAKEN_REASON) {
-    throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
-  }
+  refuseReservedReason(operation.reason.trim(), index);
   if (kind === "visual-review") {
     if (typeof operation.slice !== "string") {
       throw error("invalid_changes", `gateOperations[${index}] accepts a design, so it names the slice whose design it accepts.`);
@@ -1371,6 +1374,12 @@ function takeClosingsOf(loaded: any): string[] {
   return record.from;
 }
 
+// Whether a change made at the given revision still applies to the loaded state: only take closings moved past that revision, such as a continuation session's write
+// after its own read took the answer, so the change loses nothing; one that replaces the pending list could bring a taken gate back, so it never counts.
+function onlyTakesSince(loaded: any, expectedRevision: any, changes: any) {
+  return changes.pending === undefined && typeof expectedRevision === "string" && takeClosingsOf(loaded).includes(expectedRevision);
+}
+
 async function applyStateChange(resolved: any, expectedRevision: any, changes: any, standing = null, prism = false): Promise<any> {
     const current = await loadState(resolved.path);
     // A resolve of a gate that Prism closed as a session took its answer changes nothing and is no error, whatever revision, reason, or choice it names.
@@ -1391,10 +1400,7 @@ async function applyStateChange(resolved: any, expectedRevision: any, changes: a
       const result: any = await applyStateChange(resolved, expectedRevision, others, standing, prism);
       return { ...result, alreadyClosed };
     }
-    // A change made at a revision that only take closings moved past, such as a continuation session's write after its own read took the answer,
-    // loses nothing by applying to the current state; a change that replaces the pending list could bring a taken gate back, so it never counts.
-    const pastTakes = changes.pending === undefined && typeof expectedRevision === "string" && takeClosingsOf(current).includes(expectedRevision);
-    if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !pastTakes) {
+    if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !onlyTakesSince(current, expectedRevision, changes)) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }
     if (current.exists && !current.valid) {
@@ -1828,7 +1834,7 @@ export async function checkpointPause({ projectRoot, initiative, expectedRevisio
     // A ship that landed after the first check refuses the pause too, before the recovery note is written.
     await refuseShipped(projectRoot, initiative);
     const current = await loadState(resolved.path);
-    if (current.revision !== expectedRevision) {
+    if (current.revision !== expectedRevision && !onlyTakesSince(current, expectedRevision, changes)) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }
     if (!current.valid || !current.state?.active.some((item: any) => item.slice === activeSlice)) {
