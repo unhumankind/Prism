@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
-import { browserRequest, checkout, closeServers, isolateGit, reviewBrowser, server, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
+import { READ_ONLY, browserRequest, checkout, closeServers, isolateGit, reviewBrowser, server, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // The review app shows which machines last wrote the store with a release that records no own writes, and when,
@@ -98,10 +98,11 @@ test("§9 the raise needs the person's confirmation of the list that was shown, 
   const { seed, store, root } = await project(context);
   const review = await reviewBrowser(context, root);
   const shown = (await browserRequest(review, "/api/store/writers")).body;
-  const unwritable = await browserRequest(review, "/api/store/format", { method: "POST", body: { revision: shown.revision } });
+  const unwritable = await browserRequest(review, "/api/store/format", { method: "POST", body: { revision: shown.revision }, headers: READ_ONLY });
   assert.equal(unwritable.status, 403);
   assert.equal(unwritable.body.code, "write_forbidden");
-  // Another older writer pushes after the list was shown.
+  // Another older writer pushes after the list was shown, on top of what this machine's syncs pushed.
+  git(seed, ["pull", "-q", "--ff-only", "origin", "main"]);
   await put(seed, { [STATE]: rec({ step: 4 }) });
   olderCommit(seed, { name: "Desktop", email: "desktop@example.invalid", at: "2026-12-07T08:00:00Z" });
   git(seed, ["push", "-q", "origin", "main"]);
