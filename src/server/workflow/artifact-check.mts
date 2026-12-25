@@ -343,7 +343,7 @@ export async function artifactSources(root: any, { refusing = storeRefusing, pat
  */
 export async function checkTargets(root: any, store: any, targets: any, { appliedMigration, refusing = storeRefusing, startRuns = true, complete = false }: any = {}) {
   // A migration <id> source is decided once that format migration's run applied it, whichever checkout applied it, as the project's run records say.
-  const { allRuns, appliedMigrationIds, migrationStates, startMigrationRuns } = await import("./migration-runs.mjs");
+  const { allRuns, appliedMigrationIds, locatedArtifacts, migrationStates, startMigrationRuns } = await import("./migration-runs.mjs");
   if (appliedMigration === undefined) {
     const applied = await refusing(() => appliedMigrationIds(root));
     appliedMigration = (id: any) => applied.has(id);
@@ -373,7 +373,8 @@ export async function checkTargets(root: any, store: any, targets: any, { applie
     artifacts.push({ path: target.path, scope: target.scope, type: target.type, version: result.version, conforms: result.conforms, findings: result.findings, unknowns: result.unknowns, earlierFormat: result.earlierFormat, migration: null, ...(target.type === "requirements" ? { warnings: implementationText(bytes) } : {}) });
   }
   if (!artifacts.length) return artifacts;
-  const checked = artifacts.map((artifact, index) => ({ ...artifact, formatVersion: artifact.version, version: versions[index] }));
+  // A store artifact is checked by its location in the store too, so checkouts that configure it at different paths find the same run of it.
+  const checked = await locatedArtifacts(root, artifacts.map((artifact, index) => ({ ...artifact, formatVersion: artifact.version, version: versions[index] })));
   const states = migrationStates(await refusing(() => allRuns(root)), checked);
   for (const [index, state] of states.entries()) artifacts[index].migration = state;
   // A set holds every nonconforming artifact of its type and scope, so a check of some artifacts starts runs from a check of all of them, apart from itself.
@@ -381,7 +382,7 @@ export async function checkTargets(root: any, store: any, targets: any, { applie
   if (startRuns && complete) {
     const started = await startMigrationRuns(root, checked);
     if (started.length) for (const [index, state] of migrationStates(started, checked).entries()) if (state) artifacts[index].migration = state;
-  } else if (startRuns && checked.some((artifact) => !artifact.conforms && artifact.type !== "feature")) {
+  } else if (startRuns && checked.some((artifact: any) => !artifact.conforms && artifact.type !== "feature")) {
     await checkArtifacts({ projectRoot: root }).catch(() => {});
     const states = migrationStates(await refusing(() => allRuns(root)), checked);
     for (const [index, state] of states.entries()) artifacts[index].migration = state;

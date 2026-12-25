@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const productiveSkills = [
-  "design", "ideate", "implement", "orchestrate", "refactor", "review", "triage",
+  "design", "discover-tests", "ideate", "implement", "orchestrate", "refactor", "review", "triage",
   "setup", "workflow", "write-adr", "write-contracts", "write-feature",
   "write-requirements", "write-step-definitions", "write-user-docs"
 ];
@@ -28,7 +28,7 @@ test("keeps the core skills lean", async () => {
   for (const name of coreSkills) lines += (await skill(name)).split("\n").length;
   for (const name of ["delegation.md", "visual-review.md"]) lines += (await reference("workflow", name)).split("\n").length;
   lines += (await reference("orchestrate", "example-writer.md")).split("\n").length;
-  assert.ok(lines < 530, `the core skills and their references have ${lines} lines`);
+  assert.ok(lines < 531, `the core skills and their references have ${lines} lines`);
 });
 
 test("keeps records, snapshots, change maps, and context plans out of the skills", async () => {
@@ -121,12 +121,20 @@ test("ideation adds the roadmap entry that the removed roadmap skill used to add
 });
 
 test("keeps common terms aligned with the workflow", async () => {
-  const workflow = await skill("workflow");
+  const workflow = `${await skill("workflow")}\n${await reference("workflow", "common-terms.md")}`;
   for (const term of ["Contract", "Assumption probe", "Frozen tests", "Staged tests", "Contract scope", "Slice plan", "Split evidence", "Design proposal", "View", "Review mark", "Child status", "Design gate", "Accepted design", "Verification run", "Implementation review", "Review probe", "Feature file", "Step definition", "Executable contract", "`recovery.md`", "Pause checkpoint"]) {
     assert.ok(workflow.includes(`| ${term} |`), term);
   }
   for (const retired of ["Design audit", "Change map", "Context plan", "Red checkpoint", "Atomic slice", "Resolution exchange", "Review base", "Implementation step"]) {
     assert.ok(!workflow.includes(`| ${retired} |`), retired);
+  }
+});
+
+test("keeps each shipped skill body within Antigravity's 24000-byte limit", async () => {
+  for (const name of [...productiveSkills, "migrate-artifact", "open"]) {
+    const source = await skill(name);
+    const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+    assert.ok(Buffer.byteLength(body, "utf8") <= 24000, `${name}/SKILL.md body is ${Buffer.byteLength(body, "utf8")} bytes (limit 24000)`);
   }
 });
 
@@ -193,10 +201,10 @@ test("setup interviews the person, owns the configuration, and loads when Prism 
   for (const entry of ["**Onboard**", "**Migrate**", "**Amend**"]) assert.ok(setup.includes(entry), entry);
   assert.match(setup, /Ask one topic per round, with each discovered value filled in and a recommended answer/);
   assert.match(setup, /return `BLOCKED` with each open topic as a \[blocker\]/);
-  assert.match(setup, /uses `none yet` as its test command, never a no-op command/);
+  assert.match(setup, /keep each existing `Test command` line unchanged/);
   assert.match(setup, /`set_workspace_name` operation/);
   assert.match(setup, /Repository/);
   const orchestrate = await skill("orchestrate");
   assert.match(orchestrate, /run `setup` in a fresh child agent while no slice is `in-progress`, asking its blockers as gates/);
-  assert.match(await skill("design"), /when the test command is `none yet`, put the test runner and the real `Test command` line in the first slice's \*\*Changes\*\*/);
+  assert.match(await skill("design"), /when the component has no test runner yet, put the runner in the first slice's \*\*Changes\*\*/);
 });

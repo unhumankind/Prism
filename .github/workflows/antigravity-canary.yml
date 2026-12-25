@@ -1,0 +1,39 @@
+name: Antigravity canary
+
+on:
+  schedule:
+    - cron: '47 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  antigravity-smoke:
+    name: Host smoke (Antigravity)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build and runtime dependencies
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts
+          npm ci --prefix src/native-runtime --ignore-scripts
+
+      - name: Build plugin outputs
+        run: npm run build:native
+
+      - name: Run optional Antigravity host smoke check
+        continue-on-error: true
+        run: |
+          AGY="${AGY_BIN:-agy}"
+          if command -v "$AGY" >/dev/null 2>&1; then
+            node scripts/host-smoke.mjs antigravity
+          else
+            echo "agy is not installed on this runner; skipping live Antigravity smoke check."
+          fi

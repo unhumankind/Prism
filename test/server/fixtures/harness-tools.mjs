@@ -13,7 +13,7 @@ import { removeLast } from "./teardown.mjs";
 export const POSIX = process.platform !== "win32";
 export const CATALOG_REF = (release) => `prism--v${release}`;
 // The marketplace that the README's install adds, as the hosts record its source.
-export const README_MARKETPLACE = "RumyantsevMichael/Prism";
+export const README_MARKETPLACE = "unhumankind/Prism";
 
 const STUB = `#!${process.execPath}
 const fs = require("node:fs");
@@ -21,7 +21,7 @@ const path = require("node:path");
 const program = path.basename(process.argv[1]);
 const argv = process.argv.slice(2);
 const log = process.env.PRISM_HARNESS_LOG;
-fs.appendFileSync(log, JSON.stringify({ program, argv, env: { HOME: process.env.HOME ?? null, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? null, CODEX_HOME: process.env.CODEX_HOME ?? null } }) + "\\n");
+fs.appendFileSync(log, JSON.stringify({ program, argv, env: { HOME: process.env.HOME ?? null, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? null, CODEX_HOME: process.env.CODEX_HOME ?? null, ANTIGRAVITY_CONFIG_DIR: process.env.ANTIGRAVITY_CONFIG_DIR ?? null } }) + "\\n");
 const stateFile = path.join(process.env.PRISM_HARNESS_STATES, program + ".json");
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { marketplace: null, plugin: null };
 const plans = fs.existsSync(process.env.PRISM_HARNESS_PLANS) ? JSON.parse(fs.readFileSync(process.env.PRISM_HARNESS_PLANS, "utf8")) : {};
@@ -49,7 +49,7 @@ if (program === "claude") {
   else if (key === "plugin update prism@prism --scope user") { if (!state.plugin) fail("prism@prism is not installed"); if (!plans.claudeKeepsRelease) state.plugin.release = catalogRelease(".claude-plugin/marketplace.json"); save(); out({ command: "update", outcome: "ok" }); }
   else if (key === "plugin install prism@prism --scope user") { state.plugin = { release: catalogRelease(".claude-plugin/marketplace.json"), enabled: true }; save(); out({ command: "install", outcome: "ok" }); }
   else fail("the stub claude does not know: " + argv.join(" "), 2);
-} else {
+} else if (program === "codex") {
   const root = () => state.marketplace?.root ?? state.marketplace?.source;
   if (key === "plugin list --marketplace prism") out({ installed: state.plugin && state.marketplace ? [{ pluginId: "prism@prism", name: "prism", marketplaceName: "prism", version: state.plugin.release, installed: true, enabled: state.plugin.enabled }] : [], available: [] });
   else if (key === "plugin marketplace list") out({ marketplaces: state.marketplace ? [{ name: "prism", root: root() }] : [] });
@@ -60,6 +60,19 @@ if (program === "claude") {
   } else if (key === "plugin marketplace remove prism") { state.marketplace = null; save(); out("Removed marketplace \`prism\`.\\n"); }
   else if (key === "plugin add prism@prism") { if (!state.marketplace) fail("Error: marketplace prism is not configured"); state.plugin = { release: catalogRelease(".agents/plugins/marketplace.json"), enabled: true }; save(); out({ pluginId: "prism@prism", version: state.plugin.release }); }
   else fail("the stub codex does not know: " + argv.join(" "), 2);
+} else if (program === "agy") {
+  if (key === "plugin list") out(state.plugin ? [{ name: "prism", version: state.plugin.release, enabled: state.plugin.enabled }] : []);
+  else if (key.startsWith("plugin install ")) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(argv[2], ".antigravity-plugin", "plugin.json"), "utf8"));
+    state.plugin = { release: String(manifest.version), enabled: state.plugin ? state.plugin.enabled : true };
+    save();
+    out({ command: "install", name: "prism", version: state.plugin.release });
+  } else if (key === "plugin enable prism") {
+    if (!state.plugin) fail("prism is not installed");
+    state.plugin.enabled = true;
+    save();
+    out({ command: "enable", name: "prism", enabled: true });
+  } else fail("the stub agy does not know: " + argv.join(" "), 2);
 }
 `;
 
@@ -98,15 +111,15 @@ function shown({ program, argv }) {
 const lines = (file) => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 
 // PATH folders that hold a real harness or dialog program are left out, so only the stubs answer.
-const HIDDEN = ["claude", "codex", "zenity", "kdialog", "osascript"];
+const HIDDEN = ["claude", "codex", "agy", "zenity", "kdialog", "osascript"];
 const kept = (inherited) => inherited.split(path.delimiter).filter(Boolean).filter((folder) => !HIDDEN.some((name) => existsSync(path.join(folder, name))));
 
 /**
- * A stubbed machine: { env, home, folders: { "claude-code", codex }, states, log(), dialogs(), state(program), setState(program, value),
+ * A stubbed machine: { env, home, folders: { "claude-code", codex, antigravity }, states, log(), dialogs(), state(program), setState(program, value),
  * setPlans(value), setDialog(value), files(folder) }. harnesses names the stub programs on PATH; claudeFolder, when given, is set as
- * CLAUDE_CONFIG_DIR, and the defaults ~/.claude and ~/.codex of the temporary home apply otherwise; dialog { code, hold } plans the confirmation.
+ * CLAUDE_CONFIG_DIR, and the defaults ~/.claude, ~/.codex, and ~/.gemini/config of the temporary home apply otherwise; dialog { code, hold } plans the confirmation.
  */
-export async function harnessMachine(context, { harnesses = ["claude", "codex"], claudeFolder = null, codexFolder = null, dialog = { code: 0 } } = {}) {
+export async function harnessMachine(context, { harnesses = ["claude", "codex", "agy"], claudeFolder = null, codexFolder = null, antigravityFolder = null, dialog = { code: 0 } } = {}) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-harness-")));
   removeLast(context, parent);
   const bin = path.join(parent, "bin");
@@ -125,13 +138,15 @@ export async function harnessMachine(context, { harnesses = ["claude", "codex"],
   await writeFile(files.dialogPlan, JSON.stringify(dialog));
   const folders = {
     "claude-code": claudeFolder ? path.join(parent, claudeFolder) : path.join(home, ".claude"),
-    codex: codexFolder ? path.join(parent, codexFolder) : path.join(home, ".codex")
+    codex: codexFolder ? path.join(parent, codexFolder) : path.join(home, ".codex"),
+    antigravity: antigravityFolder ? path.join(parent, antigravityFolder) : path.join(home, ".gemini", "config")
   };
   const env = {
     HOME: home,
     USERPROFILE: home,
     CLAUDE_CONFIG_DIR: claudeFolder ? folders["claude-code"] : undefined,
     CODEX_HOME: codexFolder ? folders.codex : undefined,
+    ANTIGRAVITY_CONFIG_DIR: antigravityFolder ? folders.antigravity : undefined,
     PATH: [bin, ...kept(process.env.PATH ?? "")].join(path.delimiter),
     DISPLAY: ":0",
     WAYLAND_DISPLAY: undefined,

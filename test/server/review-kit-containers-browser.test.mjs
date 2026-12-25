@@ -84,7 +84,8 @@ test("clause 57: the kit registry and the catalog hold every container with live
   }
 });
 
-test("clauses 21, 22: text and field and choice boundaries in the container entries reach WCAG AA in both themes and densities, and they stay inside a phone width", { skip, timeout: 120000 }, async (context) => {
+// This catalog sweep walks every entry in two themes, so its time grows with the CPU it gets: beside the layout check on a loaded CI runner a sweep that takes 20 s alone has taken over 120 s.
+test("clauses 21, 22: text and field and choice boundaries in the container entries reach WCAG AA in both themes and densities, and they stay inside a phone width", { skip, timeout: 300000 }, async (context) => {
   const { base, browser } = await catalog(context);
   const selector = CONTAINERS.map((tag) => `[data-catalog-entry="${tag}"]`).join(", ");
   for (const theme of ["light", "dark"]) {
@@ -417,7 +418,7 @@ test("a fixed-height dialog keeps one height whatever its body holds, and fills 
 });
 
 test("clause 46: a popover opens from its button as a named non-modal dialog, closes with Escape or a click outside, and stays inside the window", { skip }, async (context) => {
-  const { page } = await catalog(context, "", { viewport: { width: 1280, height: 800 } });
+  const { browser, page } = await catalog(context, "", { viewport: { width: 1280, height: 800 } });
   await mount(page, `<div class="end"><prism-button id="who">3 working</prism-button></div>
     <prism-popover id="pop" for="who" heading="Agents"><p>Claude on build-2 · Agent · implementation · 41 min left</p><prism-button id="inside">Inside</prism-button></prism-popover><prism-button id="other">Other</prism-button>`, { width: "1200px" });
   // The page's style policy refuses inline style attributes, so the right-edge layout goes through the CSSOM.
@@ -443,7 +444,7 @@ test("clause 46: a popover opens from its button as a named non-modal dialog, cl
   await button.click();
   await button.click();
   assert.equal(await page.getByRole("dialog", { name: "Agents" }).count(), 0, "its button toggles it");
-  const phone = await openPage(page.context().browser(), page.url(), { viewport: { width: 390, height: 800 } });
+  const phone = await openPage(browser, page.url(), { viewport: { width: 390, height: 800 } });
   await mount(phone, `<prism-button id="who">3 working</prism-button><prism-popover for="who" heading="Agents"><p>Text</p></prism-popover>`, { width: "360px" });
   await phone.locator("#fixture").getByRole("button", { name: "3 working" }).click();
   const width = await phone.getByRole("dialog", { name: "Agents" }).evaluate((element) => [element.getBoundingClientRect().width, innerWidth]);
@@ -562,7 +563,7 @@ test("clause 47: a disclosure toggles from the keyboard and reports it", { skip 
 });
 
 test("clauses 48, 49: empty states, banners, and toasts carry their roles and messages, and a toast stays at least four seconds", { skip }, async (context) => {
-  const { page } = await catalog(context);
+  const { browser, page } = await catalog(context);
   await mount(page, `<prism-empty-state heading="Nothing waits for you"><p>Answered gates move to Earlier.</p></prism-empty-state>
     <prism-banner id="gone" tone="danger" heading="The review app stopped">Ask the agent to open the review browser.</prism-banner>
     <prism-banner id="private" tone="warning" heading="This page belongs to one session" dismissible>Another session may show this project elsewhere.</prism-banner>`);
@@ -587,7 +588,7 @@ test("clauses 48, 49: empty states, banners, and toasts carry their roles and me
   await pause(3500, "the toast's own display time is what this checks");
   assert.match(await page.locator("prism-toast").innerText(), /Second message/, "the toast still shows after three and a half seconds");
   await page.waitForFunction(() => !document.querySelector("prism-toast").innerText.includes("Second message"), null, { timeout: 15000 });
-  const still = await openPage(page.context().browser(), page.url(), { reducedMotion: "reduce" });
+  const still = await openPage(browser, page.url(), { reducedMotion: "reduce" });
   await still.evaluate(() => document.querySelector("prism-toast").show("Calm message"));
   await pause(3500, "the toast's own display time is what this checks");
   assert.match(await still.locator("prism-toast").innerText(), /Calm message/, "under reduced motion the toast stays as long");

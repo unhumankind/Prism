@@ -35,7 +35,7 @@ export interface RepositoryOutcome {
 const BRANCHES = "refs/heads/";
 // A push the remote refused because the default branch moved while it ran is tried again from the fetch at most this many more times.
 const MOVED_RETRIES = 2;
-const MOVED = /fetch first|non-fast-forward|cannot lock ref/;
+const MOVED = /fetch first|non-fast-forward|cannot lock ref|incorrect old value/;
 const NEW_BRANCH_MAX = 99;
 const revisionOf = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const outcome = (name: string, kind: RepositoryOutcome["outcome"], fields: Partial<RepositoryOutcome> = {}): RepositoryOutcome => ({ name, outcome: kind, commit: null, branch: null, link: null, reason: null, current: null, ...fields });
@@ -178,14 +178,14 @@ async function attemptSave({ clone, change, address, record, hooks, writeStore }
     const committed = await clone.git([...hooks, "commit-tree", tree.text, "-p", tip.tip, "-F", "-"], { cwd: worktree, input: planned.message });
     if (!committed.ok || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(committed.text)) return failed(committed.stderr || "Git did not commit the settings.");
     const commit = committed.text;
-    let branch = tip.branch;
+    let branches = [tip.branch];
+    const taken = `The remote already holds every branch from prism/settings-${change.name} to prism/settings-${change.name}-${NEW_BRANCH_MAX}, so Prism has no new branch to push to.`;
     if (change.push === "new-branch") {
       const base = `prism/settings-${change.name}`;
       const held = await clone.git(["for-each-ref", "--format=%(refname)", `${BRANCHES}${base}`, `${BRANCHES}${base}-*`]);
       const names = new Set(held.ok ? held.text.split("\n").filter(Boolean).map((ref) => ref.slice(BRANCHES.length)) : []);
-      const free = [base, ...Array.from({ length: NEW_BRANCH_MAX - 1 }, (_, index) => `${base}-${index + 2}`)].find((name) => !names.has(name));
-      if (!free || !validRefName(free)) return failed(`The remote already holds every branch from ${base} to ${base}-${NEW_BRANCH_MAX}, so Prism has no new branch to push to.`);
-      branch = free;
+      branches = [base, ...Array.from({ length: NEW_BRANCH_MAX - 1 }, (_, index) => `${base}-${index + 2}`)].filter((name) => !names.has(name) && validRefName(name));
+      if (!branches.length) return failed(taken);
     }
     // The store takes the values that a conversion moves out of the file before the file leaves, so a store that refuses them leaves both where they were.
     if (planned.store.length) {
@@ -195,19 +195,26 @@ async function attemptSave({ clone, change, address, record, hooks, writeStore }
         return failed(`Prism pushed nothing, because the store did not take the project-wide values that the conversion moves out of .prism/workflow.md: ${error?.message ?? error}`);
       }
     }
-    // The push sends this one commit to one branch and nothing else, whatever the person's configuration says.
-    const pushed = await clone.git([...hooks, "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--", "origin", `${commit}:${BRANCHES}${branch}`], { connects: true });
-    if (pushed.ok) {
-      const result = change.push === "new-branch"
-        ? outcome(change.name, "pushed_branch", { commit, branch, link: pullRequestLink(pushed.stderr) })
-        : outcome(change.name, "saved", { commit });
-      return { kind: "done", result };
+    // The push sends this one commit to one branch and nothing else, unsigned, whatever the person's configuration says.
+    for (const branch of branches) {
+      // The fetch cannot show a branch made after it, so a push to a new branch also requires the remote to hold none of that name, and else takes the next name.
+      const absent = change.push === "new-branch" ? [`--force-with-lease=${BRANCHES}${branch}:`] : [];
+      const pushed = await clone.git([...hooks, "push", "--porcelain", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", ...absent, "--", "origin", `${commit}:${BRANCHES}${branch}`], { connects: true });
+      if (pushed.ok) {
+        const result = change.push === "new-branch"
+          ? outcome(change.name, "pushed_branch", { commit, branch, link: pullRequestLink(pushed.stderr) })
+          : outcome(change.name, "saved", { commit });
+        return { kind: "done", result };
+      }
+      const reason = pushReason(pushed) || "Git did not push the settings.";
+      const refusals = pushed.stdout.toString("utf8").split("\n").filter((line) => line.startsWith("!"));
+      if (change.push === "new-branch" && refusals.some((line) => line.includes("[rejected] (stale info)"))) continue;
+      const refused = refusals.some((line) => /\[(remote )?rejected\]/.test(line));
+      if (refused && MOVED.test(reason)) return { kind: "moved", reason, branch };
+      if (refused) return { kind: "ended", result: outcome(change.name, "push_refused", { reason, branch }) };
+      return failed(reason);
     }
-    const reason = pushReason(pushed) || "Git did not push the settings.";
-    const refused = pushed.stdout.toString("utf8").split("\n").some((line) => line.startsWith("!") && /\[(remote )?rejected\]/.test(line));
-    if (refused && MOVED.test(reason)) return { kind: "moved", reason, branch };
-    if (refused) return { kind: "ended", result: outcome(change.name, "push_refused", { reason, branch }) };
-    return failed(reason);
+    return failed(taken);
   } finally {
     if (added) await clone.git([...hooks, "worktree", "remove", "--force", "--", worktree]);
     await rm(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

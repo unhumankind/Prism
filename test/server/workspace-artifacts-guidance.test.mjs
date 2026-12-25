@@ -6,7 +6,8 @@ import test from "node:test";
 const skill = (name) => readFile(new URL(`../../skills/${name}/SKILL.md`, import.meta.url), "utf8");
 const terms = async () => {
   const source = await skill("workflow");
-  return source.slice(source.indexOf("## Common terms"));
+  const extended = await readFile(new URL("../../skills/workflow/references/common-terms.md", import.meta.url), "utf8");
+  return `${source.slice(source.indexOf("## Common terms"))}\n${extended}`;
 };
 
 test("clause 45: the workflow skill routes descriptive artifacts of a project with a store through the artifact tools", async () => {

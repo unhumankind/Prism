@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { demoProject, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { demoProject, serveProject, useAppDirectory } from "./fixtures/review-demo.mjs";
 
 // Changed this week, read from the review server over the demo, which is a Git repository without a commit.
 // The dated case commits every file a month ago, then commits a change to the retry requirements two days ago and a rename of a decision a day ago,

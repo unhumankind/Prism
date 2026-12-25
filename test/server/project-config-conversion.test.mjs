@@ -199,7 +199,7 @@ test("clause 26: a copy of Prism's own .prism/workflow.md converts without losin
 
 test("clause 27: a Markdown configuration with invalid components is refused and nothing is written", async (context) => {
   const machine = await workspace(context);
-  const root = await checkout(machine, "api", `${CUSTOM}\n## Components\n- billing: packages/billing\n- payments: packages/billing/pay\n`);
+  const root = await checkout(machine, "api", `${CUSTOM}\n## Components\n- billing: packages/billing\n- payments: packages/billing/\n`);
   const prism = await server(context, machine, root);
   const before = ok(await prism.call("get_project_settings", {}));
   refused(await prism.call("update_project_settings", { expectedRevision: before.revision, operations: [{ op: "convert" }] }), "component_overlap");

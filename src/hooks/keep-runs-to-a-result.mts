@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord, readResultMarks } from "../server/session/launch-records.mjs";
 import { runHasResult } from "../server/session/run-result.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
-import { runHookCommand } from "../server/hook-relay.mjs";
+import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 
-/** The reason that keeps a launched Claude Code turn going once when it would end without a result. */
+/** The reason that keeps a launched turn going once when it would end without a result. */
 export const TURN_CHECK_REASON = [
   "Prism launched this session headless, so no person reads your reply, and this turn would end without a result.",
   "If you need the person, record a gate with update_coordination_state and wait for its answer with wait_for_user_gate.",
@@ -30,13 +30,13 @@ async function readHookInput(input: any) {
 const ACTIVE_TASK = new Set(["running", "pending"]);
 
 /**
- * Claude Code's Stop hook for a launched run: it keeps the turn going once with TURN_CHECK_REASON when PRISM_LAUNCH names a Claude Code
- * launch on this machine whose host session is this session, the stop does not follow a block, no background task runs or waits, and the
- * current run has no result. Every other stop, and any read or parse failure, ends the turn.
+ * The Stop hook for a launched run: it keeps the turn going once with TURN_CHECK_REASON when PRISM_LAUNCH names a Claude Code or Antigravity
+ * launch on this machine whose host session is this session, the stop does not follow a block, no background task runs or waits, the turn
+ * stopped cleanly without error/cancellation, and the current run has no result. Every other stop, and any read or parse failure, ends the turn.
  */
 export async function keepRunsToAResult({ input = process.stdin, environment = process.env }: any = {}) {
   try {
-    const hookInput = JSON.parse(await readHookInput(input));
+    const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
     if (!hookInput || typeof hookInput !== "object") return null;
     if (hookInput.hook_event_name && hookInput.hook_event_name !== "Stop") return null;
     const id = environment.PRISM_LAUNCH;
@@ -44,11 +44,15 @@ export async function keepRunsToAResult({ input = process.stdin, environment = p
     const sessionId = hookInput.session_id;
     if (typeof sessionId !== "string" || !sessionId) return null;
     if (hookInput.stop_hook_active === true) return null;
+    if (hookInput.fullyIdle === false) return null;
+    if (typeof hookInput.terminationReason === "string" && hookInput.terminationReason && hookInput.terminationReason !== "NO_TOOL_CALL") {
+      return null;
+    }
     const tasks = Array.isArray(hookInput.background_tasks) ? hookInput.background_tasks : [];
     if (tasks.some((task: any) => ACTIVE_TASK.has(task?.status))) return null;
     const folder = launchFolder(environment, id);
     const record = await readLaunchRecord(folder);
-    if (!record || record.host !== "claude-code" || record.hostSessionId !== sessionId) return null;
+    if (!record || (record.host !== "claude-code" && record.host !== "antigravity") || record.hostSessionId !== sessionId) return null;
     const run = record.runs.at(-1);
     if (!run || typeof run.startedAt !== "string" || typeof record.checkout !== "string" || typeof record.initiative !== "string") return null;
     const marks = await readResultMarks(folder);
@@ -79,5 +83,5 @@ async function main(input: NodeJS.ReadableStream) {
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("keep-runs-to-a-result", main);
+  await runHookCommand("keep-runs-to-a-result", main, hookText);
 }

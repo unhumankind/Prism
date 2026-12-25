@@ -27,6 +27,7 @@ test("the status bar names where records live and the sync state", () => {
   assert.equal(storeItem({ kind: "folder", label: "../store", location: "/x/store", sync: true }).label, "Store ../store");
   assert.equal(storeItem({ kind: "remote", label: "https://github.com/o/s", unavailable: "no clone" }).tone, "danger");
   assert.equal(syncItem({ kind: "project" }, null), null);
+  assert.deepEqual(storeItem({ kind: "project", label: ".prism", unavailable: "a preview reads no record here" }), { label: "Records unavailable", short: "Records unavailable", title: "a preview reads no record here", tone: "danger" });
   assert.equal(syncItem({ kind: "folder", sync: false }, null).label, "Sync off");
   assert.equal(syncItem({ kind: "folder", sync: true }, null).label, "Not synced yet");
   assert.deepEqual(syncItem({ kind: "remote", sync: true }, { state: "ok", at: "2026-11-03T01:57:00Z" }, now), { label: "Synced 3 min ago", tone: "ok", problem: false });

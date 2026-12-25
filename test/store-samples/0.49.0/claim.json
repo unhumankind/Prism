@@ -1,0 +1,9 @@
+{
+  "kind": "claim",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/claims/sample-1.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"slug\": \"sample-1\",\n  \"holder\": \"82ce3869bbf5dc77\",\n  \"label\": \"Store check on runnervmee2he\",\n  \"client\": \"store-compat\",\n  \"activity\": \"design\",\n  \"claimedAt\": \"2026-12-20T17:43:43.824Z\",\n  \"renewedAt\": \"2026-12-20T17:43:43.824Z\",\n  \"expiresAt\": \"2026-12-20T18:13:43.824Z\",\n  \"nonce\": \"232cd9950426ecfc52e4e395\"\n}\n"
+    }
+  ]
+}

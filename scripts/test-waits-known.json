@@ -57,15 +57,15 @@
   "test/server/review-theme-browser.test.mjs": 1,
   "test/server/review-workflow-views-browser.test.mjs": 1,
   "test/server/review-write-credential.test.mjs": 2,
+  "test/server/sandboxed-verification.test.mjs": 1,
   "test/server/shipped-history-ship-race.test.mjs": 1,
   "test/server/slice-claims.test.mjs": 7,
   "test/server/store-artifacts-logs.test.mjs": 2,
   "test/server/store-artifacts.test.mjs": 1,
-  "test/server/store-json-depth.test.mjs": 1,
+  "test/server/store-compat-cross-release.test.mjs": 1,
   "test/server/store-sync-handoff.test.mjs": 1,
   "test/server/workspace-artifacts-migration-edges.test.mjs": 4,
   "test/server/workspace-artifacts-migration.test.mjs": 1,
-  "test/server/workspace-artifacts-status.test.mjs": 1,
   "test/server/workspace-sync-watch.test.mjs": 3,
   "test/server/workspace-view-sync.test.mjs": 3
 }

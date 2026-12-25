@@ -1,0 +1,9 @@
+{
+  "kind": "repository",
+  "samples": [
+    {
+      "path": "repositories/project.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"name\": \"project\",\n  \"remotes\": [],\n  \"root\": \"9a8c2893177caa153fba0b8adfa8642ab37fdd6c\",\n  \"registeredAt\": \"2026-12-20T17:43:43.200Z\"\n}\n"
+    }
+  ]
+}

@@ -14,7 +14,7 @@ test("an unknown ACP host names the live host list and starts no agent", { skip:
   const unknown = await runOptions(s, "acp-other");
   assert.equal(unknown.status, 400);
   assert.equal(unknown.json.code, "unknown_host");
-  assert.equal(unknown.json.message, "Prism supports no host acp-other; it supports claude-code, codex, and acp-gemini.");
+  assert.equal(unknown.json.message, "Prism supports no host acp-other; it supports claude-code, codex, antigravity, and acp-gemini.");
   assert.equal(s.requests().length, 0, "no agent process is started");
 });
 

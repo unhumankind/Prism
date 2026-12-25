@@ -1,15 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, opendir } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { aheadOfClock, commentFolderOf, FUTURE_SLACK_MS, storedTime } from "./artifact-comments.mjs";
-import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, storePathFits } from "./artifact-paths.mjs";
+import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, scopeFolder, storePathFits } from "./artifact-paths.mjs";
 import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolveStatusFile, STORE_TREE_FILES_MAX } from "./record-store.mjs";
 import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
 import type { Block, BlockKind, Placement, WrittenBlock, Words } from "../review/public/views/document-blocks.js";
+import { storeFileOf, storeReads } from "./store-reads.mjs";
+import { parseAddressedTo } from "./gate-askers.mjs";
 
 // Notes on a store artifact: each change to a note is one file of its own below artifact-notes/<the artifact's location>/<note id>/,
 // so changes that two machines make never change the same file and a store sync brings each one as it is.
@@ -36,7 +38,7 @@ const VERSION_FORM = /^sha256:[0-9a-f]{64}$/;
 const REPLY_ID = /^r-[0-9a-f]{16}$/;
 const NEW_NOTE_ID = /^n-[0-9a-f]{16}$/;
 const CARRIED_PREFIX = "c-";
-const KINDS = new Set(["note", "reply", "edit", "state", "answer", "delivery"]);
+const KINDS = new Set(["note", "reply", "edit", "state", "answer", "delivery", "route"]);
 const GATE_ID = /^gate-[0-9a-f]{16}$/;
 const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The bounds of a question gate's parts, as a decision gate of an initiative takes them. */
@@ -51,6 +53,24 @@ const STATES = new Set(["open", "addressed"]);
 export const SESSION_DELIVERY_STATES = ["pending", "delivered", "not-reached"];
 export const ITEM_DELIVERY_STATES = ["kept", "reached"];
 const DELIVERY_REASON_MAX = 1000;
+const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
+// A Goes to value that a route names: the kind of continuation and the computer that carries it, as the review app lists it.
+const GOES_TO = /^(now|wake|resume|new-session)@(machine-[0-9a-f]{16})$/;
+/** A Goes to value read into its kind and machine id, or null for none or one of another form. */
+export function goesToParts(value: any): { kind: string; machineId: string } | null {
+  const match = typeof value === "string" ? GOES_TO.exec(value) : null;
+  return match ? { kind: match[1], machineId: match[2] } : null;
+}
+// A Goes to value that holds a reply for the answer of a gate that the session asked about the note's document: with-answer@ and the gate's target.
+const WITH_ANSWER = /^with-answer@((?:note-gate|approval|gate):[^\s\u0000-\u001f\u007f]{1,4000})$/;
+/** The gate target that a with-answer Goes to value names, or null for a value of another form. */
+export function withAnswerGate(value: any): string | null {
+  const match = typeof value === "string" ? WITH_ANSWER.exec(value) : null;
+  return match ? match[1] : null;
+}
+// The computer and Claude account that sent a reply on its way, as a route names them.
+const storedSender = (by: any) => hasKeys(by, ["account", "machine"]) && nullableText(by.account, 200) && hasKeys(by.machine, ["id", "host"])
+  && typeof by.machine.id === "string" && MACHINE_ID.test(by.machine.id) && textOf(by.machine.host, 0, 255);
 const TYPES = new Set(["comment", "question"]);
 
 const isRecord = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -154,6 +174,13 @@ const FORMS: Record<string, { keys: string[]; check: (value: any) => boolean }> 
     keys: ["kind", "reply", "to", "state", "reason", "at"],
     check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to)
       && (value.to.kind === "session" ? SESSION_DELIVERY_STATES : ITEM_DELIVERY_STATES).includes(value.state) && nullableText(value.reason, DELIVERY_REASON_MAX)
+  },
+  // Where a person's note or reply to a session was sent: the session by its holder id, the Goes to value or null, and the computer and account that sent it,
+  // never the session's harness id or anything of the text; a release that does not know the kind leaves the file out.
+  route: {
+    keys: ["kind", "reply", "to", "goesTo", "by", "at"],
+    check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to) && value.to.kind === "session"
+      && (value.goesTo === null || goesToParts(value.goesTo) !== null || withAnswerGate(value.goesTo) !== null) && storedSender(value.by)
   }
 };
 
@@ -179,6 +206,12 @@ export function storedChange(name: string, bytes: any) {
 
 /** The bytes of a regular note file of at most NOTE_FILE_MAX bytes, or null: opened without following a link and without blocking. */
 async function readNoteFile(target: string) {
+  // A file of a known store is read through its read layer, which answers a file it already read while the file is the one it read.
+  const kept = storeFileOf(target);
+  if (kept) {
+    const file = await kept.layer.file(kept.relative, NOTE_FILE_MAX).catch(() => null);
+    return file?.bytes ?? null;
+  }
   if (!constants.O_NOFOLLOW && !(await lstat(target).catch(() => null))?.isFile()) return null;
   let handle;
   try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)); }
@@ -576,6 +609,9 @@ export const deliveryKey = (reply: string | null, to: { kind: string; id: string
  */
 export function deliveriesOf(changes: any[]) {
   const found = new Map<string, any>();
+  // The latest route of each delivery, which says where it was sent.
+  const routes = new Map<string, any>();
+  for (const change of changes) if (change?.kind === "route") routes.set(deliveryKey(change.reply, change.to), change);
   for (const change of changes) {
     if (change?.kind !== "delivery") continue;
     const key = deliveryKey(change.reply, change.to);
@@ -584,10 +620,20 @@ export function deliveriesOf(changes: any[]) {
   }
   const byReply = new Map<string | null, any[]>();
   for (const value of found.values()) {
-    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at } : { item: value.to.id, state: value.state, at: value.at };
+    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at, goesTo: routeGoesTo(routes.get(deliveryKey(value.reply, value.to))) } : { item: value.to.id, state: value.state, at: value.at };
     byReply.set(value.reply, [...(byReply.get(value.reply) ?? []), entry]);
   }
   return byReply;
+}
+
+// Where a route sent its delivery, { kind, machine }, with the machine's id until a read names its host, or { kind: "with-answer", gate, question } for one held
+// for a gate's answer, with the question until a read names it; null for a route that names no target.
+function routeGoesTo(route: any) {
+  const gate = route ? withAnswerGate(route.goesTo) : null;
+  if (gate) return { kind: "with-answer", gate, question: null };
+  const parts = route ? goesToParts(route.goesTo) : null;
+  if (!parts) return null;
+  return { kind: parts.kind, machine: parts.machineId === route.by.machine.id ? route.by.machine.host : parts.machineId };
 }
 
 /** A note's or reply's deliveries with each work item it mentions that no session read yet, which is kept for the agents that start on it, from the time it was written. */
@@ -647,7 +693,158 @@ function questionGate(gate: any, askedAt: string, answer: any) {
 }
 
 /** A note as a read returns it, with the block it was written on bounded as blocks are, or whole for the review app. */
-const returnedNote = async (entry: { note: any; model: any }, whole = false) => ({ ...entry.note, block: await returnedBlock(entry.model, whole) });
+// The host of a computer that a delivery was sent to, from its record in the store's computers/ folder, or null when the store holds none that reads.
+async function computerHost(seen: any, id: string): Promise<string | null> {
+  if (!MACHINE_ID.test(id) || typeof seen?.store?.base !== "string") return null;
+  try {
+    const file = await storeReads(seen.store.base).file(`computers/${id}.json`, 64 * 1024);
+    if (!file?.bytes) return null;
+    const value = parseStoreJson(file.bytes.toString("utf8"));
+    return isRecord(value) && isRecord(value.machine) && value.machine.id === id && textOf(value.machine.host, 1, 255) ? value.machine.host : null;
+  } catch {
+    return null;
+  }
+}
+
+// The question of a gate that a held delivery waits for, read once per read, or null when it cannot be read.
+async function heldQuestion(seen: any, gate: string): Promise<string | null> {
+  if (typeof seen?.root !== "string") return null;
+  try {
+    const { heldGate } = await import("./store-artifacts.mjs");
+    return (await heldGate(seen.root, gate))?.question ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// The deliveries of a note and its replies with each Goes to naming its computer by host, and a held one its gate's question, as a read returns them.
+async function namedDeliveries(seen: any, note: any) {
+  const hosts = new Map<string, string>();
+  const questions = new Map<string, string | null>();
+  const name = async (deliveries: any[]) => {
+    const named = [];
+    for (const delivery of deliveries) {
+      if (delivery.goesTo?.kind === "with-answer") {
+        if (!questions.has(delivery.goesTo.gate)) questions.set(delivery.goesTo.gate, await heldQuestion(seen, delivery.goesTo.gate));
+        named.push({ ...delivery, goesTo: { ...delivery.goesTo, question: questions.get(delivery.goesTo.gate) } });
+        continue;
+      }
+      const machine = delivery.goesTo?.machine;
+      if (typeof machine !== "string" || !MACHINE_ID.test(machine)) { named.push(delivery); continue; }
+      if (!hosts.has(machine)) hosts.set(machine, await computerHost(seen, machine) ?? "another computer");
+      named.push({ ...delivery, goesTo: { ...delivery.goesTo, machine: hosts.get(machine) } });
+    }
+    return named;
+  };
+  const replies = [];
+  for (const reply of note.replies) replies.push({ ...reply, deliveries: await name(reply.deliveries) });
+  return { deliveries: await name(note.deliveries), replies };
+}
+
+const returnedNote = async (entry: { note: any; model: any }, whole = false, seen: any = null) => ({ ...entry.note, ...(await namedDeliveries(seen, entry.note)), block: await returnedBlock(entry.model, whole) });
+
+/**
+ * What people wrote in an artifact's notes while a gate waited, as the gate's answer carries it: { notes, settle }, with notes oldest first as { note, reply, text, author, at, held, given }, given true for a held reply that already reached that session with the answer.
+ * A read by a session, reader its holder id, carries each reply held for the answer of the gate that target names to that session, whatever its time, with held true,
+ * and settle lists those still pending, which the answer delivers; a reply held for another session is that session's and is left out, and reaches it as a plain delivery.
+ * The rest are the notes and replies by people written after since and no later than until, either bound null for none, with held false.
+ * A read with no reader, such as the review app's, marks held each reply held for the gate's answer and settles nothing.
+ * A comment carried over from before notes is left out, as personNotesSince leaves it.
+ */
+function notesWritten(entries: { note: any }[], { since, until, target, reader = null }: { since: string | null; until: string | null; target: string; reader?: string | null }) {
+  const inWindow = (at: string) => (since === null || at > since) && (until === null || at <= until);
+  const heldFor = (deliveries: any[]) => deliveries.filter((delivery) => delivery.session && delivery.goesTo?.kind === "with-answer" && delivery.goesTo.gate === target);
+  const found: any[] = [];
+  const settle: { note: string; reply: string | null; session: string; item: any }[] = [];
+  const consider = (note: string, reply: string | null, written: any) => {
+    if (written.author?.type !== "person") return;
+    const held = heldFor(written.deliveries ?? []);
+    const item = { note, reply, text: written.text, author: written.author, at: written.at };
+    if (reader === null) {
+      if (inWindow(written.at)) found.push({ ...item, held: held.length > 0 });
+      return;
+    }
+    const mine = held.find((delivery) => delivery.session === reader);
+    if (mine) {
+      // One that reached the session already, with this answer or as it went with it, is marked given, so a later read never gives it again as new.
+      const pending = mine.state === "pending";
+      const entry = { ...item, held: true, ...(pending ? {} : { given: true }) };
+      found.push(entry);
+      if (pending) settle.push({ note, reply, session: reader, item: entry });
+    } else if (!held.length && inWindow(written.at)) found.push({ ...item, held: false });
+  };
+  for (const { note } of entries) {
+    if (note.carriedOver === null) consider(note.id, null, note);
+    for (const reply of note.replies) consider(note.id, reply.id, reply);
+  }
+  return { notes: found.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : 0), settle };
+}
+
+/** The key under which an answer's held reply that a caller settles itself names its delivery, which JSON never writes. */
+export const HELD_SETTLE = Symbol("prism.heldSettle");
+
+// The notes of a gate's answer that one read carries, with each held reply that the answer delivers to its reader recorded delivered with it, in the notes of the artifact at location.
+// A held reply that another read of the session gave meanwhile is marked given, so the session gets it as new only once.
+// With settle false, each such reply instead names its delivery under HELD_SETTLE, for a caller that records only the ones it shows, with settleHeldNotes.
+async function answerNotesRead(seen: any, location: string, written: ReturnType<typeof notesWritten>, settle = true) {
+  if (!written.settle.length || typeof seen?.root !== "string") return written.notes;
+  if (!settle) {
+    for (const { item, ...delivery } of written.settle) item[HELD_SETTLE] = { root: seen.root, location, delivery };
+    return written.notes;
+  }
+  const { deliverWithAnswer } = await import("./note-deliveries.mjs");
+  const deliveries = written.settle.map(({ item: _item, ...delivery }) => delivery);
+  const given = await deliverWithAnswer(seen.root, location, deliveries).catch(() => deliveries);
+  written.settle.forEach(({ item }, index) => { if (!given.includes(deliveries[index])) item.given = true; });
+  return written.notes;
+}
+
+/**
+ * Records delivered with their answer the held replies among notes that a read with settle false returned and its caller is about to show,
+ * and returns the notes among them that another read of the session gave meanwhile, which the caller leaves out so the session gets each only once.
+ */
+export async function settleHeldNotes(notes: any[], options: { directory?: string } = {}) {
+  const { deliverWithAnswer } = await import("./note-deliveries.mjs");
+  const byPlace = new Map<string, { root: string; location: string; deliveries: any[]; notes: any[] }>();
+  for (const note of notes) {
+    const named = note?.[HELD_SETTLE];
+    if (!named) continue;
+    const key = `${named.root}\0${named.location}`;
+    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [], notes: [] });
+    byPlace.get(key)!.deliveries.push(named.delivery);
+    byPlace.get(key)!.notes.push(note);
+  }
+  const taken = new Set<any>();
+  for (const { root, location, deliveries, notes: own } of byPlace.values()) {
+    const given = await deliverWithAnswer(root, location, deliveries, options).catch(() => deliveries);
+    deliveries.forEach((delivery, index) => { if (!given.includes(delivery)) taken.add(own[index]); });
+  }
+  return taken;
+}
+
+const currentAnswerReader = async () => (await import("./note-deliveries.mjs")).answerReader();
+
+/** What people wrote in an artifact's notes while a gate waited, as notesWritten gives it to this call's answer reader. */
+export async function answerNotesOn(seen: any, scope: any, address: any, artifact: Artifact, window: { since: string | null; until: string | null; target: string }, { settle = true }: { settle?: boolean } = {}) {
+  const written = notesWritten((await readModel(seen, scope, address, artifact)).notes, { ...window, reader: await currentAnswerReader() });
+  return answerNotesRead(seen, artifactLocation(scope, address), written, settle);
+}
+
+// The note-gate target of a question on an artifact, as the review app names it.
+const questionTarget = (scope: any, address: any, gate: string) => {
+  const location = artifactLocation(scope, address);
+  const folder = scopeFolder(scope);
+  return `note-gate:${scope.label}:${folder === "" ? location : location.slice(folder.length + 1)}#${gate}`;
+};
+
+// A returned question note whose gate was answered carries in its answer's notes what people wrote on the artifact while it waited, when they wrote any.
+async function withAnswerNotes(seen: any, returned: any, entries: { note: any }[], scope: any, address: any) {
+  const gate = returned.gate;
+  if (!gate?.answer) return returned;
+  const written = notesWritten(entries, { since: gate.askedAt ?? null, until: gate.answer.answeredAt ?? null, target: questionTarget(scope, address, gate.id), reader: await currentAnswerReader() });
+  const notes = await answerNotesRead(seen, artifactLocation(scope, address), written);
+  return notes.length ? { ...returned, gate: { ...gate, answer: { ...gate.answer, notes } } } : returned;
+}
 
 
 /**
@@ -664,7 +861,7 @@ export async function listNotes(seen: any, scope: any, address: any, artifact: A
   const shown = blocks.filter((block) => block.endLine >= lines.first && block.startLine <= lines.last)
     .map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX && !whole ? { ...block, text: null, shown: null } : block);
   const returned = [];
-  for (const entry of page) returned.push(await returnedNote(entry, whole));
+  for (const entry of page) returned.push(await withAnswerNotes(seen, await returnedNote(entry, whole, seen), notes, scope, address));
   return { notes: returned, totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
 }
 
@@ -676,7 +873,7 @@ export async function noteOf(seen: any, scope: any, address: any, artifact: Arti
   const { notes } = await readModel(seen, scope, address, artifact);
   const entry = notes.find((item) => item.note.id === id);
   if (!entry) return null;
-  return { note: await returnedNote(entry), revision: entry.model.files.at(-1)?.name ?? id };
+  return { note: await withAnswerNotes(seen, await returnedNote(entry, false, seen), notes, scope, address), revision: entry.model.files.at(-1)?.name ?? id };
 }
 
 /** The id of the review app's history entry that one change file of a note stands for, the same on every machine that holds the file: from the note's id and the file's name, which never change. */
@@ -801,7 +998,7 @@ export async function notesMentioning(seen: any, scope: any, address: any, read:
   if (!artifact) return [];
   const { notes } = await readModel(seen, scope, address, artifact);
   const found = [];
-  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry));
+  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry, false, seen));
   return found;
 }
 
@@ -826,7 +1023,7 @@ export async function personNotesSince(seen: any, scope: any, address: any, arti
 
 const OPERATIONS: Record<string, { required: string[]; optional: string[] }> = {
   write: { required: ["version", "line", "text"], optional: ["words", "occurrence", "mentions"] },
-  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options"] },
+  ask: { required: ["version", "line", "question", "context", "recommended"], optional: ["words", "occurrence", "options", "addressedTo"] },
   reply: { required: ["note", "text"], optional: ["mentions"] },
   edit: { required: ["note", "text"], optional: ["reply", "mentions"] },
   set_state: { required: ["note", "state"], optional: [] }
@@ -887,6 +1084,13 @@ function checkQuestion(operation: any, index: number) {
   }
   if (options !== null && !options.some((option: any) => option.id === recommended.option)) throw invalid(index, "needs recommended.option naming one of the question's options");
   if (options === null && recommended.option !== undefined) throw invalid(index, "has recommended.option, but a question without options takes only recommended.reason");
+  if (Object.hasOwn(operation, "addressedTo")) {
+    try {
+      parseAddressedTo(operation.addressedTo);
+    } catch (caught: any) {
+      throw invalid(index, `has invalid addressedTo: ${caught.message}`);
+    }
+  }
 }
 
 function checkText(text: string) {
@@ -908,12 +1112,16 @@ async function checkMentions(mentions: any[] | undefined, author: any, itemExist
   return kept;
 }
 
+/** Where a delivery to a session goes: its Goes to value or null, the computer and account that send it, and why the delivery only waits, or null. */
+export interface DeliveryRoute { goesTo: string | null; by: { account: string | null; machine: { id: string; host: string } }; reason: string | null }
+
 /**
  * Apply update_notes operations to an artifact while the caller holds the store's artifact lock: every operation is checked against the artifact as the earlier ones leave it before any file is written,
  * so a refused call stores nothing. author is the caller's author record, and itemExists tells whether the roadmap holds an entry.
+ * routes holds, by holder id, where the review app decided that a delivery to a session goes, stored ahead of that delivery, so no read finds the delivery without it.
  * Returns { results, notes }: for each operation { note, reply? } with the ids it touched, and each touched note as get_artifact returns it.
  */
-export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false, initiative = null }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean; initiative?: string | null }) {
+export async function applyNoteOperations(seen: any, scope: any, address: any, artifact: Artifact, operations: any[], { author, itemExists, places = false, initiative = null, routes = new Map() }: { author: any; itemExists: (id: string) => Promise<boolean>; places?: boolean; initiative?: string | null; routes?: Map<string, DeliveryRoute> }) {
   checkShape(operations, places);
   const model = await readModel(seen, scope, address, artifact);
   const byId = new Map(model.notes.map((entry) => [entry.note.id, { ...entry, open: entry.note.state === "open", index: entry.note.placement.status === "gone" ? null : entry.note.placement.index }]));
@@ -947,15 +1155,19 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
     for (const delivery of entry.note.deliveries ?? []) if (delivery.session !== undefined) sentTo.add(sentKey(entry.note.id, null, delivery.session));
     for (const reply of entry.note.replies ?? []) for (const delivery of reply.deliveries ?? []) if (delivery.session !== undefined) sentTo.add(sentKey(entry.note.id, reply.id, delivery.session));
   }
-  // A delivery to a session starts pending in a file of its own; a mention of a work item reads as kept from the mention itself until a session reads it.
+  // A delivery to a session starts pending in a file of its own, after its route's when the call names one; a mention of a work item reads as kept from the mention itself until a session reads it.
   const send = (id: string, reply: string | null, targets: any[]) => {
     for (const to of targets) {
       if (to.kind !== "session") continue;
       sentTo.add(sentKey(id, reply, to.id));
-      add(id, { kind: "delivery", reply, to, state: "pending", reason: null });
+      const route = routes.get(to.id);
+      if (route) add(id, { kind: "route", reply, to, goesTo: route.goesTo, by: route.by });
+      add(id, { kind: "delivery", reply, to, state: "pending", reason: route?.reason ?? null });
       sent.push({ note: id, reply, session: to.id });
     }
   };
+  // The files that sending a text to these sessions stores.
+  const sendFiles = (targets: { id: string }[]) => targets.reduce((count, target) => count + (routes.has(target.id) ? 2 : 1), 0);
   const fits = (note: any, count: number) => {
     if (note.files + count > FILES_PER_NOTE_MAX) throw fail("note_limit", `The note ${note.note.id} would hold more than the ${FILES_PER_NOTE_MAX} changes that a note may hold, so nothing was stored.`);
   };
@@ -1014,7 +1226,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       const reply = `r-${randomBytes(8).toString("hex")}`;
       const targets = sendsOf(mentions, note.author).filter((target) => target.kind === "session");
-      fits(note, 1 + targets.length);
+      fits(note, 1 + sendFiles(targets));
       add(operation.note, { kind: "reply", reply, text: operation.text, author, mentions });
       send(operation.note, reply, targets);
       note.replies.set(reply, author);
@@ -1028,7 +1240,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
       const mentions = await checkMentions(operation.mentions, author, itemExists);
       // A session that the edit mentions and that the text was never sent to is sent the edited text, as a new mention is.
       const targets = mentions.filter((mention) => mention.kind === "session" && !sentTo.has(sentKey(operation.note, reply, mention.id))).map((mention) => ({ kind: "session", id: mention.id }));
-      fits(note, 1 + targets.length);
+      fits(note, 1 + sendFiles(targets));
       add(operation.note, { kind: "edit", reply, text: operation.text, mentions, author });
       send(operation.note, reply, targets);
       results.push({ note: operation.note, ...(reply === null ? {} : { reply }) });
@@ -1057,7 +1269,7 @@ export async function applyNoteOperations(seen: any, scope: any, address: any, a
   const touched = new Set(results.map((result) => result.note));
   const after = await readModel(seen, scope, address, artifact);
   const notes = [];
-  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry));
+  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry, false, seen));
   // The review app names each change it applied by its file, so its history entry is the one every reader derives from that file.
   if (places) return { results, notes, sent, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
   return { results, notes };
@@ -1147,7 +1359,8 @@ export async function answerQuestionGate(seen: any, scope: any, address: any, id
     if (!storePathFits(relative)) throw fail("artifact_path_too_long", "The question lies at a location too long for its answer's file to fit a store path, so nothing was recorded.");
     files.push({ target: await resolveStatusFile(seen, relative), bytes, name, at, value });
   }
-  for (const { target, bytes } of files) {
+  // The answer file is written last, so a reader that does not hold the lock never sees an answered question whose note is still open.
+  for (const { target, bytes } of files.slice().reverse()) {
     await mkdir(path.dirname(target), { recursive: true });
     await writeAtomically(target, bytes);
   }
@@ -1183,7 +1396,7 @@ export async function addDeliveryChanges(store: { base: string; sync: boolean },
     const change = { ...value, at };
     const name = changeName(at);
     const bytes = Buffer.from(`${JSON.stringify(change)}\n`, "utf8");
-    if (change.kind !== "delivery" || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
+    if ((change.kind !== "delivery" && change.kind !== "route") || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
     files.push({ target: path.join(folder, name), bytes, change });
   }
   for (const { target, bytes } of files) await writeAtomically(target, bytes);

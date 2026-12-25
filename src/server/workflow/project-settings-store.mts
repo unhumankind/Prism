@@ -37,6 +37,15 @@ function parse(bytes: Buffer): ProjectRecord {
   return { settings: { ...settings }, history: Array.isArray(value.history) ? value.history : [] };
 }
 
+/** The project-wide settings record that bytes hold; throws for a record that Prism neither reads nor changes. */
+export const parseProjectRecord = (bytes: Buffer) => parse(bytes);
+
+/** The bytes that the project-wide settings record is written as, its settings sorted by key. */
+export function projectRecordContents(record: ProjectRecord) {
+  const sorted = Object.fromEntries(Object.entries(record.settings).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+  return `${JSON.stringify({ version: 1, settings: sorted, history: record.history }, null, 2)}\n`;
+}
+
 /** The store's project-wide record: { record, revision }, or { record: null, revision: null } when the store holds none. */
 export async function readProjectRecord(projectRoot: string): Promise<{ record: ProjectRecord | null; revision: string | null }> {
   const { bytes } = await readRecord(projectRoot, KEY);
@@ -63,8 +72,7 @@ export async function writeProjectRecord(projectRoot: string, { expectedRevision
       record.history.push({ key, before, after: value, at, via });
     }
     record.history = record.history.slice(-HISTORY_LIMIT);
-    const sorted = Object.fromEntries(Object.entries(record.settings).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
-    const contents = `${JSON.stringify({ version: 1, settings: sorted, history: record.history }, null, 2)}\n`;
+    const contents = projectRecordContents(record);
     await writeRecord(projectRoot, KEY, contents);
     return { revision: revisionOf(Buffer.from(contents)), before: bytes };
   });

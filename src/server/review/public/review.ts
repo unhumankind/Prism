@@ -24,6 +24,7 @@ import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePrefe
 import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { createHarnesses } from "./views/harnesses.js";
+import { createDesktopApp } from "./views/desktop-app.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
 import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
@@ -263,6 +264,17 @@ let pageBar: any;
 let claimIndex: any;
 let agentsMenu: any;
 const viewStates = new Map();
+// The side panel's own view state per document, apart from its tab's, so each keeps its open notes, composers, and unsent text.
+const panelStates = new Map();
+// The store document whose notes each place shows, so a note action in one place draws the other again at once when both show the same document.
+const notesShown: { page: string | null; panel: string | null } = { page: null, panel: null };
+
+// After a note action applied in the tab or the panel, the other place reads the document again when it shows the same one, without waiting for the next check;
+// each read draws again only when the document or its notes changed.
+function noteChanged(from: "page" | "panel", path: string) {
+  if (from === "panel" && notesShown.page === path && selectedPath === path) void showArtifact(path);
+  if (from === "page" && notesShown.panel === path && sidePanel?.isOpen()) void sidePanel.refresh();
+}
 const treeToggles = new Map();
 
 // Every request has a deadline, so a request the browser holds back for want of a free connection fails and shows the connection banner instead of freezing the page.
@@ -650,9 +662,11 @@ function confirmAction({ title, message }: { title: string; message: any }) {
   });
 }
 
+const grantInAddress = () => new URLSearchParams(location.hash.slice(1)).get("write");
+
 // Exchanges a grant in the address fragment once, and removes the fragment without a new history entry so a reload or a copied address holds no grant.
 async function takeWriteGrant() {
-  const grant = new URLSearchParams(location.hash.slice(1)).get("write");
+  const grant = grantInAddress();
   if (!grant) return;
   history.replaceState(history.state, "", `${location.pathname}${location.search}`);
   try {
@@ -1609,6 +1623,47 @@ function showUpdateToast(listing: any) {
   (toast! as any).show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
 }
 
+// The desktop app that started this server, when one did: its Settings section, its sentence about notifications, and the quit dialog.
+const desktopApp = createDesktopApp({
+  request: (route: string, options: any) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  toast: showToast,
+  onFound: () => showNotifySetting(),
+  openSettings: () => openSettings()
+});
+
+/**
+ * Shows a URL that the desktop app opens in its window without loading the page again, and answers false for one that only a load can show:
+ * a page of another workspace or server, any other parameter, and every page while this one can only read, since the URL brings a write grant.
+ * An open dialog also keeps the load, which leaves the dialog behind.
+ */
+function showDesktopPlace(url: URL) {
+  if (url.origin !== location.origin || !writeSession() || document.querySelector("dialog:modal")) return false;
+  const names = [...url.searchParams.keys()];
+  const desktop = url.searchParams.get("desktop");
+  if (desktop !== null) return [appRoot, location.pathname].includes(url.pathname) && desktopApp.openNamed(desktop);
+  const ref = url.searchParams.get("artifact");
+  const item = url.searchParams.get("item");
+  if (url.pathname !== location.pathname || !ref || names.some((name) => name !== "artifact" && name !== "item") || (item && ref !== "attention")) return false;
+  if (item) void openAttentionAt(item);
+  else openRef(ref);
+  return true;
+}
+
+async function openAttentionAt(item: string) {
+  (await import("./views/attention.js")).selectItem(item);
+  openRef("attention");
+}
+
+// The desktop app dispatches this event for each place it opens, and loads the URL itself when no page takes the event.
+function takeDesktopPlaces() {
+  document.addEventListener("prism-desktop-open", (event: any) => {
+    const url = event.detail?.url;
+    if (typeof url === "string" && showDesktopPlace(new URL(url))) event.preventDefault();
+  });
+}
+
 let showSettingsSection: (name: string) => void = () => {};
 
 function startSettings() {
@@ -1621,6 +1676,7 @@ function startSettings() {
       : name === "agents" ? (chosen ? showCodingAgents(() => { if (current === "agents") showSection("agents"); }) : codingAgents?.ready() ?? false)
       : name === "harnesses" ? (chosen ? showHarnesses(() => { if (current === "harnesses") showSection("harnesses"); }) : harnesses.ready())
       : name === "about" ? (chosen ? showReleases(() => { if (current === "about") showSection("about"); }) : releasesRead)
+      : name === "desktop" ? desktopApp.found()
       : true;
     for (const section of settingsDialog!.querySelectorAll(".settings-section")) (section as any).hidden = (section as any).dataset.section !== name || !ready;
     for (const item of sections!.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
@@ -1702,6 +1758,7 @@ function openSettings(section: string | null = null) {
   if (settingsDialog!.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section) void harnesses.refresh();
   if (section) showSettingsSection(section);
   showNotifySetting();
+  void desktopApp.refresh();
   // On a phone Settings opens on its list of sections, or on the section it was opened at.
   settingsDialog!.querySelector<HTMLElement>(".settings")!.dataset.pane = section ? "section" : "list";
   (settingsDialog! as any).show();
@@ -1709,12 +1766,13 @@ function openSettings(section: string | null = null) {
   loadPersonalSettings();
 }
 
-// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked.
+// Desktop notifications for new questions: the browser's permission for this page, and the button that asks for it while the browser has not been asked;
+// on a desktop server the desktop app notifies instead, so the row offers no button.
 function showNotifySetting() {
   const permission = typeof Notification === "undefined" ? null : Notification.permission;
-  document.getElementById("settings-notify-row")!.hidden = permission === null;
+  document.getElementById("settings-notify-row")!.hidden = permission === null && !desktopApp.found();
   const slot = document.getElementById("settings-notify")!;
-  slot.innerHTML = notifyControl(permission);
+  slot.innerHTML = notifyControl(permission, desktopApp.found());
   slot.querySelector("[data-notify]")?.addEventListener("click", () => {
     void Notification.requestPermission().finally(showNotifySetting);
   });
@@ -2058,10 +2116,10 @@ function pageLabel(path: any) {
   return parsed.kind === "slice" ? parsed.slug : parsed.id;
 }
 
-// A filtered page of Attention is named by its filter: a kind, Answered in the last 7 days, the roadmap's questions, or an initiative's title.
+// A filtered page of Attention is named by its filter: a kind, Answered & closed, Activity log, the roadmap's questions, or an initiative's title.
 function attentionPageLabel(path: any, page: any) {
   if (currentContext?.ref === path) return currentContext.value.trail.at(-1)?.label ?? path;
-  const kind = [...ATTENTION_KINDS, ["answered", "Answered in the last 7 days"], ["roadmap-questions", "Roadmap questions"]].find(([name]) => name === page);
+  const kind = [...ATTENTION_KINDS, ["answered", "Answered & closed"], ["activity", "Activity log"], ["roadmap-questions", "Roadmap questions"]].find(([name]) => name === page);
   if (kind) return kind[1];
   const id = page.replace(/^work\//, "");
   return (navigation as any).places?.attention?.work?.find((entry: any) => entry.id === id)?.title ?? (navigation.initiatives?.find((item) => (item as any).id === id) as any)?.title ?? id;
@@ -2483,7 +2541,7 @@ const PLACE_NAVIGATION: Record<string, any> = {
 function attentionNavigation() {
   const place = (navigation as any).places?.attention ?? {};
   const kinds = place.kinds ?? {};
-  const count = (value: any) => [meta(String(value ?? 0))];
+  const count = (value: any) => value === null || value === undefined ? [] : [meta(String(value))];
   const row = (ref: any, label: string, icon: any, value: any, tip = null) => treeItem(ref, label, { selected: selectedPath === ref, start: [navIcon(icon)], end: count(value), tip });
   const parts = [tree("Everything", [row("attention", "Everything", "bell", place.everything)])];
   parts.push(section("By kind"), tree("By kind", ATTENTION_KINDS.map(([kind, label, icon]) => row(`attention:${kind}`, label, icon, kinds[kind]))));
@@ -2502,7 +2560,10 @@ function attentionNavigation() {
     }
     parts.push(section("By work"), tree("By work", rows));
   }
-  parts.push(section("Answered"), tree("Answered", [row("attention:answered", "Answered in the last 7 days", "check-circle", place.answered)]));
+  parts.push(section("Resolved & activity"), tree("Resolved & activity", [
+    row("attention:answered", "Answered & closed", "check-circle", place.answered ?? 0),
+    row("attention:activity", "Activity log", "clock", null)
+  ]));
   if (navigation.diagnostics?.length) {
     const warnings = document.createElement("prism-disclosure");
     warnings.className = "nav-diagnostics";
@@ -3658,18 +3719,21 @@ async function showArtifact(path: any, { check = false }: any = {}) {
   // A source file's page asks whether to remove it and where its text with no place in the new files belongs.
   mountMigrationSource(memory.stage, data, migration);
   if (data.artifact) {
-    memory.afterSwap = () => mountDocumentNotes({
-      supplied: migrationNotes(data, migration),
-      path: data.path,
-      data,
-      root: artifact!,
-      actionApi,
-      state,
-      refresh: () => { lastSnapshot = ""; void showArtifact(data.path); },
-      fetchJson,
-      openRef: (ref: string) => openRef(ref),
-      mentionSessions: () => actionApi.mentionSessions()
-    });
+    memory.afterSwap = () => {
+      notesShown.page = data.path;
+      return mountDocumentNotes({
+        supplied: migrationNotes(data, migration),
+        path: data.path,
+        data,
+        root: artifact!,
+        actionApi,
+        state,
+        refresh: () => { lastSnapshot = ""; void showArtifact(data.path); noteChanged("page", data.path); },
+        fetchJson,
+        openRef: (ref: string) => openRef(ref),
+        mentionSessions: () => actionApi.mentionSessions()
+      });
+    };
   }
   bindChanges(memory.stage, state, path);
   pageBar.setActions(structured ? modeButtons(state, path) : []);
@@ -3710,12 +3774,13 @@ function fileBlock(content: HTMLElement) {
 }
 
 // Every note of a store artifact, read 20 at a time from the first read's nextNoteOffset; reads that disagree on the count or list a note twice answer null.
-async function allNotes(data: any) {
+// path is what the first read named, a checkout path or a store ref.
+async function allNotes(data: any, path: any = data.path) {
   const notes = [...(data.artifact.notes ?? [])];
   const ids = new Set(notes.map((note: any) => note.id));
   let next = data.artifact.nextNoteOffset;
   while (next !== null && next !== undefined) {
-    const read = (await fetchJson(`./api/artifact?${artifactQuery(data.path)}&noteOffset=${next}`)).artifact;
+    const read = (await fetchJson(`./api/artifact?${artifactQuery(path)}&noteOffset=${next}`)).artifact;
     if (!read || read.totalNotes !== data.artifact.totalNotes || read.version !== data.artifact.version) return null;
     for (const note of read.notes ?? []) {
       if (ids.has(note.id)) return null;
@@ -4048,11 +4113,16 @@ function watchDrawerWidth() {
 }
 
 async function initialize() {
+  // The desktop app opens each link in its one window. When that window already shows the address, only the fragment changes and nothing loads, so the page loads again to take the grant.
+  window.addEventListener("hashchange", () => {
+    if (grantInAddress()) location.reload();
+  });
   await takeWriteGrant();
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
   // The harnesses are read as the page loads, so the Settings button can advise a change and the update toast can show.
   void harnesses.refresh();
+  void desktopApp.start();
   // The views start from the person's stored preferences, such as the roadmap's view, so they wait for them alongside the index.
   const [index] = await Promise.all([fetchJson("./api/index").catch(async (error) => {
     // The records of a workspace whose folder is gone cannot be read, so its page says that the folder is missing when the app lists it so.
@@ -4211,6 +4281,15 @@ async function initialize() {
   // The side panel and link previews read a file the way opening it does, by the store ref a checkout path names,
   // so a panel, a preview, and the page they open never disagree about which artifact it is, and a store document's links resolve in the store.
   const previewArtifact = (ref: any) => fetchJson(`./api/artifact?${artifactQuery(localTab(ref))}`);
+  // The panel shows every note of a store document, so it reads the rest from each read's nextNoteOffset as the tab does; reads that disagree keep the first read's notes.
+  const panelArtifact = async (ref: any) => {
+    const data = await previewArtifact(ref);
+    if (data?.artifact?.nextNoteOffset != null) {
+      const all = await allNotes(data, localTab(ref)).catch(() => null);
+      if (all) data.artifact = all;
+    }
+    return data;
+  };
   sidePanel = createSidePanel({
     shell: appShell,
     // A view's clause or contract opens on the contract's page, so the panel closes rather than show the view beside it.
@@ -4223,14 +4302,44 @@ async function initialize() {
     // A page's Side panel button follows the panel, however it opens or closes.
     onChange: (open: any) => document.dispatchEvent(new CustomEvent("prism:side-panel", { detail: { open } })),
     fetchJson,
-    fetchArtifact: previewArtifact,
-    renderMarkdown: (path: any, content: any, links: any) => renderText(path, content, markdownOptions(path, links)),
+    fetchArtifact: panelArtifact,
+    renderMarkdown: (path: any, content: any, links: any, extra: any = {}) => renderText(path, content, { ...markdownOptions(path, links), ...extra }),
+    // A store document's notes in the panel take the narrow layout a phone tab shows at every width, with the panel's own view state of the document,
+    // and apply the review app's note actions as the tab does; the panel reads them again after each one.
+    mountNotes: ({ root, data, ref, refresh }: any) => {
+      if (!panelStates.has(ref)) panelStates.set(ref, {});
+      notesShown.panel = data.path;
+      return mountDocumentNotes({
+        path: data.path,
+        data,
+        root,
+        actionApi,
+        state: panelStates.get(ref),
+        place: "panel",
+        layout: "narrow",
+        scroller: root,
+        refresh: () => { void refresh(); noteChanged("panel", data.path); },
+        fetchJson,
+        openRef: (target: string) => openRef(target),
+        mentionSessions: () => actionApi.mentionSessions()
+      });
+    },
+    closeNotes: () => {
+      notesShown.panel = null;
+      closeDocumentNotes("panel");
+    },
+    // The panel's own view state of each document, which keeps whether its changes show apart from the page's choice, for as long as the page stays loaded.
+    viewState: (ref: any) => {
+      if (!panelStates.has(ref)) panelStates.set(ref, {});
+      return panelStates.get(ref);
+    },
     // The panel draws a diagram as the same card its page shows, without the name its header already gives, and fitted to the panel's width.
     mountDiagram: async (target: any, diagram: any) => {
       const section = diagramCard(diagram, { compact: true });
       target.appendChild(section);
       await renderDiagram(diagram.source, section.querySelector(".diagram-output"), section, { fit: true });
     },
+    // Open as tab, and Open page to answer of an approval waiting on the document, open the document's page.
     onOpenTab: (ref: any, anchor: any) => {
       pendingAnchor = anchor ? { path: ref, anchor } : null;
       // The file moves into its page, so the panel closes rather than showing it twice.
@@ -4402,7 +4511,7 @@ async function initialize() {
       closeEvidence();
     } else if (event.key === "Escape" && selectedPath && viewState(selectedPath).maximized) {
       setMaximized(selectedPath, null);
-    } else if (event.key === "Escape" && sidePanel.isOpen() && !document.querySelector(".link-preview:not([hidden])")) {
+    } else if (event.key === "Escape" && sidePanel.isOpen() && !event.defaultPrevented && !document.querySelector(".link-preview:not([hidden])")) {
       sidePanel.close();
     }
   });
@@ -4423,6 +4532,12 @@ async function initialize() {
     showHistory();
     if (ref && ref !== selectedPath) openRef(ref, { fromHistory: true });
   });
+  // A page opened at Attention with `item=<key>`, as the desktop app's notification opens one, shows that item selected with its sheet.
+  {
+    const address = new URLSearchParams(location.search);
+    const item = address.get("item");
+    if (item && address.get("artifact") === "attention") (await import("./views/attention.js")).selectItem(item);
+  }
   connectSessionEvents();
   renderNavigation();
   document.addEventListener("click", noteLinkOpened, { capture: true });
@@ -4439,6 +4554,7 @@ async function initialize() {
     renderTabs();
     await showArtifact(selectedPath);
   }
+  takeDesktopPlaces();
   // Shown action lists check their listing when the records change, and otherwise every 30 s while the event stream is joined and every few seconds while it is down.
   void createPoller({ interval: () => sessionConnected ? ACTION_JOINED_MS : ACTION_CHECK_MS, run: () => {
     if (connection !== "stopped") document.dispatchEvent(new CustomEvent("prism:poll"));

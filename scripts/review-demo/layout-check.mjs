@@ -7,13 +7,15 @@ import "../hostless-path.mjs";
 // With --catalog it checks only the catalog at that URL. Each catalog problem prints as `catalog <entry>: <problem> at <viewport> (<width>px), <theme>`.
 // Playwright is not a dependency of this repository; the check uses an installed copy, local or global.
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT } from "./project.mjs";
-import { auditPage as audit, checkCatalog, checkNames, CHROMIUM_OPTIONS, loadPlaywright as installedPlaywright, VIEWPORTS } from "./layout-audit.mjs";
+import { seedDemoAgents } from "./seed-agents.mjs";
+import { copySeededProject } from "./seed-cache.mjs";
+import { auditPage as audit, checkCatalog, checkNames, CHROMIUM_OPTIONS, loadPlaywright as installedPlaywright, VIEWPORTS, waitSettled } from "./layout-audit.mjs";
 
 const PLACES = ["attention", "roadmap", "requirements", "decisions", "glossary", "agents"];
 
@@ -53,7 +55,7 @@ if (values.catalog) {
   process.exit(problems.length ? 1 : 0);
 }
 
-const parent = await mkdtemp(path.join(os.tmpdir(), "prism-layout-check-"));
+const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-layout-check-")));
 const appDirectory = path.join(parent, "app");
 await mkdir(appDirectory, { mode: 0o700 });
 const held = [];
@@ -71,21 +73,37 @@ function record(finding, where) {
 
 try {
   const projects = [];
-  for (const [name, seed] of [["demo", "seed.mjs"], ["stress", "seed-stress.mjs"]]) {
-    // The demo also has agents at work, so the Agents page lists every group and a launched session's row.
-    execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo", seed), path.join(parent, name), ...(name === "demo" ? ["--agents", appDirectory] : [])], { stdio: "ignore" });
-    projects.push({ name, root: path.join(parent, name), data: path.join(parent, `${name}-data`) });
+  // The demo also has agents at work, so the Agents page lists every group and a launched session's row.
+  let demoRoot = path.join(parent, "demo");
+  if (process.env.PRISM_TEST_SEED_CACHE) {
+    const demoWrap = path.join(parent, "demo-wrap");
+    await mkdir(demoWrap, { recursive: true });
+    demoRoot = await copySeededProject("seed.mjs", demoWrap, { appDir: appDirectory });
+    await seedDemoAgents({ projectRoot: demoRoot, agentsFolder: appDirectory });
+    projects.push({ name: "demo", root: demoRoot, data: path.join(demoWrap, "project-data") });
+  } else {
+    execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo/seed.mjs"), demoRoot, "--agents", appDirectory], { stdio: "ignore" });
+    projects.push({ name: "demo", root: demoRoot, data: path.join(parent, "demo-data") });
+  }
+  if (process.env.PRISM_TEST_SEED_CACHE) {
+    const stressWrap = path.join(parent, "stress-wrap");
+    await mkdir(stressWrap, { recursive: true });
+    const stressRoot = await copySeededProject("seed-stress.mjs", stressWrap);
+    projects.push({ name: "stress", root: stressRoot, data: path.join(stressWrap, "project-data") });
+  } else {
+    execFileSync(process.execPath, [path.join(ROOT, "scripts/review-demo/seed-stress.mjs"), path.join(parent, "stress")], { stdio: "ignore" });
+    projects.push({ name: "stress", root: path.join(parent, "stress"), data: path.join(parent, "stress-data") });
   }
   const empty = path.join(parent, "empty");
   await mkdir(path.join(empty, ".prism"), { recursive: true });
-  await writeFile(path.join(empty, ".prism/workflow.md"), await readFile(path.join(parent, "demo/.prism/workflow.md")));
+  await writeFile(path.join(empty, ".prism/workflow.md"), await readFile(path.join(demoRoot, ".prism/workflow.md")));
   projects.push({ name: "empty", root: empty, data: path.join(parent, "empty-data") });
 
   const { startStandaloneReview } = await import(pathToFileURL(path.join(ROOT, "dist/server/review/review-server-pool.mjs")).href);
   for (const project of projects) {
     const env = { ...process.env, PRISM_REVIEW_APP_DIR: appDirectory, PLUGIN_DATA: project.data };
     delete env.PRISM_REVIEW_APP;
-    const review = await startStandaloneReview({ projectRoot: project.root, env, openBrowser: async () => false });
+    const review = await startStandaloneReview({ projectRoot: project.root, env, openBrowser: async () => false, app: { startTimeoutMs: 30000 } });
     held.push(review.held);
     project.url = new URL(review.url);
     project.url.search = "";
@@ -96,7 +114,7 @@ try {
   // Each viewport and theme has its own browser context, and they run side by side, since most of a check is waiting for pages to settle.
   await Promise.all(viewports.flatMap((viewport) => themes.map(async (theme) => {
     {
-      const context = await browser.newContext({ viewport: VIEWPORTS[viewport], colorScheme: theme, isMobile: viewport === "phone", hasTouch: viewport === "phone" });
+      const context = await browser.newContext({ viewport: VIEWPORTS[viewport], colorScheme: theme, reducedMotion: "reduce", isMobile: viewport === "phone", hasTouch: viewport === "phone" });
       const page = await context.newPage();
       let current = "";
       page.on("pageerror", (error) => record(`page error: ${error.message}`, current));
@@ -104,6 +122,10 @@ try {
       page.on("requestfailed", (request) => {
         const reason = request.failure()?.errorText ?? "";
         if (reason !== "net::ERR_ABORTED") record(`request failed: ${new URL(request.url()).pathname.replace(/^\/session\/[^/]+/, "")} ${reason}`, current);
+      });
+      // A console error says only that a resource failed to load, so the check names the response's status and path itself.
+      page.on("response", (response) => {
+        if (response.status() >= 400) record(`response ${response.status()}: ${new URL(response.url()).pathname.replace(/^\/session\/[^/]+/, "")}`, current);
       });
       page.on("console", (message) => {
         // The vendored PlantUML runtime sets a style attribute while it renders, which the page's style policy refuses without effect on the result.
@@ -117,7 +139,7 @@ try {
         await page.goto(url.href);
         // The bound only tells a page that never renders from a slow one, as the largest stress pages are on a busy Windows runner.
         await page.waitForSelector('#artifact[aria-busy="false"]', { timeout: 30000 }).catch(() => record("the page did not render", current));
-        await page.waitForTimeout(400);
+        await waitSettled(page);
       };
       const check = async (project, label) => {
         pages += 1;
@@ -138,26 +160,56 @@ try {
       // Overlays and modes open over the edge-case project, whose long names stress them most.
       const stress = projects.find((project) => project.name === "stress");
       const states = {
-        palette: ["roadmap", async () => { await page.keyboard.press("Control+k"); await page.keyboard.type("slice"); }],
-        "project menu": ["attention", () => page.click("#project-button")],
-        "index panel": ["attention", () => page.click("#indexing-button")],
+        palette: ["roadmap", async () => {
+          await page.keyboard.press("Control+k");
+          await page.waitForSelector("#palette[open]", { timeout: 15000 });
+          await page.keyboard.type("slice");
+          await page.waitForFunction(() => document.querySelectorAll("#palette-results prism-list-item").length > 0 || (document.querySelector("#palette-count")?.textContent?.trim() ?? "") !== "", null, { timeout: 15000 }).catch(() => {});
+        }],
+        "project menu": ["attention", async () => {
+          await page.click("#project-button");
+          await page.waitForSelector("#project-menu[open]", { timeout: 15000 });
+        }],
+        "index panel": ["attention", async () => {
+          await page.click("#indexing-button");
+          await page.waitForSelector("#indexing-panel[open]", { timeout: 15000 });
+        }],
         // Each overlay opens the way a reader opens it, through its kit control.
-        "agents menu": ["attention", () => page.locator("header").getByRole("button", { name: /^Agents:/ }).click()],
+        "agents menu": ["attention", async () => {
+          await page.locator("header").getByRole("button", { name: /^Agents:/ }).click();
+          await page.waitForSelector("#agents[open]", { timeout: 15000 });
+        }],
         "navigation drawer": ["roadmap", async () => {
           const navigation = page.locator("header").getByRole("button", { name: "Navigation", exact: true });
-          if (await navigation.isVisible()) await navigation.click();
+          if (await navigation.isVisible()) {
+            await navigation.click();
+            await page.waitForSelector("#nav-drawer[open]", { timeout: 15000 });
+          }
         }],
-        "maximized document": ["docs/wide.md", () => page.locator("[data-maximize]").first().click()],
-        "maximized diagram": ["docs/plans/huge-initiative/slice-with-long-name/diagram.puml", () => page.locator("[data-maximize]").first().click()],
+        "maximized document": ["docs/wide.md", async () => {
+          await page.locator("[data-maximize]").first().click();
+          await page.waitForSelector("body.has-maximized .is-maximized", { timeout: 15000 });
+        }],
+        "maximized diagram": ["docs/plans/huge-initiative/slice-with-long-name/diagram.puml", async () => {
+          await page.locator("[data-maximize]").first().click();
+          await page.waitForSelector("body.has-maximized .is-maximized", { timeout: 15000 });
+        }],
         // The slice's files are chips on its Files tab, which the check opens first.
         "link preview": ["slice:huge-initiative/slice-with-long-name", async () => {
           await page.locator('#artifact prism-tab[value="files"]').click();
           await page.locator("#artifact prism-chip[data-artifact]:visible").first().hover();
+          await page.locator(".link-preview:not([hidden])").first().waitFor({ state: "visible", timeout: 15000 });
         }],
         "side panel": ["slice:huge-initiative/slice-with-long-name", async () => {
           await page.locator('#artifact prism-tab[value="files"]').click();
           await page.locator('#artifact prism-chip[data-artifact$=".md"]:visible').first().hover();
-          await page.locator(".link-preview").getByRole("button", { name: "Show in side panel" }).click({ timeout: 3000 });
+          await page.locator(".link-preview:not([hidden])").getByRole("button", { name: "Show in side panel" }).first().click({ timeout: 15000 });
+          await page.waitForFunction(() => {
+            const panel = document.querySelector("#side-panel");
+            const sheet = document.querySelector("#side-panel-sheet");
+            const shown = (panel && !panel.hasAttribute("hidden")) || Boolean(sheet?.hasAttribute("open"));
+            return shown && !document.querySelector("#side-panel-body .side-panel-loading") && (document.querySelector("#side-panel-body")?.children.length ?? 0) > 0;
+          }, null, { timeout: 15000 }).catch(() => {});
         }]
       };
       for (const [name, [ref, open]] of Object.entries(states)) {
@@ -167,7 +219,7 @@ try {
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           try {
             await open();
-            await page.waitForTimeout(900);
+            await waitSettled(page);
             break;
           } catch (error) {
             if (attempt === 2) record(`could not open the ${name}: ${error.message.split("\n")[0]}`, current);

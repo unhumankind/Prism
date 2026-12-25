@@ -1,0 +1,9 @@
+{
+  "kind": "initiative",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/initiative.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"id\": \"sample-1\",\n  \"slices\": {\n    \"sample-1\": {\n      \"title\": \"Records of sample-1\",\n      \"status\": \"split\",\n      \"parent\": null,\n      \"requirements\": [\n        \"docs/requirements/sample-1.md#1\",\n        \"docs/requirements/sample-1.md#2\"\n      ],\n      \"dependencies\": [],\n      \"splitEvidence\": {\n        \"kind\": \"unfrozen\",\n        \"assumption\": \"whether the answer is quick.\",\n        \"settledBy\": \"sample-1-answer\"\n      }\n    },\n    \"sample-1-answer\": {\n      \"title\": \"Answer\",\n      \"status\": \"not-started\",\n      \"parent\": \"sample-1\",\n      \"requirements\": [\n        \"docs/requirements/sample-1.md#1\"\n      ],\n      \"dependencies\": []\n    },\n    \"sample-1-record\": {\n      \"title\": \"Record\",\n      \"status\": \"not-started\",\n      \"parent\": \"sample-1\",\n      \"requirements\": [\n        \"docs/requirements/sample-1.md#2\"\n      ],\n      \"dependencies\": []\n    }\n  },\n  \"history\": [\n    {\n      \"actor\": \"agent\",\n      \"operation\": \"create\",\n      \"slug\": \"sample-1\",\n      \"at\": \"2026-12-20T17:43:43.720Z\"\n    },\n    {\n      \"actor\": \"agent\",\n      \"operation\": \"split\",\n      \"slug\": \"sample-1\",\n      \"at\": \"2026-12-20T17:43:44.290Z\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

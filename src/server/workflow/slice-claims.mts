@@ -100,6 +100,12 @@ export function callSessionId(metadata: any) {
   return null;
 }
 
+/** Run one tool call as an explicitly verified root host session id (used by Antigravity FIFO ticket attribution); falls through when absent. */
+export function withCallSessionHolder<T>(sessionId: string | null | undefined, run: () => T) {
+  const holder = typeof sessionId === "string" && sessionId.trim() ? digestHolder(sessionId.trim()) : null;
+  return holder ? callSession.run(holder, run) : run();
+}
+
 /** Run one tool call as the host session its metadata names, so the claims it takes and renews belong to that session; without one, the server's own holder stays. */
 export function withCallSession<T>(metadata: any, run: () => T) {
   const holder = digestHolder(callSessionId(metadata));

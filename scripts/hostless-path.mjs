@@ -4,13 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Prism launches a headless Claude Code or Codex session by itself for each format migration run it starts, finding the host on PATH.
+// Prism launches a headless Claude Code, Codex, or Antigravity session by itself for each run it starts, finding the host on PATH.
 // The tests and the review demo scripts run Prism on throwaway projects, so they must never find a real host:
 // each PATH folder that holds one is replaced by a folder of links to everything else in it, so node, npm, and the rest stay reachable.
 // Importing this module makes the current process's PATH hostless, so every process it starts inherits that PATH.
 // The folder of links for a PATH folder is one fixed folder per that folder and its listing, which every process reuses, so runs leave no new folders behind.
 
-const HOST_EXECUTABLES = ["claude", "codex"].flatMap((name) => process.platform === "win32" ? [`${name}.exe`, `${name}.cmd`, `${name}.ps1`, name] : [name]);
+const HOST_EXECUTABLES = ["claude", "codex", "agy", "agy_acp_server"].flatMap((name) => process.platform === "win32" ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, `${name}.ps1`, name] : [name]);
 const shadows = new Map();
 
 function withoutHosts(folder) {
@@ -52,7 +52,7 @@ function privateShadow(folder, names) {
   return shadow;
 }
 
-/** The PATH value with every folder that holds a Claude Code or Codex executable replaced by one that holds everything else. */
+/** The PATH value with every folder that holds a Claude Code, Codex, or Antigravity executable replaced by one that holds everything else. */
 export function hostlessPath(value = "") {
   return String(value).split(path.delimiter).map(withoutHosts).filter((folder) => folder !== null).join(path.delimiter);
 }

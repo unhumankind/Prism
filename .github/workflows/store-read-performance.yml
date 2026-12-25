@@ -1,0 +1,66 @@
+name: Store read performance
+
+# Measures the personal server's store read budgets on a generated store of 5,000 files with 2,000 run records.
+# The check takes minutes, so it runs once a day and when a maintainer starts it, and no push or pull request waits for it.
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-budgets:
+    name: Check store read budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build the server
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+
+      # The check appends its measurements to the run's summary, and its output names each passed budget with its measured value.
+      - name: Check store read performance
+        shell: bash
+        run: npm run check:store-read-performance 2>&1 | tee "$RUNNER_TEMP/store-read-performance.txt"
+
+      # One open issue gathers the failed scheduled runs: the first failure opens it, and each later one comments on it until a maintainer closes it.
+      - name: Report a failed scheduled run
+        if: failure() && github.event_name == 'schedule'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          output="$RUNNER_TEMP/store-read-performance.txt"
+          over=$(grep -E ' over$' "$output" 2>/dev/null || true)
+          {
+            echo "The scheduled store read performance check failed in [run ${{ github.run_id }}]($RUN_URL)."
+            echo
+            if [ -n "$over" ]; then
+              echo "Each passed budget with its measured value:"
+              echo
+              echo '```'
+              echo "$over"
+              echo '```'
+            else
+              echo "It passed no budget it measured, so it failed before measuring; the run's log says why."
+            fi
+          } > "$RUNNER_TEMP/store-read-performance-issue.md"
+          gh label create store-read-performance --repo "$GITHUB_REPOSITORY" --color d93f0b --description "A failed scheduled store read performance check" 2>/dev/null || true
+          issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --label store-read-performance --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/store-read-performance-issue.md"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Store read performance check failed" --label store-read-performance --body-file "$RUNNER_TEMP/store-read-performance-issue.md"
+          fi

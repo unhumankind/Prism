@@ -399,8 +399,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       const key = repositoryKey(repository.name, "components");
       const list = values.get(key) ?? [];
       const rows = list.map((component: any, index: number) => {
-        const uses = component.dependsOn?.length ? ` · uses ${component.dependsOn.join(", ")}` : "";
-        return `<div class="workspace-settings-row"><div><strong>${html(component.name)}</strong><span class="workspace-settings-sub">${html(`${component.folder ?? ""}${uses}`)}</span></div><div class="workspace-settings-actions"><prism-button size="sm" variant="ghost" data-edit-component="${index}"${disabledIf(off)}>Edit</prism-button></div></div>`;
+        return `<div class="workspace-settings-row"><div><strong>${html(component.name)}</strong><span class="workspace-settings-sub">${html(component.folder ?? "")}</span></div><div class="workspace-settings-actions"><prism-button size="sm" variant="ghost" data-edit-component="${index}"${disabledIf(off)}>Edit</prism-button></div></div>`;
       }).join("");
       const error = invalid.get(key);
       const add = `<prism-button size="sm" data-add-component${disabledIf(off)}><prism-icon slot="start" name="plus" size="sm"></prism-icon>Add component</prism-button>`;
@@ -868,7 +867,7 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
     const repository = repositoryOf(name);
     if (!repository || !editable(repository) || editing) return;
     const key = repositoryKey(name, "components");
-    const components = ((values.get(key) ?? []) as any[]).map((component) => ({ ...component, dependsOn: [...(component.dependsOn ?? [])] }));
+    const components = ((values.get(key) ?? []) as any[]).map(({ dependsOn: _ignored, ...component }) => component);
     editing = editComponent({
       repository: name,
       components,
@@ -895,6 +894,12 @@ function createWindow(workspace: { id: string; name: string }, { appRoot, writeH
       },
       closed: () => {
         editing = null;
+      },
+      dependencies: async () => {
+        const response = await fetch(`${base}/api/component-dependencies?repository=${encodeURIComponent(name)}`, { cache: "no-store" }).catch(() => null);
+        const json = await response?.json().catch(() => null);
+        if (!response?.ok || !json) return { ok: false, message: json?.message ?? "The review app did not answer. Open the dialog again in a moment." };
+        return { ok: true, components: json.components ?? [], unreadCode: json.unreadCode ?? [] };
       }
     });
   }

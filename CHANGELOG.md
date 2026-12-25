@@ -1,5 +1,160 @@
 # Changelog
 
+## [0.52.0](https://github.com/unhumankind/Prism/compare/v0.51.0...v0.52.0) (2026-12-25)
+
+
+### Added
+
+* **desktop:** build the local alpha of the desktop app ([#757](https://github.com/unhumankind/Prism/issues/757)) ([296c97b](https://github.com/unhumankind/Prism/commit/296c97bfbe6509f97ae657b19c0fb7e31d61e3c7))
+* **desktop:** keep a closed app in the menu bar and open places without a reload ([#767](https://github.com/unhumankind/Prism/issues/767)) ([2b1fbe0](https://github.com/unhumankind/Prism/commit/2b1fbe0c334fa09ab8051827d8f80dba37f32cd3))
+* switch Claude Code and Codex to a pull request's preview and back ([#765](https://github.com/unhumankind/Prism/issues/765)) ([f8712e8](https://github.com/unhumankind/Prism/commit/f8712e8fc3ff4d83f912f2078f3db624af9d4543)), closes [#762](https://github.com/unhumankind/Prism/issues/762) [#764](https://github.com/unhumankind/Prism/issues/764)
+
+
+### Fixed
+
+* keep a settings save's push unsigned and its new branch new ([#771](https://github.com/unhumankind/Prism/issues/771)) ([abaf3d6](https://github.com/unhumankind/Prism/commit/abaf3d6482e0a6247f689bc2fdce9ccea7ae63c7)), closes [#561](https://github.com/unhumankind/Prism/issues/561) [#562](https://github.com/unhumankind/Prism/issues/562)
+* let a pause apply after a session's own read took its answer ([#772](https://github.com/unhumankind/Prism/issues/772)) ([de79fde](https://github.com/unhumankind/Prism/commit/de79fde9b1d3858c750fc71a045b16a6897ed6e4)), closes [#682](https://github.com/unhumankind/Prism/issues/682)
+* never register a repository without its remote when Git cannot read it ([#777](https://github.com/unhumankind/Prism/issues/777)) ([4a321d5](https://github.com/unhumankind/Prism/commit/4a321d5857d5c3062a5e9cd346bc9011dddb9584))
+* say why a preview reads no records in a project without a record store ([#775](https://github.com/unhumankind/Prism/issues/775)) ([034eebd](https://github.com/unhumankind/Prism/commit/034eebdd7b8185cea7dc1e475b694789ba7e814c)), closes [#762](https://github.com/unhumankind/Prism/issues/762)
+
+## [0.51.0](https://github.com/unhumankind/Prism/compare/v0.50.0...v0.51.0) (2026-12-24)
+
+
+### Added
+
+* add work-item Inbox tab to initiative and slice pages ([#758](https://github.com/unhumankind/Prism/issues/758)) ([6ccc07b](https://github.com/unhumankind/Prism/commit/6ccc07b5db8748e9485510d406d55b63f81c3e4a))
+* redesign Attention inbox grouping and add team addressing ([8f4cad9](https://github.com/unhumankind/Prism/commit/8f4cad9ae0149d7a3f14bceb6257f6bffc7b5a50))
+
+
+### Fixed
+
+* **antigravity:** match simultaneous identical calls to their conversations in order ([#759](https://github.com/unhumankind/Prism/issues/759)) ([225990d](https://github.com/unhumankind/Prism/commit/225990ddd72418a3e9674109355eb3b5f4acdc5a)), closes [#749](https://github.com/unhumankind/Prism/issues/749)
+* **notes:** store where a note goes together with the note ([#756](https://github.com/unhumankind/Prism/issues/756)) ([7d996f8](https://github.com/unhumankind/Prism/commit/7d996f86d8f6fcf18e9f2c4bcd0a380d9cd7045e)), closes [#755](https://github.com/unhumankind/Prism/issues/755)
+* **store-sync:** start a busy-lock retry as soon as the failed sync ends, and treat Windows lock refusals as busy ([#761](https://github.com/unhumankind/Prism/issues/761)) ([939d105](https://github.com/unhumankind/Prism/commit/939d105d61f89dadd01c800a46b1a7f3206de1bc))
+* **store-sync:** sync again when another Git process holds a lock file for a moment ([#760](https://github.com/unhumankind/Prism/issues/760)) ([9819288](https://github.com/unhumankind/Prism/commit/9819288757cab263391d87657b5dbfca88b890d3))
+
+## [0.50.0](https://github.com/unhumankind/Prism/compare/v0.49.0...v0.50.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* run Claude and Antigravity workflow tools via CLI while keeping wait/verify and Codex on MCP
+
+### Added
+
+* run Claude and Antigravity workflow tools via CLI while keeping wait/verify and Codex on MCP ([e1ccc43](https://github.com/unhumankind/Prism/commit/e1ccc43687e91416b5531fdde1e4d174b4a35495))
+
+
+### Fixed
+
+* **store-compat:** read again while waiting for a sync, and count a clone as synced whatever .prism-sync holds ([#743](https://github.com/unhumankind/Prism/issues/743)) ([c60a64a](https://github.com/unhumankind/Prism/commit/c60a64a76094f0a73a85aad21ff94e9be2ea1ac3))
+
+## [0.49.0](https://github.com/unhumankind/Prism/compare/v0.48.0...v0.49.0) (2026-12-20)
+
+
+### Added
+
+* check on every pull request that the latest release and the build share a store, with samples packed one file per record kind ([#741](https://github.com/unhumankind/Prism/issues/741)) ([257b809](https://github.com/unhumankind/Prism/commit/257b80972936f0adb4f76669f6c87a2c21933b0e))
+
+## [0.48.0](https://github.com/unhumankind/Prism/compare/v0.47.3...v0.48.0) (2026-12-20)
+
+
+### Added
+
+* check on every pull request that the latest release and the build share a store safely ([#735](https://github.com/unhumankind/Prism/issues/735)) ([2974a5d](https://github.com/unhumankind/Prism/commit/2974a5d243e56cf0cace05da1c136c8431d7fd98))
+
+## [0.47.3](https://github.com/unhumankind/Prism/compare/v0.47.2...v0.47.3) (2026-12-17)
+
+
+### Documentation
+
+* restructure user guide into focused topic pages ([1721444](https://github.com/unhumankind/Prism/commit/1721444edd9366880fd0f225796b42c1d8942d31))
+
+## [0.47.2](https://github.com/unhumankind/Prism/compare/v0.47.1...v0.47.2) (2026-12-15)
+
+
+### Fixed
+
+* **notes:** open the reply box even when the notes redraw while it waits for the reply's targets ([#725](https://github.com/unhumankind/Prism/issues/725)) ([9e2bb13](https://github.com/unhumankind/Prism/commit/9e2bb133078755f8e24f1f1b3286c633a7d1ca61)), closes [#580](https://github.com/unhumankind/Prism/issues/580)
+* **review:** rotate the Prism mark to match the GitHub banner ([#732](https://github.com/unhumankind/Prism/issues/732)) ([53aaa0e](https://github.com/unhumankind/Prism/commit/53aaa0e6f8bf69130a86797b26039f33969177da))
+
+
+### Documentation
+
+* load the README pictures from the design/logo-lab branch ([#731](https://github.com/unhumankind/Prism/issues/731)) ([d417bc6](https://github.com/unhumankind/Prism/commit/d417bc644a54694438fd9284a844a9d46b21fe4e)), closes [#727](https://github.com/unhumankind/Prism/issues/727)
+
+## [0.47.1](https://github.com/RumyantsevMichael/Prism/compare/v0.47.0...v0.47.1) (2026-12-12)
+
+
+### Fixed
+
+* close an older test approval with a reason that says why ([#719](https://github.com/RumyantsevMichael/Prism/issues/719)) ([7bde549](https://github.com/RumyantsevMichael/Prism/commit/7bde5495ca950846c245ab019eec31d85e978362)), closes [#666](https://github.com/RumyantsevMichael/Prism/issues/666)
+* keep workflow skill under Antigravity 24 KB limit and fix dev marketplace symlinks ([#722](https://github.com/RumyantsevMichael/Prism/issues/722)) ([c355446](https://github.com/RumyantsevMichael/Prism/commit/c35544665dcc1e11aebada4219f9b68440542e10))
+* **notes:** give a held reply only once when two reads race ([#720](https://github.com/RumyantsevMichael/Prism/issues/720)) ([af5c2eb](https://github.com/RumyantsevMichael/Prism/commit/af5c2eb9000e4ea785bbf36cf1c551fddc78d530)), closes [#716](https://github.com/RumyantsevMichael/Prism/issues/716)
+
+## [0.47.0](https://github.com/RumyantsevMichael/Prism/compare/v0.46.0...v0.47.0) (2026-12-12)
+
+
+### Added
+
+* add Google Antigravity harness support ([#715](https://github.com/RumyantsevMichael/Prism/issues/715)) ([a60be58](https://github.com/RumyantsevMichael/Prism/commit/a60be58eff0b9f620c583a1d5157d791072ae12d))
+* **review:** answer and reply on notes in one press ([#718](https://github.com/RumyantsevMichael/Prism/issues/718)) ([d570487](https://github.com/RumyantsevMichael/Prism/commit/d570487c7518a6f10af805972162f46dee5caa8d)), closes [#665](https://github.com/RumyantsevMichael/Prism/issues/665) [#716](https://github.com/RumyantsevMichael/Prism/issues/716)
+
+
+### Fixed
+
+* **store:** keep the read cache right when HEAD is unusual ([#699](https://github.com/RumyantsevMichael/Prism/issues/699)) ([94bfc36](https://github.com/RumyantsevMichael/Prism/commit/94bfc36679a9300055e7c2cae1a96daccda22747)), closes [#692](https://github.com/RumyantsevMichael/Prism/issues/692) [#693](https://github.com/RumyantsevMichael/Prism/issues/693)
+
+## [0.46.0](https://github.com/RumyantsevMichael/Prism/compare/v0.45.0...v0.46.0) (2026-12-11)
+
+
+### Added
+
+* **skills:** open the Prism app with /prism:open ([#709](https://github.com/RumyantsevMichael/Prism/issues/709)) ([99f244f](https://github.com/RumyantsevMichael/Prism/commit/99f244fcd94ce1f22df9c69eb5d2d643b08a1667))
+
+
+### Fixed
+
+* name store files in format migration runs by store location ([#701](https://github.com/RumyantsevMichael/Prism/issues/701)) ([1fbbd30](https://github.com/RumyantsevMichael/Prism/commit/1fbbd30223a1b03d2ff6e9734c637c2ebef94766)), closes [#698](https://github.com/RumyantsevMichael/Prism/issues/698)
+
+
+### Documentation
+
+* match the README's light and dark screenshots to their slots ([#714](https://github.com/RumyantsevMichael/Prism/issues/714)) ([e9e78c2](https://github.com/RumyantsevMichael/Prism/commit/e9e78c22bd337f4f4fc6fa69e60b592d2c4a0f01)), closes [#710](https://github.com/RumyantsevMichael/Prism/issues/710)
+* rewrite the README around requirements and decisions ([#711](https://github.com/RumyantsevMichael/Prism/issues/711)) ([bfcee30](https://github.com/RumyantsevMichael/Prism/commit/bfcee304e866d1d8b00b67a81abe97297e9734ac)), closes [#710](https://github.com/RumyantsevMichael/Prism/issues/710)
+
+## [0.45.0](https://github.com/RumyantsevMichael/Prism/compare/v0.44.0...v0.45.0) (2026-12-11)
+
+
+### Added
+
+* derive component dependencies automatically ([#689](https://github.com/RumyantsevMichael/Prism/issues/689)) ([b4f055d](https://github.com/RumyantsevMichael/Prism/commit/b4f055d7dfbe61227cd9a6186c8445947d6efb63))
+* resolve every gate through one shared mechanism ([#676](https://github.com/RumyantsevMichael/Prism/issues/676)) ([58d65b4](https://github.com/RumyantsevMichael/Prism/commit/58d65b42decb61ed07f4b2815b45acbe924952e3))
+* **review:** show a store document's changes in the side panel ([#681](https://github.com/RumyantsevMichael/Prism/issues/681)) ([7eef7df](https://github.com/RumyantsevMichael/Prism/commit/7eef7df59f0fec52db11092ba818e1931ac2b8fe))
+* **store:** keep the personal server fast on a large store ([#695](https://github.com/RumyantsevMichael/Prism/issues/695)) ([9b18693](https://github.com/RumyantsevMichael/Prism/commit/9b1869346b746b6206d1f5f7e1c3d2a9c753aef9))
+
+
+### Fixed
+
+* **agents:** load the archive unpacker on Node without zlib.crc32 ([#697](https://github.com/RumyantsevMichael/Prism/issues/697)) ([ca41510](https://github.com/RumyantsevMichael/Prism/commit/ca41510578bcd27bffcb107d969975319d0275aa)), closes [#688](https://github.com/RumyantsevMichael/Prism/issues/688)
+* **gates:** close an answered question once a session reads its answer ([#683](https://github.com/RumyantsevMichael/Prism/issues/683)) ([e011ae0](https://github.com/RumyantsevMichael/Prism/commit/e011ae078f2dc869e255133e1a24783f77af4d61))
+* **launch:** read the result marks again before showing an ended run as finished ([#675](https://github.com/RumyantsevMichael/Prism/issues/675)) ([faf302c](https://github.com/RumyantsevMichael/Prism/commit/faf302c2fa6e6f5286cfa0e0751847c706f9acb6)), closes [#645](https://github.com/RumyantsevMichael/Prism/issues/645)
+* **review:** show a document's field lines on separate lines ([#691](https://github.com/RumyantsevMichael/Prism/issues/691)) ([645fb25](https://github.com/RumyantsevMichael/Prism/commit/645fb25c5b27d1e39eb4a737fcd07db5d21579a2))
+* **roadmap:** stop showing open work as a record problem ([#690](https://github.com/RumyantsevMichael/Prism/issues/690)) ([588fb09](https://github.com/RumyantsevMichael/Prism/commit/588fb098569185573f6440036026e3aa2b0cc003)), closes [#671](https://github.com/RumyantsevMichael/Prism/issues/671)
+* **store:** check a listed folder before listing initiatives and slices ([#687](https://github.com/RumyantsevMichael/Prism/issues/687)) ([16fd86b](https://github.com/RumyantsevMichael/Prism/commit/16fd86bee3c6bf068443968cb3341e342d145a8d)), closes [#685](https://github.com/RumyantsevMichael/Prism/issues/685)
+
+## [0.44.0](https://github.com/RumyantsevMichael/Prism/compare/v0.43.0...v0.44.0) (2026-12-09)
+
+
+### Added
+
+* discover the test command for each slice ([#670](https://github.com/RumyantsevMichael/Prism/issues/670)) ([e048a71](https://github.com/RumyantsevMichael/Prism/commit/e048a71dbf9580fc57bafe546ecce2ef9adbbb17))
+
+
+### Documentation
+
+* replace the README banner with the Prism by unhumankind lockup ([#667](https://github.com/RumyantsevMichael/Prism/issues/667)) ([0c7bc08](https://github.com/RumyantsevMichael/Prism/commit/0c7bc08cdb8a4880ec1b645dfac37afdf9f03757))
+
 ## [0.43.0](https://github.com/RumyantsevMichael/Prism/compare/v0.42.1...v0.43.0) (2026-12-08)
 
 

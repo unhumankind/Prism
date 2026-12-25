@@ -1,3 +1,4 @@
+import { withAnswerReader } from "../workflow/note-deliveries.mjs";
 import { createServer } from "node:http";
 import { arrangeGroups, GROUP_LIMIT, groupNameOf, joinGroup, openerOf } from "./public/views/tab-groups.js";
 import { randomBytes } from "node:crypto";
@@ -18,13 +19,15 @@ import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
 import { readProjectSettingsView } from "./project-settings-view.mjs";
 import { readWorkspaceSettings } from "./workspace-settings.mjs";
+import { componentDependencies } from "./component-dependencies-route.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readRoadmap, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
 import { gitFingerprint } from "../repository-intelligence/index-progress.mjs";
 import { readIndexingStatus } from "../repository-intelligence/index-status.mjs";
 import { nativeSemanticRuntime } from "../repository-intelligence/native-semantic-runtime.mjs";
-import { asWorkspaceView, continueAfterSync, entityContext, entityExists, forgetWorkspace, rememberView, viewVersion, viewWatching, loadAttention, loadClaims, loadDeclaredView, loadFormatMark, loadHeldClaims, loadEntity, loadNavigation, loadInitiativeView, loadRecordChanges, parseEntityRef, placedInitiatives, searchRecords, slicePresence, workGroups } from "./workspace-model.mjs";
+import { asWorkspaceView, continueAfterSync, entityContext, entityExists, forgetWorkspace, rememberView, viewVersion, viewWatching, loadAttention, loadClaims, loadDeclaredView, loadFormatMark, loadHeldClaims, loadEntity, loadNavigation, loadInitiativeView, loadRecordChanges, loadWorkItemAttention, parseEntityRef, placedInitiatives, searchRecords, slicePresence, workGroups } from "./workspace-model.mjs";
+import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { isQuiet, placeAnswer } from "./code-place.mjs";
 import { ReadFailed, keptAnswers } from "./byte-cache.mjs";
 import { answerKey, fileDiff, fileVersions, listFiles, readSlot, scopeLines, stopping, withVerified } from "./code-versions.mjs";
@@ -32,7 +35,7 @@ import { shippedCommit, sliceFiles } from "./slice-files.mjs";
 import { branchOwners, ownerKey } from "./code-owners.mjs";
 import { frozenTestFile, verificationLog } from "./verification-view.mjs";
 import { TouchedError, touchedRecords } from "./touched-records.mjs";
-import { applyAction, componentIndexingStatus, listActions, listActionTargets, parseTarget } from "../workflow/actions.mjs";
+import { applyAction, componentIndexingStatus, listActions, listActionTargets, noteTargets, parseTarget } from "../workflow/actions.mjs";
 import { archiveEndedLaunches, archiveLaunch, listLaunches, unarchiveLaunch } from "../session/launched-sessions.mjs";
 import { readRunOptions, runOptionsQuery } from "../session/run-options.mjs";
 import { listAgents, listMentionSessions } from "./agents.mjs";
@@ -43,10 +46,12 @@ import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } f
 import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
+import { canonicalJson, sharedRequests } from "./shared-requests.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
-import { listHandChanges, onRecordStoreSynced, scheduleRecordSync, takeHandChanges, takeSavedCopies } from "../workflow/record-store-sync.mjs";
+import { listHandChanges, onRecordStoreSynced, onStoreFilesChanged, scheduleRecordSync, takeHandChanges, takeSavedCopies } from "../workflow/record-store-sync.mjs";
+import { storeReads } from "../workflow/store-reads.mjs";
 import { execGit } from "../git.mjs";
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -849,6 +854,8 @@ const ACTION_STATUS: Record<string, any> = {
   launch_not_running: 409,
   no_host_session: 409,
   choice_not_offered: 409,
+  // A reply or note whose Goes to names a target that Prism does not offer for the session it reaches stores and starts nothing.
+  not_offered: 409,
   invalid_choice: 409,
   supervision_lost: 409,
   stop_timeout: 409,
@@ -1078,8 +1085,8 @@ export async function servePageRoute(request: any, response: any, route: string)
 // and checkouts listing its registered checkouts as { root, repository }, whose configured paths resolve the links of their repository's store artifacts:
 // its open tabs then name each store artifact by its store location, store:<location>, never by a checkout path, and projectRoot is the checkout it reads through, which useCheckout(root) changes.
 // hub holds the shared viewer streams of the origin that serves this page; the review app passes one hub to every workspace and closes it itself, and a session server keeps its own.
-export function createProjectReview({ projectRoot, baseUrl, instance = null, appVersion = null, onViewer = null, onAction = null, evidenceStore = () => conservationStore, intelligenceDirectories = () => [nativeSemanticRuntime.directory], privateServer = null, writeSessions = null, openWriteTab = null, workspace = null, hub: sharedHub = null,
-  rebuildIndex = (root: string, component: any, options: any = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...(component ? { component: { identity: component.identity, folder: component.folder } } : {}), ...options })), autoRebuild = (root: string) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)), rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS } }: { projectRoot: string; baseUrl: any; instance?: any; appVersion?: any; onViewer?: any; onAction?: any; evidenceStore?: any; intelligenceDirectories?: any; privateServer?: any; writeSessions?: any; openWriteTab?: any; workspace?: any; hub?: any; rebuildIndex?: any; autoRebuild?: any; rebuildTiming?: any }) {
+export function createProjectReview({ projectRoot, baseUrl, instance = null, appVersion = null, onViewer = null, onAction = null, evidenceStore = () => conservationStore, intelligenceDirectories = () => [nativeSemanticRuntime.directory], privateServer = null, writeSessions = null, openWriteTab = null, workspace = null, hub: sharedHub = null, actionEnv = process.env,
+  rebuildIndex = (root: string, component: any, options: any = {}) => backgroundPreparation().then((module) => module.startIndexRebuild(root, { ...(component ? { component: { identity: component.identity, folder: component.folder } } : {}), ...options })), autoRebuild = (root: string) => backgroundPreparation().then((module) => module.backgroundIndexingEnabled(root)), rebuildTiming = { quietMs: REBUILD_QUIET_MS, gapMs: REBUILD_GAP_MS, freshnessMs: FRESHNESS_CHECK_MS } }: { projectRoot: string; baseUrl: any; instance?: any; appVersion?: any; onViewer?: any; onAction?: any; evidenceStore?: any; actionEnv?: NodeJS.ProcessEnv; intelligenceDirectories?: any; privateServer?: any; writeSessions?: any; openWriteTab?: any; workspace?: any; hub?: any; rebuildIndex?: any; autoRebuild?: any; rebuildTiming?: any }) {
   const hub = sharedHub ?? createViewerHub();
   // While the review app runs, it says in the shared records that this computer can run sessions, so an answer can be sent here from another computer.
   const stopComputerRecord = keepComputerRecord(() => projectRoot);
@@ -1138,6 +1145,31 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
   }
   const writableRequest = (request: any) => canWrite(request.headers["x-prism-write"]);
+  // A GET of the same route, query, and write permission, or an action of the same write session and fields, that arrives while an identical one
+  // is still answered shares its one computation and its status and body, so a page polled from several tabs, or an action sent twice, is computed once.
+  const inFlight = sharedRequests();
+  // GETs share a table of their own, which readsChanged empties whenever the server writes, a sync or another process changes the records, or the page
+  // reads another checkout, so a GET that arrives after that never takes the answer of a computation that began before it.
+  // In a project with a record store they share through the store read layer, whose table is keyed by the store's revision, so a write or sync there ends the sharing too.
+  // The layer's table is shared by every review of the store in this process, so each key also names this review, by an id made for it, and never matches another review's.
+  const reviewId = randomBytes(16).toString("hex");
+  let readsGeneration = 0;
+  const inFlightLocal = sharedRequests();
+  const inFlightReads = sharedRequests(async (key, compute) => {
+    const shared = `${reviewId}\0${readsGeneration}\0${projectRoot}\0${key}`;
+    const store = await recordStoreOf(projectRoot).catch(() => null);
+    return store?.external ? storeReads(store.base).shared(shared, compute) : inFlightLocal.run(shared, compute);
+  });
+  function readsChanged() {
+    readsGeneration += 1;
+    inFlightLocal.forget();
+  }
+  // Every write this process makes drops its computed views and the GETs in flight together.
+  function forgetViews() {
+    forgetWorkspace();
+    readsChanged();
+  }
+  const stopSyncChanges = onStoreFilesChanged(readsChanged);
 
   // Lists the store's changes made outside Prism and the copies that syncs set aside, which reading needs no write session for,
   // or takes files or one set-aside copy as this machine's change behind the page-origin and write-session checks, and schedules a sync; a refusal changes nothing.
@@ -1259,7 +1291,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         : archiving ? await archiveLaunch({ projectRoot, id: body.launch, env })
           : await unarchiveLaunch({ projectRoot, id: body.launch, env });
       // Archiving resolves the session's no-result gate in the coordination state, so Attention reads it again.
-      forgetWorkspace();
+      forgetViews();
       sendJson(response, 200, result);
     } catch (error) {
       if (error?.code === "unknown_launch") sendJson(response, 404, { code: error.code, message: error.message });
@@ -1303,7 +1335,9 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     workspace?.viewers?.(viewers.size + hub.count(hubKey));
   }
 
+  // An event tells the pages that something they read changed, so the GETs in flight no longer answer a later request.
   function notify(event: any, data: any) {
+    readsChanged();
     hub.notify(hubKey, event, data);
     for (const response of viewers.keys()) {
       try {
@@ -2023,11 +2057,13 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     if (root === projectRoot) return;
     projectRoot = root;
     fingerprint = null;
+    readsChanged();
   }
 
   function closeViewerStreams() {
     stopComputerRecord();
     stopSyncContinues();
+    stopSyncChanges();
     clearViewerOpenLease();
     if (recordsWatch) clearInterval(recordsWatch);
     recordsWatch = null;
@@ -2041,9 +2077,16 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
 
   // A page's reads resolve the record store and its folders once per request; the event streams stay open for the page's life, so they read afresh.
   // A workspace's page reads every scope's store artifacts in its libraries, and a checkout's own page reads the checkout's paths.
+  // An API GET other than an event stream is answered from the in-flight computation of an identical request when one runs.
+  // Any other request may write, such as the preferences, the personal settings, or the open tabs, so once it is answered no GET in flight is shared further.
   function handle(request: any, response: any, route: string, url: any) {
-    const read = () => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, response, route, url) : withRecordReads(() => serve(request, response, route, url));
-    return workspace ? asWorkspaceView(read) : read();
+    const read = (target: any) => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, target, route, url) : withRecordReads(() => serve(request, target, route, url));
+    const answer = (target: any) => workspace ? asWorkspaceView(() => read(target)) : read(target);
+    if (request.method === "GET" && route.startsWith("/api/") && !route.startsWith("/api/events")) {
+      return inFlightReads.answer(response, JSON.stringify(["GET", route, url.search, writableRequest(request)]), answer);
+    }
+    if (request.method === "GET" || request.method === "HEAD") return answer(response);
+    return Promise.resolve(answer(response)).finally(readsChanged);
   }
 
   async function serve(request: any, response: any, route: string, url: any) {
@@ -2148,9 +2191,17 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       } catch (error) {
         sendActionError(response, error);
       }
+    } else if (route === "/api/note-targets" && request.method === "GET") {
+      // Where a reply on a note, or a note on an artifact, would go for each agent session it reaches; reading starts nothing and needs no write session.
+      try {
+        const sessions = (url.searchParams.get("sessions") ?? "").split(",").map((item: string) => item.trim()).filter(Boolean);
+        sendJson(response, 200, await noteTargets({ projectRoot, target: url.searchParams.get("target"), sessions, env: actionEnv, workspace: workspace?.settings ?? null }));
+      } catch (error) {
+        sendActionError(response, error);
+      }
     } else if (route === "/api/launches" && request.method === "GET") {
       // Every launched session of this machine that shares this checkout's record store; reading needs no write session.
-      sendJson(response, 200, await listLaunches({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listLaunches({ projectRoot, env: actionEnv }));
     } else if (route === "/api/run-options" && request.method === "GET") {
       // A read starts a host process, so only the page's write session may ask, and a refused query starts nothing.
       if (!writableRequest(request)) {
@@ -2158,7 +2209,7 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         return;
       }
       try {
-        sendJson(response, 200, await readRunOptions({ ...runOptionsQuery(url.searchParams, process.env), checkout: projectRoot, env: process.env }));
+        sendJson(response, 200, await readRunOptions({ ...runOptionsQuery(url.searchParams, actionEnv), checkout: projectRoot, env: actionEnv }));
       } catch (error) {
         if (error?.name !== "RunOptionsError") throw error;
         sendJson(response, error.status, { code: error.code, message: error.message, ...(error.field ? { field: error.field } : {}) });
@@ -2166,22 +2217,30 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/coding-agents" && request.method === "GET") {
       // The registry state, the registry agents for this computer with their install and update marks, and the installed and declared
       // ACP agents with their launch availability, which stay listed while the registry is down; reading needs no write session.
-      sendJson(response, 200, await listCodingAgents({ env: process.env }));
+      sendJson(response, 200, await listCodingAgents({ env: actionEnv }));
     } else if (route === "/api/agents" && request.method === "GET") {
       // Every agent once: this computer's launched sessions and the workspace's claims that none of them holds; reading needs no write session.
-      sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listAgents({ projectRoot, env: actionEnv }));
     } else if (route === "/api/mention-sessions" && request.method === "GET") {
       // The sessions a note may mention, each with its holder id, for the mention picker alone: only the page's write session, which writes the mention, may read them.
       if (!writableRequest(request)) {
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
-      sendJson(response, 200, await listMentionSessions({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listMentionSessions({ projectRoot, env: actionEnv }));
     } else if (route === "/api/project-settings" && request.method === "GET") {
       // A workspace of the review app reads its settings from its store and from the clones Prism keeps; a session server reads the project-wide settings
       // and every checkout of the store this machine records, each named by its id. Reading needs no write session.
-      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
-      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
+      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: actionEnv }));
+      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: actionEnv }));
+    } else if (route === "/api/component-dependencies" && request.method === "GET") {
+      // A workspace repository's derived component dependencies, read from Prism's clone at its default branch tip for the Edit component dialog; reading needs no write session.
+      if (!workspace?.settings) {
+        sendJson(response, 404, { code: "repository_unknown", message: "Only a workspace of the review app reads a repository's component dependencies." });
+        return;
+      }
+      const answer = await componentDependencies({ access: workspace.settings, repository: url.searchParams.get("repository") ?? "", runtime: nativeSemanticRuntime });
+      sendJson(response, answer.status, answer.body);
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       // The person's own settings for this project, adopting each value the project still records; reading needs no write session.
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
@@ -2214,24 +2273,29 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
         sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of action, target, input, and revision." });
         return;
       }
-      try {
-        const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
-        // A wake changes what the page shows even when its history entry could not be recorded.
-        if (result.applied || result.wake !== undefined) forgetWorkspace();
-        // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
-        // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
-        // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}) });
-        if (result.applied) {
-          const target = parseTarget(result.applied.target);
-          // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
-          const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
-          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {});
-          else notify("action", event);
+      // An identical action of the same write session that arrives while this one is applied takes its result rather than applying it again.
+      const identity = JSON.stringify(["apply", String(request.headers["x-prism-write"]), canonicalJson({ target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed })]);
+      await inFlight.answer(response, identity, async (answered: any) => {
+        try {
+          // actionEnv names the application folder where this process records each answer the person gives on the page.
+          const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, env: actionEnv, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
+          // A wake changes what the page shows even when its history entry could not be recorded.
+          if (result.applied || result.wake !== undefined || result.deliveries !== undefined) forgetViews();
+          // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
+          // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
+          // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
+          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}), ...(result.deliveries !== undefined ? { deliveries: result.deliveries } : {}) });
+          if (result.applied) {
+            const target = parseTarget(result.applied.target);
+            // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
+            const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...(result.artifact ? { artifact: result.artifact } : {}) };
+            if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {});
+            else notify("action", event);
+          }
+        } catch (error) {
+          sendActionError(answered, error);
         }
-      } catch (error) {
-        sendActionError(response, error);
-      }
+      });
     } else if (route === "/api/write-session" && request.method === "POST") {
       await exchangeWriteGrant(request, response, writeSessions);
     } else if (route === "/api/write-tab" && request.method === "POST") {
@@ -2266,6 +2330,20 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     } else if (route === "/api/attention" && request.method === "GET") {
       // The count of waiting questions alone, which a page in a background tab reads to raise its desktop notification.
       send(response, 200, JSON.stringify({ gates: (await loadAttention(projectRoot)).gateCount }), "application/json; charset=utf-8");
+    } else if (route === "/api/work-attention" && request.method === "GET") {
+      const initiative = url.searchParams.get("initiative") ?? "";
+      const rawSlice = url.searchParams.get("slice");
+      const slice = rawSlice && rawSlice.length > 0 ? rawSlice : null;
+      if (!SLUG_PATTERN.test(initiative) || (slice !== null && !SLUG_PATTERN.test(slice))) {
+        sendJson(response, 400, { code: "invalid_ref", message: "The initiative or slice identifier is invalid." });
+        return;
+      }
+      const ref = slice ? `slice:${initiative}/${slice}` : `initiative:${initiative}`;
+      if (!(await entityExists(projectRoot, ref))) {
+        sendJson(response, 404, { code: "unknown_work_item", message: "The item no longer exists in this project." });
+        return;
+      }
+      send(response, 200, JSON.stringify(await loadWorkItemAttention(projectRoot, { initiative, slice })), "application/json; charset=utf-8");
     } else if (route === "/api/claims" && request.method === "GET") {
       send(response, 200, JSON.stringify(await loadClaims(projectRoot)), "application/json; charset=utf-8");
     } else if (route === "/api/evidence") {
@@ -2407,7 +2485,8 @@ export async function startReviewServer(options: any = {}) {
   const prefix = `/session/${token}`;
   let review: any;
   // A request answers a browser, never a tool call, so no store access in it moves a checkout's artifacts, even on a server that a tool call started.
-  const server = createServer((request, response) => outsideToolCall(async () => {
+  // Nor does a request read gates' answers as the session of the tool call that started the server, so a page read never settles a held reply.
+  const server = createServer((request, response) => withAnswerReader(null, () => outsideToolCall(async () => {
     try {
       if (!isTrustedHost(request.headers.host)) {
         send(response, 403, "Unknown host");
@@ -2426,7 +2505,7 @@ export async function startReviewServer(options: any = {}) {
         send(response, 400, error.message);
       }
     }
-  }));
+  })));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port ?? 0, "127.0.0.1", resolve);
@@ -2435,7 +2514,7 @@ export async function startReviewServer(options: any = {}) {
   const baseUrl = `http://127.0.0.1:${(address as any).port}${prefix}`;
   const writeSessions = await createWriteSessions();
   const openWriteTab = createWriteTabOpener({ writeSessions, openBrowser: browserOpener });
-  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
+  review = createProjectReview({ projectRoot, baseUrl, writeSessions, openWriteTab, ...(options.env ? { actionEnv: options.env } : {}), ...(options.privateServer ? { privateServer: options.privateServer } : {}), ...(options.rebuildIndex ? { rebuildIndex: options.rebuildIndex } : {}) });
   let closing: Promise<void> | null = null;
   return {
     baseUrl,

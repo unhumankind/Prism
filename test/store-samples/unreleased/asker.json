@@ -1,0 +1,9 @@
+{
+  "kind": "asker",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/askers/gate-0123456789ab.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"harness\": \"Sample Harness\",\n  \"machine\": \"sample-host\",\n  \"machineId\": \"machine-0123456789abcdef\",\n  \"account\": null,\n  \"checkout\": \"sample/main\",\n  \"cloud\": null,\n  \"launched\": false,\n  \"askedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"holds\": {}\n}\n"
+    }
+  ]
+}

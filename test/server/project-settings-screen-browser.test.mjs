@@ -96,7 +96,8 @@ test("clauses 35, 36: the Repositories section lists each repository, and a repo
   await region("api").waitFor();
   const api = await text(region("api"));
   assert.match(api, escaped("Saved in this repository and committed to main, so every branch made from main gets it."));
-  assert.match(api, /server packages\/server · uses signing/);
+  assert.match(api, /server packages\/server/);
+  assert.doesNotMatch(api, /· uses/, "the rows show no dependencies");
   assert.match(api, /signing packages\/signing/);
   assert.match(api, escaped("The parts of this repository that agents plan and test on their own, such as a service or a package. A repository with none is one component."));
   assert.deepEqual((await region("api").locator("prism-chip").allInnerTexts()).map((chip) => chip.trim()), ["TypeScript", "SQL"]);

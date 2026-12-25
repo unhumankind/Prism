@@ -1,13 +1,14 @@
 // Helpers for the review app places' acceptance tests: a demo project changed before its server starts, the rail, the sidebar, and the mockup comparison.
 // Lookups stay inside the rail, the sidebar, or the drawer, and read names through the accessibility tree, so the catalog, the shell, and shadow roots cannot collide with them.
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { demoProject, launch, openPage, reviewUrl, ROOT, serveProject, useAppDirectory, waitForView } from "./kit-browser.mjs";
+import { editJson, writeText } from "./review-demo.mjs";
 import { repainted, WAIT_MS } from "./wait.mjs";
 
-export { reviewUrl, waitForView, ROOT };
+export { editJson, reviewUrl, waitForView, writeText, ROOT };
 
 export const SLICE = "slice:retry-hardening/timeout-retries";
 export const PLACES = ["Attention", "Work", "Roadmap", "Knowledge", "History"];
@@ -25,20 +26,6 @@ export async function open(browser, base, ref, { width = 1440, height = 900, col
   const page = await openPage(browser, `${reviewUrl(base, ref)}${query}`, { viewport: { width, height }, colorScheme });
   await waitForView(page);
   return page;
-}
-
-/** Edits a JSON file of a project in place. */
-export async function editJson(root, relative, edit) {
-  const file = path.join(root, relative);
-  const value = JSON.parse(await readFile(file, "utf8"));
-  const changed = edit(value) ?? value;
-  await writeFile(file, `${JSON.stringify(changed, null, 2)}\n`);
-}
-
-export async function writeText(root, relative, text) {
-  const file = path.join(root, relative);
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text);
 }
 
 export const rail = (page) => page.getByRole("navigation", { name: "Places", exact: true });
@@ -110,25 +97,27 @@ export const tabs = (page) => page.evaluate(() => [...document.querySelectorAll(
  * The dark theme changes only colors, so it is compared only for the design values, and only at the widest width the scenes have.
  */
 export async function comparePlaces(context, { scenes, parts, widths = "1440,820,390", themes = "light" }) {
-  const runs = [{ widths, themes, parts }];
   const all = parts ?? "rail,head,sidebar,topbar,trail,geometry,tokens";
-  if (themes === "light" && all.split(",").includes("tokens")) runs.push({ widths: "1440", themes: "dark", parts: "tokens" });
-  const results = [];
-  for (const run of runs) results.push(await comparePlacesOnce(context, { scenes, ...run }));
-  const report = results.every((result) => result.report) ? { ...results[0].report, pairs: results.flatMap((result) => result.report.pairs) } : null;
-  return { status: Math.max(...results.map((result) => result.status ?? 2)), stdout: results.map((result) => result.stdout).join(""), stderr: results.map((result) => result.stderr).join(""), report, out: results[0].out };
+  const darkTokens = themes === "light" && all.split(",").includes("tokens");
+  return comparePlacesOnce(context, { scenes, parts, widths, themes, darkTokens, screenshots: false });
 }
 
-async function comparePlacesOnce(context, { scenes, parts, widths, themes }) {
+async function comparePlacesOnce(context, { scenes, parts, widths, themes, darkTokens = false, screenshots = true }) {
   const out = await mkdtemp(path.join(os.tmpdir(), "prism-places-pairs-"));
   context.after(() => rm(out, { recursive: true, force: true }));
   const args = [path.join(ROOT, "scripts/review-demo/places-compare.mjs"), "--out", out, "--scenes", scenes, "--widths", widths, "--themes", themes];
   if (parts) args.push("--parts", parts);
+  if (darkTokens) args.push("--dark-tokens");
+  if (!screenshots) args.push("--no-screenshots");
   const result = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8", timeout: 900000 });
   let report = null;
   try {
     report = JSON.parse(await readFile(path.join(out, "report.json"), "utf8"));
   } catch {
   }
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", report, out };
+  return { status: result.status, stdout: resultsText(result.stdout), stderr: resultsText(result.stderr), report, out };
+}
+
+function resultsText(value) {
+  return value ?? "";
 }

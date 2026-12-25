@@ -4,8 +4,8 @@ import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument } from "../../..
 // The library's own printer rewrites spacing and flow collections it was not asked to touch, so an edit replaces the source range of one value,
 // or adds one key at the end of its parent mapping, and keeps every other byte of the file.
 
-/** A value to write: a string, null, a list of strings, or a mapping of such values, such as the components mapping. */
-export type EditValue = string | null | readonly string[] | { readonly [key: string]: EditValue };
+/** A value to write: a string, null, a list of strings, a mapping of such values, such as the components mapping, or a list of mappings, such as the runtime dependencies. */
+export type EditValue = string | null | readonly string[] | { readonly [key: string]: EditValue } | readonly { readonly [key: string]: EditValue }[];
 
 export class YamlEditError extends Error {
   declare code: string;
@@ -60,7 +60,17 @@ function render(value: EditValue, safe: boolean): Rendered {
     }
     return { inline: scalar(value, false, safe), lines: [] };
   }
-  if (Array.isArray(value)) return { inline: `[${value.map((item) => scalar(item, true, safe)).join(", ")}]`, lines: [] };
+  if (Array.isArray(value) && value.some((item) => typeof item !== "string")) {
+    // A list of mappings is a block sequence, each mapping's first key on its item's line and the rest below it.
+    const lines: string[] = [];
+    for (const item of value as { readonly [key: string]: EditValue }[]) {
+      const nested = render(item, safe);
+      if (nested.inline !== null) { lines.push(`- ${nested.inline}`); continue; }
+      nested.lines.forEach((line, index) => lines.push(index === 0 ? `- ${line}` : line === "" ? "" : `${" ".repeat(UNIT)}${line}`));
+    }
+    return { inline: null, lines };
+  }
+  if (Array.isArray(value)) return { inline: `[${value.map((item) => scalar(item as string, true, safe)).join(", ")}]`, lines: [] };
   const entries = Object.entries(value as Record<string, EditValue>);
   if (!entries.length) return { inline: "{}", lines: [] };
   const lines: string[] = [];

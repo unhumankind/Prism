@@ -39,14 +39,16 @@ async function removeExpired(directory: string, now: any) {
 // knownEntries are the history entry ids when the wait was asked, so a change the person makes before the hook starts still ends it,
 // coordinates keeps whether the asking agent coordinated the initiative, since only such a wait ends on the person's changes,
 // and waitId names the wait whose gates the session's notice record holds for the hook; the result names the wait of the request it replaced.
-export async function recordWaitRequest({ sessionId, agent = MAIN_AGENT, projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes, knownEntries, coordinates = false, waitId, directory = gateWaitDirectory(), now = Date.now() }: { sessionId: string; agent?: string; projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes: any; knownEntries: any; coordinates?: boolean; waitId: any; directory?: string; now?: number }) {
+// taker keeps how the asking call names its session, { harness, cloud, launched, launch }, so the hook takes the answers it returns as that session.
+export async function recordWaitRequest({ sessionId, agent = MAIN_AGENT, projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes, knownEntries, coordinates = false, waitId, taker = null, directory = gateWaitDirectory(), now = Date.now() }: { sessionId: string; agent?: string; projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes: any; knownEntries: any; coordinates?: boolean; waitId: any; taker?: { harness: string | null; cloud: { kind: string; id: string } | null; launched: boolean; launch?: string | null } | null; directory?: string; now?: number }) {
   await mkdir(directory, { recursive: true });
   await removeExpired(directory, now);
   const file = requestFile(directory, sessionId, agent);
   const replaced = await readFile(file, "utf8").then((text) => parseStoreJson(text), () => null).catch(() => null);
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   const source = artifact ? { artifact, ...(scope === undefined ? {} : { scope }) } : { initiative, ...(Array.isArray(knownEntries) ? { knownEntries } : {}), coordinates: coordinates === true, ...(typeof waitId === "string" ? { waitId } : {}) };
-  await writeFile(temporary, `${JSON.stringify({ sessionId, agent, projectRoot, ...source, gateIds, maxWaitMinutes, requestedAt: new Date(now).toISOString() })}\n`);
+  const asker = taker ? { taker: { harness: taker.harness, cloud: taker.cloud ? { kind: taker.cloud.kind, id: taker.cloud.id } : null, launched: taker.launched === true, launch: typeof taker.launch === "string" ? taker.launch : null } } : {};
+  await writeFile(temporary, `${JSON.stringify({ sessionId, agent, projectRoot, ...source, gateIds, maxWaitMinutes, ...asker, requestedAt: new Date(now).toISOString() })}\n`);
   await rename(temporary, file);
   return { replaced: typeof replaced?.waitId === "string" && typeof replaced.initiative === "string" && typeof replaced.projectRoot === "string" ? { waitId: replaced.waitId, initiative: replaced.initiative, projectRoot: replaced.projectRoot } : null };
 }

@@ -5,7 +5,7 @@
       "args": ["./dist/server/mcp.mjs"],
       "cwd": ".",
       "env": { "NODE_USE_ENV_PROXY": "1" },
-      "env_vars": ["PRISM_REVIEW_APP_DIR", "XDG_STATE_HOME", "LOCALAPPDATA", "PRISM_LAUNCH", "PRISM_MIGRATION_RUN", "PRISM_MIGRATION_PROJECT"]
+      "env_vars": ["PRISM_REVIEW_APP_DIR", "XDG_STATE_HOME", "LOCALAPPDATA", "PRISM_LAUNCH", "PRISM_MIGRATION_RUN", "PRISM_MIGRATION_PROJECT", "PRISM_REVIEW_APP_REACHABLE"]
     }
   }
 }

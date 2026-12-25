@@ -51,7 +51,8 @@ test("clause 63: the vendored runtime paints exactly the colors of the default t
   assert.deepEqual(painted, Object.keys(PLANTUML_DEFAULTS).sort(), "a runtime whose defaults change fails here; update the table and recheck the recoloring");
 });
 
-test("clause 64: themeDiagram maps default colors to the diagram tokens, keeps authored colors, and lifts authored text and lines to AA", { skip, timeout: 180000 }, async (context) => {
+// This test renders every reference diagram in two themes, so its time grows with the CPU it gets: beside the layout check on a loaded CI runner it has taken over 180 s, against about 40 s alone.
+test("clause 64: themeDiagram maps default colors to the diagram tokens, keeps authored colors, and lifts authored text and lines to AA", { skip, timeout: 300000 }, async (context) => {
   const { base, browser } = await served(context);
   for (const theme of ["dark", "light"]) {
     const page = await openPage(browser, `${base}/kit/catalog?theme=${theme}`);

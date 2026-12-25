@@ -1,0 +1,9 @@
+{
+  "kind": "artifact",
+  "samples": [
+    {
+      "path": "artifacts/adrs/sample-1.md",
+      "content": "# Decide sample-1\n\nStatus: Proposed\nCreated: 2026-01-02\n\n## Requirements\n\n- [sample-1.md§1](../requirements/sample-1.md#1)\n\n## Problem\n\nA made-up problem.\n\n## Decision\n\nThe system MUST answer.\n\n## Rationale\n\nA made-up reason.\n\n## Alternatives\n\nNone was considered.\n\n## Consequences\n\nNone.\n\n## Mechanism\n\nA made-up mechanism.\n\n## Decision Log\n\nn/a\n"
+    }
+  ]
+}

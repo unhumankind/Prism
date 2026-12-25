@@ -5,6 +5,7 @@ import path from "node:path";
 import { checkReviewGate } from "../review/review-ledger.mjs";
 import { RECORD_DIRECTORY } from "./record-store.mjs";
 import { acceptedDesign, checkFrozenTests, latestVerification, SliceDesignError, unfinishedFrozenTestsOfOthers } from "./slice-design.mjs";
+import { componentOf } from "./components.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import type { WorkflowConfig } from "./workflow-config.mjs";
 import { execGitAsync } from "../git.mjs";
@@ -129,14 +130,16 @@ export function startDeclaration(declaration: any): StartDeclaration {
 const insideFolder = (file: string, folder: string) => file === folder || file.startsWith(`${folder}/`);
 
 /**
- * Whether a changed project-relative path leaves a component under a recorded declaration: it lies under no shared path, and either outside the component's folder or, for the root component, inside another component's folder.
+ * Whether a changed project-relative path leaves a component under a recorded declaration: it lies under no shared path, and the innermost recorded component whose folder holds it,
+ * or the root component when none does, is another component.
  * A component declared after the start, which the record does not name, keeps the folder it has now.
  */
 export function crossesComponent(recorded: StartDeclaration, component: string, currentFolder: string, file: string) {
   if (recorded.sharedPaths.some((shared: string) => insideFolder(file, shared))) return false;
-  if (component === recorded.root || currentFolder === "") return recorded.components.some((item: { component: string; folder: string }) => item.component !== component && insideFolder(file, item.folder));
-  const folder = recorded.components.find((item: { component: string; folder: string }) => item.component === component)?.folder ?? currentFolder;
-  return !insideFolder(file, folder);
+  const isRoot = component === recorded.root || currentFolder === "";
+  const declared = isRoot || recorded.components.some((item) => item.component === component) ? recorded.components : [...recorded.components, { component, folder: currentFolder }];
+  const owner = componentOf({ declared, root: { component: recorded.root, folder: "" } }, file);
+  return isRoot ? owner.component !== recorded.root : owner.component !== component;
 }
 
 /**

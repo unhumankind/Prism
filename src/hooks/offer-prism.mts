@@ -6,7 +6,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { readPersonalSettings } from "../server/workflow/personal-settings.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { openGates } from "./deliver-gate-answers.mjs";
-import { runHookCommand } from "../server/hook-relay.mjs";
+import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 
 // A new conversation learns once that Prism is available, so the agent can offer it for work that changes the
 // product's documented intent instead of waiting for the person to name a skill. A resumed or compacted conversation
@@ -54,9 +54,18 @@ async function isCodexSubagent(hookInput: any, environment: NodeJS.ProcessEnv, p
 }
 
 export async function offerPrism({ input = process.stdin, environment = process.env }: any = {}) {
-  const hookInput = JSON.parse(await readHookInput(input));
+  const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
   if (hookInput.hook_event_name !== "SessionStart" || !NEW_CONVERSATION.has(hookInput.source)) return null;
   if (nonempty(hookInput.agent_id)) return null;
+  if (hookInput.antigravity) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    if (link?.isSubagent) return null;
+  }
   // Prism's own headless runs and anyone who wants no offer set PRISM_SESSION_OFFER=off.
   if (/^off$/i.test(nonempty(environment.PRISM_SESSION_OFFER) ?? "")) return null;
   const directory = nonempty(hookInput.cwd) && path.isAbsolute(hookInput.cwd) ? hookInput.cwd : nonempty(environment.CLAUDE_PROJECT_DIR);
@@ -93,5 +102,5 @@ async function main(input: NodeJS.ReadableStream) {
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("offer-prism", main);
+  await runHookCommand("offer-prism", main, hookText);
 }

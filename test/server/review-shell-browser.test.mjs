@@ -120,7 +120,7 @@ test("clause 77: above 1100px the sidebar sits beside the page, and at 1100px an
 });
 
 test("clause 78: the command palette opens on Ctrl+K and Meta+K, drives kinded results from its field, previews the active result, and returns focus on Escape", { skip }, async (context) => {
-  const { page } = await open(context);
+  const { browser, page } = await open(context);
   await page.locator("#sidebar").getByRole("treeitem").first().focus();
   const before = await deepFocus(page);
   await page.keyboard.press("Control+k");
@@ -171,7 +171,7 @@ test("clause 78: the command palette opens on Ctrl+K and Meta+K, drives kinded r
   await waitForView(page);
   assert.equal(await page.getByRole("dialog", { name: "Command palette" }).count(), 0, "Enter opens the result and closes the palette");
   assert.equal(await shownPage(page), "roadmap");
-  const narrow = await openPage(page.context().browser(), page.url(), { viewport: { width: 390, height: 800 } });
+  const narrow = await openPage(browser, page.url(), { viewport: { width: 390, height: 800 } });
   await waitForView(narrow);
   await narrow.keyboard.press("Control+k");
   await narrow.getByRole("dialog", { name: "Command palette" }).waitFor();
@@ -179,7 +179,7 @@ test("clause 78: the command palette opens on Ctrl+K and Meta+K, drives kinded r
 });
 
 test("clauses 66, 67, 68: the sidebar, the agents button, and the Agents page show every claim read-only, live ones breathing in the top bar", { skip }, async (context) => {
-  const { page } = await open(context, "slice:retry-hardening/timeout-retries");
+  const { browser, page } = await open(context, "slice:retry-hardening/timeout-retries");
   await page.getByRole("navigation", { name: "Places" }).getByRole("button", { name: /^Work/ }).click();
   const sidebar = page.locator("#sidebar");
   const row = sidebar.getByRole("treeitem", { name: new RegExp(SLICE) });
@@ -214,7 +214,7 @@ test("clauses 66, 67, 68: the sidebar, the agents button, and the Agents page sh
   assert.deepEqual(offered, [], "nothing offers a claim action");
   const breathing = await page.evaluate(() => [...document.querySelectorAll("prism-avatar[breathing]")].filter((avatar) => !avatar.closest("header") && !avatar.closest("prism-claim[variant=strip]")).length);
   assert.equal(breathing, 0, "only the top bar and the claim strip breathe");
-  const still = await openPage(page.context().browser(), page.url(), { reducedMotion: "reduce" });
+  const still = await openPage(browser, page.url(), { reducedMotion: "reduce" });
   await waitForView(still);
   assert.deepEqual(await movingElements(still, "header"), [], "under reduced motion the top bar's live dots stand still");
 });

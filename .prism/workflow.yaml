@@ -1,6 +1,6 @@
 schemaVersion: 1
 repository: prism
-store: https://github.com/RumyantsevMichael/prism-state.git
+store: https://github.com/unhumankind/prism-state.git
 paths:
   requirements: docs/requirements
   adrs: docs/ADRs
@@ -25,3 +25,11 @@ notes:
   - section: "Product (this repository's value before conversion)"
     text: |-
       - Name: prism
+sharedPaths: [desktop]
+components:
+  desktop:
+    folder: desktop
+  desktop-core:
+    folder: desktop/core
+  desktop-app:
+    folder: desktop/app

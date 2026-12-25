@@ -1,0 +1,9 @@
+{
+  "kind": "work-item",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/work-item.json",
+      "content": "{\n  \"inputs\": [\n    {\n      \"id\": \"input-2db671cb\",\n      \"link\": \"docs/requirements/sample-1.md\",\n      \"note\": \"The requirement this item shapes.\",\n      \"addedAt\": \"2026-12-20T17:43:44.436Z\"\n    }\n  ],\n  \"questions\": [],\n  \"findings\": [],\n  \"gaps\": [],\n  \"adrs\": [],\n  \"ready\": null,\n  \"origin\": null,\n  \"merges\": [],\n  \"splitInto\": null,\n  \"mergedInto\": null,\n  \"kill\": null,\n  \"changedAt\": \"2026-12-20T17:43:44.436Z\"\n}\n"
+    }
+  ]
+}

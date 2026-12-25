@@ -133,6 +133,7 @@
           <prism-tree-item value="prism-runs" label="Prism's own runs"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
           <prism-tree-item value="agents" label="Coding agents"><prism-icon slot="start" name="agent" size="sm"></prism-icon></prism-tree-item>
           <prism-tree-item value="harnesses" label="Harnesses"><prism-icon slot="start" name="sync" size="sm"></prism-icon></prism-tree-item>
+          <prism-tree-item id="settings-desktop-item" value="desktop" label="Desktop app" hidden><prism-icon slot="start" name="monitor" size="sm"></prism-icon></prism-tree-item>
         </prism-tree>
         <h3 class="prism-group-heading"><span>Prism</span></h3>
         <prism-tree label="About Prism">
@@ -223,13 +224,32 @@
         </section>
         <section class="settings-section" data-section="agents" aria-labelledby="settings-agents" hidden>
           <h3 id="settings-agents">Coding agents</h3>
-          <p class="settings-hint coding-agents-lead">Claude Code and Codex run through Prism's own integrations. Prism launches every other agent here through the Agent Client Protocol.</p>
+          <p class="settings-hint coding-agents-lead">Claude Code, Codex, and Antigravity run through Prism's own integrations. Prism launches every other agent here through the Agent Client Protocol.</p>
           <div id="settings-agents-list"></div>
         </section>
         <section class="settings-section" data-section="harnesses" aria-labelledby="settings-harnesses" hidden>
           <h3 id="settings-harnesses">Harnesses</h3>
           <p class="settings-hint harnesses-lead">Prism installs its plugin into these coding tools after you confirm each change outside the browser.</p>
           <div id="settings-harnesses-list"></div>
+        </section>
+        <section class="settings-section" data-section="desktop" aria-labelledby="settings-desktop" hidden>
+          <h3 id="settings-desktop">Desktop app</h3>
+          <p class="settings-hint desktop-app-lead">The Prism desktop app runs this server. Closing its window keeps the server, launched sessions, and gate waits running from the menu bar or tray item.</p>
+          <div class="settings-row">
+            <div><strong>Start at login</strong><span class="settings-hint">Starts Prism's server when you log in, with no window open, and shows its menu bar or tray item.</span></div>
+            <prism-segmented id="settings-desktop-login" label="Start at login" disabled>
+              <span value="on">On</span>
+              <span value="off">Off</span>
+            </prism-segmented>
+          </div>
+          <div class="settings-row">
+            <div><strong>Version</strong><span class="settings-hint">A local build, not signed. Install a newer local build over this one to update; your records stay where they are.</span></div>
+            <span id="settings-desktop-version" class="desktop-app-version"></span>
+          </div>
+          <div class="settings-row">
+            <div><strong>Quit Prism</strong><span class="settings-hint">Stops Prism's server after its store syncs finish, and closes the desktop app.</span></div>
+            <prism-button id="settings-desktop-quit" size="sm">Quit Prism…</prism-button>
+          </div>
         </section>
         <section class="settings-section" data-section="about" aria-labelledby="settings-about" hidden>
           <h3 id="settings-about">About Prism</h3>
@@ -255,6 +275,14 @@
     <p id="action-dialog-message" class="action-dialog-message"></p>
     <prism-button slot="footer" id="action-dialog-cancel">Cancel</prism-button>
     <prism-button slot="footer" id="action-dialog-confirm" variant="primary">Confirm</prism-button>
+  </prism-dialog>
+  <prism-dialog id="quit-dialog" heading="Quit Prism?">
+    <div id="quit-dialog-unread" hidden></div>
+    <p id="quit-dialog-message" class="settings-hint quit-message"></p>
+    <div id="quit-dialog-sessions" class="prism-rows" role="list" aria-label="Running sessions" hidden></div>
+    <span slot="footer-note" id="quit-dialog-note"></span>
+    <prism-button slot="footer" id="quit-dialog-keep" autofocus>Keep running</prism-button>
+    <prism-button slot="footer" id="quit-dialog-confirm" variant="danger">Quit Prism</prism-button>
   </prism-dialog>
   <prism-dialog id="workspace-add-dialog" heading="Add a workspace">
     <form id="workspace-add-form" class="workspace-add-form" novalidate>

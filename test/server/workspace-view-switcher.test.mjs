@@ -136,7 +136,7 @@ test("clause 12: a session tab that names a store artifact by its checkout path 
 });
 
 test("clause 13: the workflow skill defines a workspace as one store and the review app's unit", async () => {
-  const skill = await readFile(path.join(REPOSITORY, "skills", "workflow", "SKILL.md"), "utf8");
+  const skill = `${await readFile(path.join(REPOSITORY, "skills", "workflow", "SKILL.md"), "utf8")}\n${await readFile(path.join(REPOSITORY, "skills", "workflow", "references", "common-terms.md"), "utf8")}`;
   const row = skill.split("\n").find((line) => line.startsWith("| Workspace |"));
   assert.ok(row, "the Common terms define Workspace");
   assert.match(row, /one record store/);

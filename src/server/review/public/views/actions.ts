@@ -339,6 +339,14 @@ function formHtml(action: any, entry: any, state: any, { disabled, layout, rende
   return `${body}<div class="action-submit is-form">${formHintHtml(id, words, form)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
 }
 
+// A setting that says who set it, as Autonomy does, shows the setter and, as a muted note, how far that is proven, or that nobody set it.
+function setByHtml(action: any) {
+  if (!Object.hasOwn(action, "setBy")) return "";
+  const words = action.setBy?.words;
+  if (!words) return `<div class="action-set-by"><p>Nobody set it; Conservative is the default.</p></div>`;
+  return `<div class="action-set-by"><p>${escapeHtml(words.setter)}</p><p class="action-set-by-strength">${escapeHtml(words.strength)}</p></div>`;
+}
+
 function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading, submitLabel, batch, unavailableButtons, layoutOf, form = null, named = false }: { writable: any; renderMarkdown: any; heading: any; submitLabel: any; batch: any; unavailableButtons: any; layoutOf: any; form?: any; named?: boolean }) {
   const { key, draft, error, sending } = entry;
   const layout = layoutOf(entry.target, action);
@@ -376,7 +384,7 @@ function actionHtml(action: any, entry: any, { writable, renderMarkdown, heading
     control = `${contextHtml(action, renderMarkdown)}${guidanceHtml(action, choice)}${fields ? `<div class="action-fields">${fields}</div>` : ""}${slot}${submit}`;
   }
   return `<div class="action-row${action.available ? "" : " is-unavailable"}" data-action-key="${escapeHtml(key)}" aria-busy="${Boolean(sending)}">
-    <div class="action-meta">${label}${head.detail ? `<span class="action-detail">${head.detail}</span>` : ""}<p class="action-effect" id="${id}-effect">${escapeHtml(action.effect)}</p></div>
+    <div class="action-meta">${label}${head.detail ? `<span class="action-detail">${head.detail}</span>` : ""}${setByHtml(action)}<p class="action-effect" id="${id}-effect">${escapeHtml(action.effect)}</p></div>
     <div class="action-control">${control}<p class="action-error" role="alert"${error ? "" : " hidden"}>${escapeHtml(error ?? "")}</p></div>
   </div>`;
 }
@@ -454,6 +462,30 @@ export function shownActionEntries() {
     if ((panel as any).palette) entries.push(...(panel as any).entries());
   }
   return entries;
+}
+
+/**
+ * Applies one action of a target in one press, such as a note's Reply or a reply's Send now from its status line: it lists the target, applies the action against the listed revision,
+ * and once more against the current one when the record changed in between. It resolves to { ok: true, json } once applied, or { ok: false, message } with why not,
+ * where refusal(result) words a refused apply and missing says why a target that lists no such action takes none.
+ */
+export async function applyListedAction(api: any, { target, action, input = {}, refusal, missing = "This takes no such change here." }: { target: string; action: string; input?: any; refusal: (result: any) => string; missing?: string }) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let listing: any;
+    try {
+      listing = await api.list(target);
+    } catch (error: any) {
+      return { ok: false, message: error?.message ?? "The actions could not be read." };
+    }
+    const entry = listing?.actions?.find((candidate: any) => candidate.id === action);
+    if (!entry) return { ok: false, message: listing?.writable === false ? "This tab can only read. Open the review page from your agent's session to change notes." : missing };
+    if (entry.available === false) return { ok: false, message: entry.reason ?? "This change is not available." };
+    const result = await api.apply({ action, target, input, revision: entry.revision ?? null });
+    if (result.status === 200) return { ok: true, json: result.json };
+    if (result.status === 409 && attempt === 0) continue;
+    return { ok: false, message: refusal(result) };
+  }
+  return { ok: false, message: "It changed while this was sent. Try again." };
 }
 
 // The last listing of each target, per API, so a list drawn again when its page refreshes starts from what it showed rather than from Loading, and the page does not jump while the listing is read again.

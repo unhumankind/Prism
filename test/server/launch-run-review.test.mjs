@@ -101,7 +101,7 @@ test("a launch on an initiative whose coordination state reads invalid is refuse
 test("with no supported host found the launch names the hosts Prism supports, also while the coordination state reads invalid", async (t) => {
   const s = await runOptionsReview(t, { hosts: [] });
   await invalidState(s);
-  const reason = "No host that Prism supports was found on this computer. Prism supports Claude Code and Codex.";
+  const reason = "No host that Prism supports was found on this computer. Prism supports Claude Code, Codex, and Antigravity.";
   const action = actionOf(await listing(s.base, `initiative:${INITIATIVE}`, s.headers), "launch.run");
   assert.deepEqual([action.available, action.reason], [false, reason]);
   const refused = await apply(s.base, { action: "launch.run", target: `initiative:${INITIATIVE}`, input: {}, revision: null }, s.headers);

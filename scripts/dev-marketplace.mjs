@@ -14,10 +14,13 @@ const LOCAL_SOURCES = {
   ".agents/plugins/marketplace.json": { source: "local", path: `./${PLUGIN_DIRECTORY}` }
 };
 
-// Version control data, installed dependencies, and built runtime archives are not part of the plugin.
+// Version control data, installed dependencies, built runtime archives, and the desktop app's builds are not part of the plugin.
+// The copy visits a directory before what it holds, so leaving out the directory is enough.
+const LEFT_OUT = [path.join("dist", "native"), path.join("dist", "desktop"), path.join("desktop", "target")];
+
 function included(relative) {
   const parts = relative.split(path.sep);
-  return !parts.includes(".git") && !parts.includes("node_modules") && !relative.startsWith(path.join("dist", "native") + path.sep) && relative !== path.join("dist", "native");
+  return !parts.includes(".git") && !parts.includes("node_modules") && !LEFT_OUT.includes(relative);
 }
 
 // The directory is replaced, so only an empty or missing one, or an earlier development marketplace, is accepted.
@@ -35,7 +38,7 @@ export async function writeDevMarketplace(directory, checkout) {
   const root = path.resolve(checkout);
   directory = path.resolve(directory);
   await prepare(directory, root);
-  await cp(root, path.join(directory, PLUGIN_DIRECTORY), { recursive: true, filter: source => included(path.relative(root, source)) });
+  await cp(root, path.join(directory, PLUGIN_DIRECTORY), { recursive: true, verbatimSymlinks: true, filter: source => included(path.relative(root, source)) });
   for (const catalog of CATALOGS) {
     const marketplace = JSON.parse(await readFile(path.join(checkout, catalog), "utf8"));
     const plugins = marketplace.plugins.map(plugin => ({ ...plugin, source: LOCAL_SOURCES[catalog] }));

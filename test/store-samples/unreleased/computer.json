@@ -1,0 +1,9 @@
+{
+  "kind": "computer",
+  "samples": [
+    {
+      "path": "computers/machine-0123456789abcdef.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"machine\": {\n    \"id\": \"machine-0123456789abcdef\",\n    \"host\": \"sample-host\"\n  },\n  \"account\": null,\n  \"can\": {\n    \"wake\": false,\n    \"newSession\": true\n  },\n  \"seenAt\": \"2026-01-02T03:04:05.678Z\"\n}\n"
+    }
+  ]
+}

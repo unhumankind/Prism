@@ -1,0 +1,89 @@
+{
+  "prism": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/hooks/run-hooks.mjs record-session-facts record-session-trace deliver-gate-answers keep-orchestrator-role withdraw-launch-questions offer-prism",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/hooks/run-hooks.mjs record-session-facts deliver-gate-answers keep-orchestrator-role",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hooks/run-hooks.mjs record-session-facts record-session-trace",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^(lookup_skill|lookup_skills)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hooks/keep-orchestrator-role.mjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^ask_question$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hooks/keep-questions-in-gates.mjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(call_mcp_tool|mcp_.*prism-review.*|run_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hooks/record-call-agent.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hooks/record-session-trace.mjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^invoke_subagent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hooks/record-call-agent.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/hooks/keep-runs-to-a-result.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

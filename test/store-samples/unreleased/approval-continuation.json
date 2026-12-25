@@ -1,0 +1,9 @@
+{
+  "kind": "approval-continuation",
+  "samples": [
+    {
+      "path": "approval-continuations/approval-0123456789ab.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"gate\": \"approval:approval-0123456789ab\",\n  \"answer\": \"dddddddddddddddddddddddddddddddd\",\n  \"state\": \"delivered\",\n  \"kind\": \"wake\",\n  \"reason\": null,\n  \"at\": \"2026-01-02T03:04:05.678Z\",\n  \"machine\": {\n    \"id\": \"machine-0123456789abcdef\",\n    \"host\": \"sample-host\"\n  },\n  \"nonce\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\n  \"target\": {\n    \"kind\": \"wake\",\n    \"machine\": {\n      \"id\": \"machine-0123456789abcdef\",\n      \"host\": \"sample-host\"\n    }\n  },\n  \"answeredBy\": {\n    \"account\": null,\n    \"machine\": {\n      \"id\": \"machine-0123456789abcdef\",\n      \"host\": \"sample-host\"\n    }\n  },\n  \"sentBy\": {\n    \"account\": null,\n    \"machine\": {\n      \"id\": \"machine-0123456789abcdef\",\n      \"host\": \"sample-host\"\n    }\n  },\n  \"launch\": null\n}\n"
+    }
+  ]
+}

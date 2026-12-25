@@ -2,8 +2,8 @@
 // under reduced motion, or once --prism-duration-loader is 0ms, it stands still as the mark.
 import { Base, setAttribute, shadow } from "./base.js";
 
-// The mark's own geometry, the same as the brand generator's: three congruent triangles around a triangular hole turned by theta.
-const MARK = { theta: 21, gap: 9, lift: 0.55, padding: 0.08 };
+// The mark's own geometry, the same as the brand generator's: three congruent triangles around a triangular hole turned by theta and rotated by turn.
+const MARK = { theta: 21, gap: 9, lift: 0.55, padding: 0.08, turn: 39 };
 // The aperture swings theta from the mark's own angle to its mirror image and back, so the mark it stops at is the shipped one.
 const SWING = 60 - 2 * MARK.theta;
 
@@ -27,15 +27,22 @@ function inset(triangle: Point[], offsets: number[]) {
 
 /** The mark's outline at corner angle `theta`, as one path in a square of `side` pixels. */
 export function markPath(side: number, theta = MARK.theta) {
-  const V: Point[] = [0, 120, 240].map((a) => [100 * Math.sin(a * Math.PI / 180), -100 * Math.cos(a * Math.PI / 180)]);
+  const turnRad = MARK.turn * Math.PI / 180;
+  const V: Point[] = [0, 120, 240].map((a) => rot([100 * Math.sin(a * Math.PI / 180), -100 * Math.cos(a * Math.PI / 180)], turnRad));
   const d = [0, 1, 2].map((i) => rot(norm(sub(V[(i + 1) % 3], V[i])), theta * Math.PI / 180));
   const P = [0, 1, 2].map((i) => intersect(V[i], d[i], V[(i + 1) % 3], d[(i + 1) % 3]));
   const pieces = [0, 1, 2].map((i) => inset([V[i], V[(i + 1) % 3], P[i]], [0, MARK.gap / 2, MARK.gap / 2]));
-  const xs = V.map((p) => p[0]), ys = V.map((p) => p[1]);
+  // A turned mark is framed by its circumscribed circle, centering its center of mass rather than its bounding box.
+  let F: Point[] = V;
+  if (MARK.turn) {
+    const r = Math.max(...F.map((p) => Math.hypot(...p)));
+    F = [[-r, -r], [r, r], [-r, r]];
+  }
+  const xs = F.map((p) => p[0]), ys = F.map((p) => p[1]);
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
-  const k = side * (1 - 2 * MARK.padding) / w;
+  const k = side * (1 - 2 * MARK.padding) / Math.max(w, h);
   const ox = side / 2 - (Math.min(...xs) + w / 2) * k;
-  const oy = side / 2 - (Math.min(...ys) + h / 2 + MARK.lift * h / 6) * k;
+  const oy = side / 2 - (Math.min(...ys) + h / 2 + (MARK.turn ? 0 : MARK.lift) * h / 6) * k;
   const f = (v: number) => String(+v.toFixed(2));
   return pieces.map((piece) => "M" + piece.map(([x, y]) => `${f(x * k + ox)} ${f(y * k + oy)}`).join("L") + "Z").join("");
 }

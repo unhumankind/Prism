@@ -23,22 +23,23 @@ on:
 permissions:
   contents: read
 
+# Macs are checked once a release, by verify-mac.yml, because GitHub has few of them.
 jobs:
-  verify:
+  verify-package:
+    name: Verify (${{ inputs.phase }}, ${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            platform: darwin-arm64
-          - os: macos-15-intel
-            platform: darwin-x64
           - os: ubuntu-24.04
             platform: linux-x64
+            label: Linux x64
           - os: ubuntu-24.04-arm
             platform: linux-arm64
+            label: Linux arm64
           - os: windows-2025
             platform: win32-x64
+            label: Windows x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -76,22 +77,7 @@ jobs:
       # A Release's assets can answer 404 for a short time after it becomes public, so the check waits until every URL the package names answers.
       - name: Wait for the public assets
         if: inputs.phase == 'public'
-        run: |
-          node -e '
-            const manifest = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            const urls = [...Object.values(manifest.bundles).map(bundle => bundle.url), ...manifest.model.files.map(file => file.url || `${manifest.modelMirror}/model-${file.path.split("/").join("-")}`)];
-            (async () => {
-              for (const url of urls) {
-                for (let attempt = 1; ; attempt++) {
-                  const response = await fetch(url, { method: "HEAD", redirect: "follow" });
-                  if (response.ok) break;
-                  if (attempt === 30) throw new Error(`${url} still answers HTTP ${response.status}.`);
-                  await new Promise(resolve => setTimeout(resolve, 10000));
-                }
-              }
-              console.log(`${urls.length} public assets answer.`);
-            })().catch(error => { console.error(error.message); process.exit(1); });
-          ' "$RUNNER_TEMP/package/vendor/native-runtime/manifest.json"
+        run: node scripts/wait-public-assets.mjs "$RUNNER_TEMP/package/vendor/native-runtime/manifest.json"
 
       # The package's own manifest names the public assets, so this is the runtime a user downloads.
       - name: Verify default discovery and managed addition readiness from the public assets

@@ -1,0 +1,9 @@
+{
+  "kind": "migration",
+  "samples": [
+    {
+      "path": "migrations/2026-01-02T03-04-05-678Z-0123abcd.json",
+      "content": "{\n  \"schemaVersion\": 2,\n  \"repository\": \"1111111111111111111111111111111111111111\",\n  \"migratedAt\": \"2026-01-02T03:04:05.678Z\",\n  \"moved\": 1,\n  \"records\": [\n    \".prism/roadmap.json\"\n  ],\n  \"conflicts\": []\n}\n"
+    }
+  ]
+}

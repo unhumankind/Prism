@@ -41,16 +41,16 @@ test("clause 40: get_roadmap lists the declared components by identity, and repo
   const listed = await components(root);
   assert.equal(listed.repository, "root");
   assert.deepEqual(listed.declared, [
-    { component: "root/root", folder: "", testCommand: command("root", 0), dependsOn: [] },
-    { component: "root/billing", folder: "packages/billing", testCommand: command("billing"), dependsOn: ["root/shared"] },
-    { component: "root/shared", folder: "packages/shared", testCommand: command("shared"), dependsOn: [] },
-    { component: "root/web", folder: "apps/web", testCommand: null, dependsOn: ["root/billing"] },
-    { component: "root/docs", folder: "handbook", testCommand: command("docs", 1), dependsOn: [] }
+    { component: "root/root", folder: "", testCommand: command("root", 0) },
+    { component: "root/billing", folder: "packages/billing", testCommand: command("billing") },
+    { component: "root/shared", folder: "packages/shared", testCommand: command("shared") },
+    { component: "root/web", folder: "apps/web", testCommand: null },
+    { component: "root/docs", folder: "handbook", testCommand: command("docs", 1) }
   ]);
   assert.equal(listed.proposal, undefined, "a repository that declares components gets no proposal");
   assert.equal(listed.problem, undefined);
 
-  const invalid = await componentProject(context, { config: workflow({ components: DECLARATION.replace("- web: apps/web", "- web: packages/billing/web") }) });
+  const invalid = await componentProject(context, { config: workflow({ components: DECLARATION.replace("- web: apps/web", "- web: packages/billing/") }) });
   const reported = await components(invalid);
   assert.deepEqual(reported.declared, []);
   assert.equal(reported.problem.code, "component_overlap");
@@ -61,15 +61,15 @@ test("clauses 41 and 42: a monorepo-shaped Bun workspace gets a proposal of ever
   const root = await plain(context, MONOREPO);
   const before = await readFile(path.join(root, ".prism/workflow.md"), "utf8");
   const listed = await components(root);
-  assert.deepEqual(listed.declared, [{ component: "root/root", folder: "", testCommand: command("root", 0), dependsOn: [] }]);
+  assert.deepEqual(listed.declared, [{ component: "root/root", folder: "", testCommand: command("root", 0) }]);
   const proposal = listed.proposal;
   assert.deepEqual(proposal.components, [
-    { name: "audio-swift", folder: "packages/audio-swift", testCommand: null, dependsOn: [] },
-    { name: "di", folder: "packages/di", testCommand: "bun run test", dependsOn: ["messages"] },
-    { name: "launcher", folder: "packages/launcher", testCommand: null, dependsOn: [] },
-    { name: "log-native", folder: "packages/log-native", testCommand: null, dependsOn: [] },
-    { name: "mailer", folder: "packages/mailer", testCommand: null, dependsOn: ["di", "messages"] },
-    { name: "messages", folder: "packages/messages", testCommand: "bun run test", dependsOn: [] }
+    { name: "audio-swift", folder: "packages/audio-swift", testCommand: null },
+    { name: "di", folder: "packages/di", testCommand: "bun run test" },
+    { name: "launcher", folder: "packages/launcher", testCommand: null },
+    { name: "log-native", folder: "packages/log-native", testCommand: null },
+    { name: "mailer", folder: "packages/mailer", testCommand: null },
+    { name: "messages", folder: "packages/messages", testCommand: "bun run test" }
   ]);
   assert.deepEqual(proposal.sharedPaths, ["bun.lock"]);
   assert.deepEqual(proposal.skipped, []);
@@ -79,11 +79,9 @@ test("clauses 41 and 42: a monorepo-shaped Bun workspace gets a proposal of ever
     "- audio-swift: packages/audio-swift",
     "- di: packages/di",
     "  - Test command: bun run test",
-    "  - Depends on: messages",
     "- launcher: packages/launcher",
     "- log-native: packages/log-native",
     "- mailer: packages/mailer",
-    "  - Depends on: di, messages",
     "- messages: packages/messages",
     "  - Test command: bun run test",
     "- Shared paths: bun.lock",
@@ -97,7 +95,7 @@ test("clauses 41 and 42: a monorepo-shaped Bun workspace gets a proposal of ever
   assert.deepEqual(adopted.declared.map((item) => item.component), ["root/root", "root/audio-swift", "root/di", "root/launcher", "root/log-native", "root/mailer", "root/messages"]);
 });
 
-test("clause 41: pnpm, Cargo, and Go workspaces give patterns, exclusions, and their own dependencies", async (context) => {
+test("clause 41: pnpm, Cargo, and Go workspaces give patterns and exclusions, and the proposal names no dependencies", async (context) => {
   const pnpm = await plain(context, {
     "pnpm-workspace.yaml": "packages:\n  - \"apps/*\"\n  - 'libs/**'\n  - \"!apps/legacy\"\n",
     "pnpm-lock.yaml": "lockfileVersion: 9\n",
@@ -108,9 +106,9 @@ test("clause 41: pnpm, Cargo, and Go workspaces give patterns, exclusions, and t
     "libs/tools/lint/package.json": json({ name: "lint" })
   });
   assert.deepEqual((await components(pnpm)).proposal.components, [
-    { name: "shop", folder: "apps/shop", testCommand: "pnpm run test", dependsOn: ["ui"] },
-    { name: "lint", folder: "libs/tools/lint", testCommand: null, dependsOn: [] },
-    { name: "ui", folder: "libs/ui", testCommand: "pnpm run test", dependsOn: [] }
+    { name: "shop", folder: "apps/shop", testCommand: "pnpm run test" },
+    { name: "lint", folder: "libs/tools/lint", testCommand: null },
+    { name: "ui", folder: "libs/ui", testCommand: "pnpm run test" }
   ]);
   assert.deepEqual((await components(pnpm)).proposal.sharedPaths, ["pnpm-lock.yaml"]);
 
@@ -123,8 +121,8 @@ test("clause 41: pnpm, Cargo, and Go workspaces give patterns, exclusions, and t
   });
   const crates = (await components(cargo)).proposal;
   assert.deepEqual(crates.components, [
-    { name: "cli", folder: "crates/cli", testCommand: null, dependsOn: ["core-lib"] },
-    { name: "core-lib", folder: "crates/core", testCommand: null, dependsOn: [] }
+    { name: "cli", folder: "crates/cli", testCommand: null },
+    { name: "core-lib", folder: "crates/core", testCommand: null }
   ]);
   assert.deepEqual(crates.sharedPaths, ["Cargo.lock"]);
 
@@ -137,9 +135,9 @@ test("clause 41: pnpm, Cargo, and Go workspaces give patterns, exclusions, and t
   });
   const modules = (await components(go)).proposal;
   assert.deepEqual(modules.components, [
-    { name: "api", folder: "api", testCommand: null, dependsOn: [] },
-    { name: "tools", folder: "tools", testCommand: null, dependsOn: [] },
-    { name: "web", folder: "web", testCommand: null, dependsOn: ["api"] }
+    { name: "api", folder: "api", testCommand: null },
+    { name: "tools", folder: "tools", testCommand: null },
+    { name: "web", folder: "web", testCommand: null }
   ]);
   assert.deepEqual(modules.sharedPaths, ["go.work.sum"]);
 });
@@ -177,9 +175,8 @@ test("clause 42: names are normalized and kept unique, the package manager names
     "other/b/package.json": json({ name: "b" })
   });
   const cyclic = (await components(yarn)).proposal;
-  assert.deepEqual(cyclic.components.map(({ name, testCommand, dependsOn }) => [name, testCommand, dependsOn]), [["a", "yarn run test", ["b"]], ["b", null, ["a"]], ["b-copy", null, []]]);
-  assert.equal(cyclic.problem.code, "component_cycle", "a proposal that would be refused says why");
-  assert.equal(typeof cyclic.problem.message, "string");
+  assert.deepEqual(cyclic.components, [{ name: "a", folder: "pkgs/a", testCommand: "yarn run test" }, { name: "b", folder: "pkgs/b", testCommand: null }, { name: "b-copy", folder: "pkgs/b-copy", testCommand: null }]);
+  assert.equal(cyclic.problem, undefined, "packages that name each other propose no dependencies, so no cycle refuses the proposal");
 
   const lone = await plain(context, { "package.json": json({ name: "single", scripts: { test: "node --test" } }) });
   assert.equal((await components(lone)).proposal, undefined, "a manifest without workspace patterns proposes nothing");

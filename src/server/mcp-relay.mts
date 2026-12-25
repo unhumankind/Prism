@@ -11,7 +11,7 @@ import { appAlive, readDiscovery, reviewAppDirectory } from "./review/review-app
 import { controlRequest } from "./review/review-app-client.mjs";
 import { movedNotice, movedToolUnavailable, notMovedNotice, notRunNotice, releaseUnavailable, withNotice } from "./review/plugin-releases.mjs";
 import { acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
-import { migrationScopeOf, scopedTools } from "./workflow/migration-scope.mjs";
+import { listedMcpTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_DRAIN_SECONDS, readServerSettings } from "./workflow/personal-settings.mjs";
 
 // The plugin's MCP server as a relay: it answers initialize and tools/list itself, with its own release and its own release's tools, and
@@ -327,8 +327,15 @@ function childLine(state: Apart, server: ServerChild, line: string) {
   const entry = key === null ? undefined : state.inFlight.get(key);
   if (entry && (value.result !== undefined || value.error !== undefined)) {
     state.inFlight.delete(key!);
-    if (entry.method === "tools/list" && entry.child === state.child && Array.isArray(value.result?.tools)) {
-      state.tools = new Set(value.result.tools.map((tool: any) => tool?.name).filter((name: unknown) => typeof name === "string"));
+    if (entry.method === "tools/list" && Array.isArray(value.result?.tools)) {
+      if (entry.child === state.child) {
+        state.tools = new Set(value.result.tools.map((tool: any) => tool?.name).filter((name: unknown) => typeof name === "string"));
+      }
+      const listed = listedMcpTools(value.result.tools, process.env);
+      if (listed.length !== value.result.tools.length) {
+        void write({ ...value, result: { ...value.result, tools: listed } });
+        return;
+      }
     }
     if (entry.method === "tools/call" && !entry.cancelled && state.notes.length > 0 && value.result && Array.isArray(value.result.content)) {
       for (const note of state.notes.splice(0)) value.result = withNotice(value.result, note.text);
@@ -660,7 +667,7 @@ input.on("line", (line) => {
     const info = request.params?.clientInfo;
     client = typeof info?.name === "string" && typeof info?.version === "string" ? { name: info.name, version: info.version } : null;
     initializeRequest = request;
-    void write({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: request.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: "prism-review", version: release } } });
+    void write({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: request.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true }, experimental: { "codex/sandbox-state": { version: "1.0.0" } } }, serverInfo: { name: "prism-review", version: release } } });
     hostInitialized();
     return;
   }
@@ -674,7 +681,7 @@ input.on("line", (line) => {
     // The marker tells a read of run options that the agent has its tools, so it is written only once the list reached the output,
     // because a read that finds it closes the agent, which would otherwise never read the list.
     void toolList.then(async ({ tools }) => {
-      const listed = scopedTools(tools, migrationScopeOf(process.env));
+      const listed = listedMcpTools(tools, process.env);
       if (await write({ jsonrpc: "2.0", id: request.id, result: { tools: listed } })) markToolsListed(markerEnv, process.argv, listed.map((tool: any) => tool.name));
     });
     return;

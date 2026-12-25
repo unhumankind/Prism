@@ -9,21 +9,27 @@ import { hostEnv, readDiscovery } from "./personal-server.mjs";
 import { settled } from "./wait.mjs";
 import { defer, removeLast } from "./teardown.mjs";
 
-// A Prism plugin of another release: a copy of this checkout's built plugin whose two manifests name that release, so a test can run a
+// A Prism plugin of another release: a copy of this checkout's built plugin whose manifests name that release, so a test can run a
 // personal server, an MCP relay, a hook relay, or the prism command of that release beside the checkout's own.
 
 export const CHECKOUT = fileURLToPath(new URL("../../../", import.meta.url));
-const COPIED = ["dist", "vendor", "skills", ".claude-plugin", ".codex-plugin"];
+const COPIED = ["dist", "vendor", "skills", ".claude-plugin", ".codex-plugin", ".antigravity-plugin", "mcp_config.json", "hooks.json"];
 
-/** Copies the built plugin into a private folder, names `release` in both manifests, and adds each hook command of `hooks` by name. */
+/** Copies the built plugin into a private folder, names `release` in every manifest, and adds each hook command of `hooks` by name. */
 export async function pluginCopy(context, release, { hooks = {} } = {}) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-release-")));
   removeLast(context, parent);
   const root = path.join(parent, "prism");
   for (const entry of COPIED) {
-    await cp(path.join(CHECKOUT, entry), path.join(root, entry), { recursive: true }).catch((error) => { if (error.code !== "ENOENT") throw error; });
+    await cp(path.join(CHECKOUT, entry), path.join(root, entry), {
+      recursive: true,
+      filter: (source) => {
+        const relative = path.relative(CHECKOUT, source);
+        return !relative.split(path.sep).includes("node_modules") && relative !== path.join("dist", "native");
+      }
+    }).catch((error) => { if (error.code !== "ENOENT") throw error; });
   }
-  for (const manifest of [".claude-plugin", ".codex-plugin"]) {
+  for (const manifest of [".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) {
     const file = path.join(root, manifest, "plugin.json");
     const value = JSON.parse(await readFile(file, "utf8"));
     await writeFile(file, `${JSON.stringify({ ...value, version: release }, null, 2)}\n`);

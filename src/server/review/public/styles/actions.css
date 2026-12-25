@@ -73,6 +73,24 @@
   font-style: italic;
 }
 
+/* Who set a setting, under its label: the setter, then how far that is proven as a muted note. */
+.action-set-by {
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+.action-set-by p {
+  margin: 0;
+  font-size: var(--prism-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.action-set-by .action-set-by-strength {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-xs);
+}
+
 .action-control {
   display: grid;
   align-content: start;

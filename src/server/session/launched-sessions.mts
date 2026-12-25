@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { listInitiatives } from "../workflow/record-store.mjs";
-import { readRoadmap } from "../workflow/roadmap.mjs";
+import { readInitiative } from "../workflow/initiative.mjs";
+import { readRoadmap, readRoadmapRecord } from "../workflow/roadmap.mjs";
 import { readCoordinationState } from "../workflow/state.mjs";
 import { askerResumeOf, checkedCoordinator, hostAvailability, hostDefinition, hostEnvironment, resolveHost, validHostSessionId } from "./launch-hosts.mjs";
 import {
@@ -165,7 +166,7 @@ const RECORDED_CHOICE_INVALID = "The session's recorded model choice is not one 
 export async function startLaunch({ projectRoot, initiative, host, coordinator = null, answeredGate = null, env = process.env }: { projectRoot: string; initiative: string; host: string; coordinator?: unknown; answeredGate?: string | null; env?: NodeJS.ProcessEnv }) {
   if (answeredGate !== null && !ANSWERED_GATE_PATTERN.test(answeredGate)) throw refuse("invalid_gate", "The answered gate is not a gate id that Prism records.");
   const definition = hostDefinition(host, env);
-  if (!definition) throw refuse("unknown_host", `Prism cannot launch ${String(host)}: the hosts are claude-code, codex, and the ACP agents that this computer offers.`);
+  if (!definition) throw refuse("unknown_host", `Prism cannot launch ${String(host)}: the hosts are claude-code, codex, antigravity, and the ACP agents that this computer offers.`);
   const choice = checkedCoordinator(coordinator);
   if (!choice) throw refuse("invalid_choice", INVALID_CHOICE);
   const checkout = await realpath(projectRoot);
@@ -181,6 +182,7 @@ export async function startLaunch({ projectRoot, initiative, host, coordinator =
  */
 export async function startMigrationLaunch({ projectRoot, migrationRun, host, coordinator = null, access = "read-only", env = process.env }: { projectRoot: string; migrationRun: string; host: string; coordinator?: unknown; access?: string; env?: NodeJS.ProcessEnv }) {
   if (!hostDefinition(host)) throw refuse("unknown_host", `Prism cannot launch ${String(host)}: the hosts are claude-code and codex.`);
+  if (host === "antigravity") throw refuse("unknown_host", "Antigravity does not support read-only format migration runs yet.");
   const choice = checkedCoordinator(coordinator);
   if (!choice) throw refuse("invalid_choice", INVALID_CHOICE);
   if (typeof migrationRun !== "string" || !/^run-[0-9a-f]{16}$/.test(migrationRun)) throw refuse("unknown_migration_run", `No format migration run ${String(migrationRun)} exists.`);
@@ -252,9 +254,17 @@ async function installFolders(executable: string) {
   return [...folders];
 }
 
+async function ensureAntigravityReady(host: string, env: NodeJS.ProcessEnv) {
+  if (host !== "antigravity") return;
+  const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+  const plugin = await antigravityPluginStatus(env);
+  if (plugin.state !== "ready") throw refuse("host_unavailable", plugin.reason!);
+}
+
 async function launchSession({ checkout, subject, host, coordinator, access = "full", readRoots = [], answeredGate = null, env }: { checkout: string; subject: LaunchSubject; host: string; coordinator: any; access?: string; readRoots?: string[]; answeredGate?: string | null; env: NodeJS.ProcessEnv }) {
   const resolved = await resolveHost(host, env);
   if (!resolved!.available) throw refuse("host_unavailable", resolved!.reason!);
+  await ensureAntigravityReady(host, env);
   const store = await storeLocation(checkout);
   return withLaunchLock(env, async () => {
     if (await otherRunning(env, { ...subject, store })) throw refuse("launch_running", subjectRunningMessage(subject));
@@ -300,12 +310,12 @@ export async function hostSessionRunning(env: NodeJS.ProcessEnv, hostSessionId: 
 }
 
 /**
- * Resumes the session that asked a gate as a launched session of this machine: a Claude Code or Codex session under its kept id in its
+ * Resumes the session that asked a gate as a launched session of this machine: a Claude Code, Codex, or Antigravity session under its kept id in its
  * kept checkout, whose first run is a resume with the message that the person answered the gate; resume is { gate, initiative, artifact },
  * initiative null for an approval gate that names none. Answers { launch }, its view in state running. The caller confirmed it outside the page.
  */
 export async function startAskerResume({ checkout: kept, host, hostSessionId, resume, env = process.env }: { checkout: string; host: string; hostSessionId: string; resume: unknown; env?: NodeJS.ProcessEnv }) {
-  if (host !== "claude-code" && host !== "codex") throw refuse("unknown_host", `${hostDefinition(host, env)?.label ?? String(host)} does not let Prism resume a session by its id.`);
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity") throw refuse("unknown_host", `${hostDefinition(host, env)?.label ?? String(host)} does not let Prism resume a session by its id.`);
   if (!validHostSessionId(hostSessionId)) throw refuse("no_host_session", "Prism kept no session id for it.");
   const asker = askerResumeOf(resume);
   if (!asker) throw refuse("invalid_gate", "The answered gate is not a gate id that Prism records.");
@@ -313,6 +323,7 @@ export async function startAskerResume({ checkout: kept, host, hostSessionId, re
   if (!checkout) throw refuse("launch_failed", `The checkout ${kept} of the session that asked no longer exists.`);
   const resolved = await resolveHost(host, env);
   if (!resolved!.available) throw refuse("host_unavailable", resolved!.reason!);
+  await ensureAntigravityReady(host, env);
   const store = await storeLocation(checkout);
   return withLaunchLock(env, async () => {
     if (await otherRunning(env, { initiative: asker.initiative, store })) throw refuse("launch_running", runningMessage(asker.initiative!));
@@ -356,6 +367,7 @@ async function resumeLocked(env: NodeJS.ProcessEnv, folder: string, id: string, 
   if (!launchCoordinator(record)) throw refuse("invalid_choice", RECORDED_CHOICE_INVALID);
   const resolved = await resolveHost(record.host, env);
   if (!resolved?.available) throw refuse("host_unavailable", resolved?.reason ?? `Unknown host ${record.host}.`);
+  await ensureAntigravityReady(record.host, env);
   return startRun({ folder, record, env, cause: cause === "gate" ? "gate" : "person" });
 }
 
@@ -381,7 +393,56 @@ export async function resumeRefusal({ id, env = process.env }: { id: string; env
   if (await hostSessionRunning(env, record.hostSessionId, id)) return ASKER_RUNNING;
   if (!launchCoordinator(record)) return RECORDED_CHOICE_INVALID;
   const resolved = await resolveHost(record.host, env);
-  return resolved?.available ? null : resolved?.reason ?? `Unknown host ${record.host}.`;
+  if (!resolved?.available) return resolved?.reason ?? `Unknown host ${record.host}.`;
+  if (record.host === "antigravity") {
+    const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+    const plugin = await antigravityPluginStatus(env);
+    if (plugin.state !== "ready") return plugin.reason;
+  }
+  return null;
+}
+
+// The record of every launched session of this machine whose last run is running, in any record store, most recently launched first.
+async function runningRecords(env: NodeJS.ProcessEnv, now: number) {
+  const records = (await listLaunchRecords(env)).map(({ record }) => record).filter((record: any) => record && launchRunning(record, now));
+  return records.sort((left: any, right: any) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0));
+}
+
+const runningEntry = (record: any) => {
+  const subject = subjectOf(record);
+  return { id: record.id as string, title: (subject.migrationRun ?? subject.initiative ?? record.id) as string, project: String(record.checkout ?? "") };
+};
+
+/**
+ * Every launched session of this machine whose last run is running, in any record store, most recently launched first: its launch id,
+ * its initiative or format migration run, and its checkout.
+ */
+export async function runningLaunches({ env = process.env, now = Date.now() }: { env?: NodeJS.ProcessEnv; now?: number } = {}) {
+  return (await runningRecords(env, now)).map(runningEntry);
+}
+
+// The initiative's title as the checkout's roadmap or its own record names it, or null.
+async function recordedTitle(checkout: string, initiative: string) {
+  if (!(await stat(checkout).then((info) => info.isDirectory(), () => false))) return null;
+  const roadmap: any = await readRoadmapRecord(checkout).catch(() => null);
+  const listed = roadmap?.record?.initiatives?.find((item: any) => item?.id === initiative)?.title;
+  if (typeof listed === "string" && listed) return listed;
+  const slices = (await readInitiative(checkout, initiative).catch(() => null))?.loaded?.record?.slices ?? {};
+  const root: any = Object.values(slices).find((slice: any) => slice?.parent === null);
+  return typeof root?.title === "string" && root.title ? root.title : null;
+}
+
+/**
+ * The running sessions as runningLaunches lists them, for a person to read: each with its initiative's title when its checkout's record
+ * names it, its host's label, and when its last run started.
+ */
+export async function runningSessions({ env = process.env, now = Date.now() }: { env?: NodeJS.ProcessEnv; now?: number } = {}) {
+  return Promise.all((await runningRecords(env, now)).map(async (record: any) => {
+    const entry = runningEntry(record);
+    const { initiative, migrationRun } = subjectOf(record);
+    const title = migrationRun === null && initiative !== null ? await recordedTitle(entry.project, initiative) : null;
+    return { ...entry, title: title ?? entry.title, host: hostDefinition(record.host, env)?.label ?? String(record.host), startedAt: record.runs.at(-1).startedAt as string };
+  }));
 }
 
 /** How the last run of a launch stands: "none", "running", "lost", or "ended", or null for an id that names no launch folder. */
@@ -414,6 +475,12 @@ export async function launchEndReason({ id, env = process.env }: any) {
   return view.reason ?? (view.state === "stopped" ? `${view.hostLabel} was stopped.` : `${view.hostLabel} ended with ${exit}.`);
 }
 
+/** Whether a launch with a valid id is no longer held on this machine, as after its folder was cleaned up once it ended. */
+export async function launchGone({ id, env = process.env }: any) {
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return false;
+  return !(await readLaunchRecord(launchFolder(env, id)));
+}
+
 /** Whether a session of the format migration run, in the record store of projectRoot, runs on this machine. */
 export async function migrationRunRunning({ projectRoot, migrationRun, env = process.env }: any) {
   const store = await storeLocation(await realpath(projectRoot));
@@ -431,6 +498,26 @@ async function launchOf(env: NodeJS.ProcessEnv, id: string, { projectRoot, initi
   if (!record || record.initiative !== initiative) return null;
   if (record.store !== (await storeLocation(await realpath(projectRoot)))) return null;
   return { folder, record };
+}
+
+/**
+ * Which gate the launch that env.PRISM_LAUNCH names continues on this machine: { kind: "new-session", gate, initiative } for a launch
+ * started for an answered gate, { kind: "resume", gate, initiative } for a resumed asker of a gate, and null for any other launch or none.
+ */
+export async function launchContinues(env: NodeJS.ProcessEnv = process.env): Promise<{ kind: "new-session" | "resume"; gate: string; initiative: string | null } | null> {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record) return null;
+    const initiative = typeof record.initiative === "string" ? record.initiative : null;
+    if (typeof record.answeredGate === "string" && record.answeredGate) return { kind: "new-session", gate: record.answeredGate, initiative };
+    const asker = askerResumeOf(record.askerResume);
+    if (asker?.gate) return { kind: "resume", gate: asker.gate, initiative: asker.initiative ?? initiative };
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -558,23 +645,23 @@ export async function withdrawRunQuestions({ id, env = process.env }: { id: stri
 }
 
 /**
- * Resolves the unanswered no-result gate of each Claude Code or Codex launch on this machine whose host session id is sessionId, as
+ * Resolves the unanswered no-result gate of each Claude Code, Codex, or Antigravity launch on this machine whose host session id is sessionId, as
  * when that session starts again in a terminal; it changes nothing for any other session. Answers whether such a launch exists.
  */
 export async function withdrawSessionQuestions({ sessionId, env = process.env }: { sessionId: string; env?: NodeJS.ProcessEnv }) {
   if (!validHostSessionId(sessionId)) return false;
   let found = false;
   for (const { folder, record } of await listLaunchRecords(env)) {
-    if (!record || (record.host !== "claude-code" && record.host !== "codex") || record.hostSessionId !== sessionId) continue;
+    if (!record || (record.host !== "claude-code" && record.host !== "codex" && record.host !== "antigravity") || record.hostSessionId !== sessionId) continue;
     found = true;
     await withdrawNoResultGates(folder, record, RUNS_AGAIN);
   }
   return found;
 }
 
-// Records the no-result gate of a Claude Code or Codex launch as asked by its host session, so Prism's gate delivery gives that session the answer.
+// Records the no-result gate of a Claude Code, Codex, or Antigravity launch as asked by its host session, so Prism's gate delivery gives that session the answer.
 async function rememberHostGate(record: any, gate: string, env: NodeJS.ProcessEnv) {
-  if ((record.host !== "claude-code" && record.host !== "codex") || !validHostSessionId(record.hostSessionId)) return;
+  if ((record.host !== "claude-code" && record.host !== "codex" && record.host !== "antigravity") || !validHostSessionId(record.hostSessionId)) return;
   const { noticeDirectory, rememberAskedGates } = await import("../workflow/change-notices.mjs");
   const { holderOf } = await import("../workflow/slice-claims.mjs");
   await rememberAskedGates({ projectRoot: record.checkout, initiative: record.initiative, gateIds: [gate], session: holderOf(record.hostSessionId), directory: noticeDirectory(env) }).catch(() => {});
@@ -804,7 +891,12 @@ async function pageViewer(projectRoot: string, at: number) {
     // That supervisor marked its result check before it recorded the end, and its result before it exited, so marks read before the end
     // may hold neither: they are read again after the record, and the ended run never shows as finished before Prism checked its result.
     if (current !== record) read = await factsOf(folder, current);
-    return launchView(current, { now: at, ...read });
+    const view = launchView(current, { now: at, ...read });
+    // A check mark read just before its supervisor recorded the run's result and exited names a process that is gone by the time the view
+    // asks whether it lives, so the run would show as finished; the marks are read once more, and then hold the result the supervisor recorded.
+    const token = current.runs.at(-1)?.token;
+    if (view.state === "finished" && read.results.checks.some((check: any) => check.run === token)) return launchView(current, { now: at, ...(await factsOf(folder, current)) });
+    return view;
   };
   return { checkout, store, viewOf };
 }

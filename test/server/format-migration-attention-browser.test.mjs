@@ -7,7 +7,7 @@ import { CONFORMING, PATHS, REQUIREMENT } from "./fixtures/artifact-formats.mjs"
 import { AUDIT, AUDIT_SOURCE, auditContent, auditProposal, readRun, runCheckout, runFor, runStore } from "./fixtures/format-migration-runs.mjs";
 import { launch, openPage, skip as noBrowser, waitForView } from "./fixtures/kit-browser.mjs";
 import { startActionReview } from "./fixtures/review-actions.mjs";
-import { pause } from "./fixtures/wait.mjs";
+import { pause, repainted } from "./fixtures/wait.mjs";
 
 // Where a format migration run shows in the review app besides its files' pages: each group of linked migrations that asks or failed is an Attention item
 // that lists its files and says what happens to them, a failed group's sheet and its file's format finding offer the rerun, a migrated file says that Prism migrated it,
@@ -90,6 +90,11 @@ test("a failed group's sheet ends with the rerun, lists by its time among the qu
     assert.equal((await call("fail_migration_run", { run: id, reason: "The section numbers are ambiguous." })).refused, false);
     return { run: id };
   });
+  // Actionability puts Needs your answer above Problems & blockers; switch to Newest first to verify timestamp ordering.
+  await page.locator('[data-attention-group] prism-button').click();
+  await page.locator('prism-menu[open] prism-menu-item[value="none"]').click();
+  await page.locator('prism-inbox[label="Open items"]').waitFor();
+  await repainted(page);
   const titles = await page.locator("prism-inbox-item").allInnerTexts();
   const failedAt = titles.findIndex((text) => text.includes("failed"));
   const questionAt = titles.findIndex((text) => text.includes("Keep the old export layout?"));

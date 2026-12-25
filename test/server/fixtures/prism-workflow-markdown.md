@@ -16,7 +16,7 @@
 - Product strategy: n/a
 
 ## Workspace
-- Store: https://github.com/RumyantsevMichael/prism-state.git
+- Store: https://github.com/unhumankind/prism-state.git
 - Repository: prism
 
 ## Stack

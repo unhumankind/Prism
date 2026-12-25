@@ -1,6 +1,6 @@
 # Contributing to prism
 
-prism is a Claude Code and Codex plugin whose workflow behavior is almost entirely prompts.
+prism is a Claude Code, Codex, and Antigravity plugin whose workflow behavior is almost entirely prompts.
 It also includes a Node.js MCP review server and a vendored browser renderer.
 A change to Markdown changes agent behavior at task time.
 
@@ -12,11 +12,11 @@ The rest of this file is the maintainer's manual for working in the repository, 
 
 ### Propose before you build
 
-A feature or a change in behavior starts as a [proposal issue](https://github.com/RumyantsevMichael/Prism/issues/new?template=proposal.yml).
+A feature or a change in behavior starts as a [proposal issue](https://github.com/unhumankind/Prism/issues/new?template=proposal.yml).
 Do not open a pull request for it until the maintainer has accepted the proposal by adding the `accepted` label.
 An accepted proposal is designed through Prism's own workflow, and the pull request then implements that design.
 A feature pull request without an accepted proposal is closed.
-Bug fixes, documentation fixes, and typo fixes can come straight in as pull requests, and a [bug report](https://github.com/RumyantsevMichael/Prism/issues/new?template=bug.yml) first is welcome.
+Bug fixes, documentation fixes, and typo fixes can come straight in as pull requests, and a [bug report](https://github.com/unhumankind/Prism/issues/new?template=bug.yml) first is welcome.
 
 ### Sign off every commit
 
@@ -52,6 +52,8 @@ The maintainer's own pull requests and bot pull requests are exempt, because the
   marketplace.json   # Claude marketplace
 .codex-plugin/
   plugin.json        # Codex plugin manifest
+.antigravity-plugin/
+  plugin.json        # Antigravity plugin manifest
 .agents/plugins/
   marketplace.json   # Codex marketplace
 .agents/skills/      # skills for developing Prism itself, linked from .claude/skills/
@@ -66,23 +68,33 @@ src/                 # editable server, native helper, and hook sources
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
   hooks/             # session hook entry points
+desktop/             # the desktop app's Cargo workspace
+  core/              # the shell's policy and behavior, a crate with no window and no process
+  app/               # the Tauri app, glue around core that draws the window, tray item, and notifications
+  licenses/          # license texts of crates whose packages carry none
+  package.json       # the pinned Tauri CLI
 dist/                # generated runtime and browser assets, same layout as src/; built, not committed
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
 vendor/plantuml/     # pinned MIT PlantUML browser runtime
-.claude-mcp.json     # Claude MCP server definition
-.codex-mcp.json      # native Codex MCP server definition
+.claude-mcp.json     # Claude MCP server definition (scoped to wait_for_user_gate and verify_slice)
+.codex-mcp.json      # native Codex MCP server definition (full tool set)
+mcp_config.json      # Antigravity MCP server definition (scoped to wait_for_user_gate and verify_slice)
+hooks.json           # Antigravity protojson hooks configuration
 ```
 
 Only the Claude manifests live in `.claude-plugin/`.
 Only the Codex manifest lives in `.codex-plugin/`.
+Only the Antigravity manifest lives in `.antigravity-plugin/`.
 Shared components such as `skills/`, `hooks/`, and assets stay at the repository root.
-Putting a shared component inside either manifest directory breaks one or both packages.
+Putting a shared component inside any manifest directory breaks one or more packages.
 Do not name the Claude MCP definition `.mcp.json`.
 Claude Code also reads a root `.mcp.json` as project config when a session runs in this repository.
 That project server has no `${CLAUDE_PLUGIN_ROOT}` value, so it fails to start.
 Do not add a root `bin/` folder.
 Claude Code puts every file in it on the Bash tool's `PATH`, and claude.ai and Cowork refuse a plugin that has one, so every command the plugin runs is a file under `dist/` that its caller runs by path.
+Keep every tracked path at 100 characters or fewer; `npm run check:path-lengths` enforces it in the `static-checks` job.
+Codex installs the plugin on Windows by cloning `main` before it moves to the pinned tag, and Windows refuses a full path over 260 characters, which a deep repository path plus Codex's staging folder passes.
 
 ### Requirements, ADRs, and plans
 
@@ -127,6 +139,31 @@ It copies rather than links, because Claude Code does not run the hooks of a plu
 After package changes, run it again, then run `codex plugin add prism@prism` again and restart Codex.
 Codex `0.147.0` or later is required.
 
+Load the working tree into Antigravity from a built checkout:
+
+```bash
+agy plugin validate . --json
+agy plugin install path/to/prism
+```
+
+Run `agy plugin install` again after changing `dist/`, `skills/`, `mcp_config.json`, or `hooks.json` so Antigravity picks up the updated copy.
+
+### The desktop app
+
+The desktop app is a Tauri shell in `desktop/` that runs the built server on the native runtime's Node.js, and [its user guide](docs/user-guide/desktop-app.md) lists what each platform needs to build it.
+Besides the packages above, install the pinned Tauri CLI, then build the download of the machine you are on into `dist/desktop/`, a `.dmg` on macOS, an installer on Windows, and the `.deb` alone on Linux:
+
+```bash
+npm ci --prefix desktop --ignore-scripts
+npm run build:desktop                       # or: npm run build:desktop -- --out <dir>
+```
+
+`scripts/build-desktop.mjs` checks the toolchain and that `dist/` is fresh, stages the release package's entries, Node.js, and the license texts under `desktop/app/resources/`, runs Tauri, and lists what it wrote in `downloads.json`.
+The app's version is the one in the plugin manifests, so nothing under `desktop/` carries a version of its own.
+Keep every decision in `desktop/core`, where `cargo test` reaches it without a window system, and keep `desktop/app` to turning platform events into its events and its effects into Tauri calls.
+Start a test build with its own `HOME`, because the app asks the Prism server of your sessions to close and takes its place.
+A server with a harness on its `PATH` can also start a real session by itself, such as a format migration of a project it lists, so keep harnesses out of that `PATH`.
+
 ## Validation
 
 ```bash
@@ -143,13 +180,14 @@ Run both checks before opening a pull request.
 CI then calls a Prism record tool through real Claude Code and Codex CLIs, with a remote record store, and needs no model or API key:
 
 ```bash
-node scripts/host-smoke.mjs            # every check; pass claude, codex, or codex-turn for one
+node scripts/host-smoke.mjs            # every check; pass claude, codex, codex-turn, or antigravity
 ```
 
-Codex calls the tool through its app server, and Claude Code runs one print-mode turn against a scripted local Messages API.
+Codex calls the tool through its app server MCP tool, and Claude Code runs one print-mode turn against a scripted local Messages API that verifies its two-tool MCP exposure (`wait_for_user_gate` and `verify_slice`) and runs `prism get_roadmap` through Bash.
 The `codex-turn` check runs one `codex exec` turn of a code-mode model against a scripted local Responses API, after trusting Prism's hooks with the hashes that the app server's `hooks/list` reports.
 It proves that the hooks run, that the first Prism call in a session resolves capacity, and that a Prism call naming an initiative is linked to that initiative's run cost.
 It runs on the latest Codex, which CI installs beside the oldest supported one and passes as `CODEX_BIN`, so a Codex release that breaks Prism fails CI.
+The optional `antigravity` smoke check validates `.antigravity-plugin/plugin.json`, installs the plugin into an isolated `ANTIGRAVITY_CONFIG_DIR`, confirms `agy plugin list --json`, and verifies `agy acp` `initialize` using `AGY_BIN` when available.
 A host that runs past three minutes, or that exits while a process it started still holds the host's output open, fails its check with the host's output, the processes still running, and the personal server's log.
 Codex names Prism's tools `mcp__prism_review__<tool>`, with an underscore, in hook inputs and in a code-mode script.
 Codex gives a plugin's MCP server only a few basic environment variables and no plugin data directory, so forward any other variable the server reads through `env_vars` in `.codex-mcp.json`.
@@ -159,6 +197,9 @@ Run the review-server tests after a server or UI change:
 ```bash
 npm test
 ```
+
+Run `npm run test:unit` to run only the fast in-memory server unit tests without starting servers, browsers, or temporary repositories.
+Both `npm test` and `npm run test:unit` run `scripts/check-dist-fresh.mjs` first so stale `dist/` output fails fast before tests start, and setting `PRISM_SKIP_DIST_CHECK=1` bypasses that check when needed.
 
 The review app's browser tests run the real review page in Chromium through an installed Playwright, local or global, and skip with an install hint when there is none.
 CI installs `playwright@1.63.0` and Chromium and sets `PRISM_REQUIRE_BROWSER=1`, under which a missing browser fails the run instead of skipping the browser tests.
@@ -170,24 +211,27 @@ npx playwright install chromium
 PRISM_REQUIRE_BROWSER=1 npm test
 ```
 
+Agents follow the [`ci-workflows`](.agents/skills/ci-workflows/SKILL.md) skill before renaming or changing workflows under `.github/workflows/`, and people follow the same conventions.
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard and timing job passed.
-CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest Validate run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
+That limit counts files, so a test file never checks pages in several browsers at once; split a long check into files instead, as the layout check is.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, desktop, static-check, and smoke job passed.
+CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest `CI` run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
-A push to `main`, the nightly Validate run, and a release run test everything, but a pull request leaves out tests that `main` still covers within a day, so its run stays short.
+A push to `main`, the nightly `CI` run, and a release run test everything, but a pull request leaves out tests that `main` still covers within a day, so its run stays short.
 On Windows a pull request runs no browser test file, which is any test file that reaches `test/server/fixtures/kit-browser.mjs` through its imports, because Linux checks the same pages on every pull request.
-On Linux it runs the files that check the whole review app at once, the layout check and the mockup comparisons named in `UI_SWEEP_FILES` in `scripts/test-shard.mjs`, only when it changes a path in `UI_PATHS` in `scripts/test-selection.mjs`, such as the review app's code, the demo and mockups, or the test fixtures.
+On Linux it skips browser files as well as the whole-app sweep checks when every changed path matches `NON_BROWSER_SAFE_PATHS` in `scripts/test-selection.mjs`, covering only non-runtime documentation, skills, legal notices, and issue or pull request templates.
+Otherwise on Linux it runs the files that check the whole review app at once, the layout check and the mockup comparisons named in `UI_SWEEP_FILES` in `scripts/test-shard.mjs`, only when it changes a path in `UI_PATHS` in `scripts/test-selection.mjs`, such as the review app's code, the demo and mockups, or the test fixtures.
 Add a new whole-app check to `UI_SWEEP_FILES`, and a path that such a check reads to `UI_PATHS`.
 A test file that the pull request adds or edits runs on both systems whatever is left out, so a new or changed browser test meets Windows before it merges.
 The model-turn smoke test on the latest Codex runs only in the nightly and release runs, since its failures come from Codex releases rather than from a pull request.
 A browser failure on Windows in a file the pull request did not touch, or a failed whole-app check, therefore can show first on `main` or in the nightly run, which `Report main failures` records like any failure on `main`.
 Leave out the same files locally with `--skip browser`, `--skip ui-sweep`, or both, and keep some of them with `--keep`, as in `node scripts/test-shard.mjs --shard 2/8 --skip browser,ui-sweep --keep my-page-browser.test.mjs --list`.
-When Validate fails on main, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
+When `CI` or `Mac checks` fails on `main`, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
-Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a Validate attempt during the last seven days on a commit that later passed Validate, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
+Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a `CI` attempt during the last seven days on a commit that later passed `CI`, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
 Run it by hand with `node scripts/flake-log.mjs --days 7 --dry-run`, which prints the issue body instead of writing it.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
 Run one shard locally the way CI does, or list its files:
@@ -198,12 +242,38 @@ node scripts/test-shard.mjs --shard 2/4 --list
 ```
 
 A test file that asserts a wall-clock bound of the app, such as a file opening within 500 milliseconds, runs in no shard.
-CI's `timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
+CI's `Timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
 Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them locally the way CI does:
 
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
+
+A test file that needs the desktop app's toolchain runs in no shard either.
+CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit, the Rust toolchain, the Tauri CLI, and the GTK and WebKitGTK development packages, and runs only those files, and `ci-gate` waits for it.
+One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux, and another builds the `.deb` and checks the server inside.
+Name such a file in `DESKTOP_FILES` in `scripts/test-shard.mjs`, in the same change as the code it tests.
+The job sets `PRISM_REQUIRE_DESKTOP=1`, under which a missing browser or toolchain fails the run instead of skipping its tests.
+Run the desktop files locally the way CI does; on macOS and Windows leave out `--with-deps`:
+
+```bash
+npm install -g playwright@1.63.0
+npx playwright install --with-deps webkit
+npm ci --prefix desktop --ignore-scripts
+PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=2400000
+node scripts/test-shard.mjs --desktop --list
+```
+
+While you change the desktop shell's crate, `cargo test --manifest-path desktop/Cargo.toml` runs its own tests, which need only the Rust toolchain.
+
+### Checks on a real Mac
+
+Most of CI runs on Linux and Windows, because GitHub is often short of Apple silicon Macs and cancels a job that gets none within about 15 minutes.
+`Mac checks` (`mac-checks.yml`) tests the native runtime on a Mac, builds the desktop app there, opens it from its `.dmg`, reads the review app's first page in its window, and asks it to quit.
+It runs on an Intel Mac for a pull request that changes the desktop app or the native runtime, and on an Apple silicon Mac every night on `main`.
+Its `desktop-mac-screenshot` artifact shows that window.
+A release adds one Apple silicon and one Intel job, which [Cutting a release](#cutting-a-release) describes.
+No check clicks the app's menu bar item or its notifications, or logs out of the Mac, so try those by hand when you change them.
 
 The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
 The run writes the table of the system it runs on: run the first command on Linux, and the second on Windows, with the concurrency that CI uses there.
@@ -223,7 +293,7 @@ A test waits for the event or state it checks, never for a fixed time, because a
 - `pause(ms, reason)` is the only fixed pause, for a check that something does not happen or a time the test itself is about, and its reason says why nothing can be awaited.
 
 Prefer an event the code already gives, such as a locator's `waitFor`, a response, or a pushed event, and add one to the code where that is cheap.
-`npm run check:test-waits` fails on `waitForTimeout` and on a fixed sleep directly followed by an assertion, and the `checks` job runs it.
+`npm run check:test-waits` fails on `waitForTimeout` and on a fixed sleep directly followed by an assertion, and the `static-checks` job runs it.
 It also counts every other sleep in `test/`, such as a file's own `delay` helper or a Promise around `setTimeout`, against `scripts/test-waits-known.json`.
 A file may not gain a sleep over its known number.
 When a change removes one, `npm run check:test-waits -- --update` lowers the number, and the check fails until it does, so the list only shrinks.
@@ -246,6 +316,63 @@ So a read for each record or file costs one message to that process instead of o
 A new process takes several milliseconds, and on Windows far longer.
 Every other command starts its own process, so prefer one batched command, such as `diff-tree --stdin`, over one command for each item.
 Windows refuses to remove or rename a folder that a running process holds, so there a reader answers only the reads made in one turn of the event loop and exits before it returns their answers.
+
+### Reading and writing the store
+
+Server code reads and writes the files of a record store's clone only through the store read layer, `storeReads(base)` in `src/server/workflow/store-reads.mts`.
+The layer keeps, in memory only, a revision of each store, the bytes and versions of the files it read, the folder checks on their paths, and values derived from them.
+Every Prism process on the machine shares the clone, so the revision also moves when another process writes there or syncs it: each `write`, `remove`, and `changed` replaces a write token outside the store, and the layer compares a stamp of that token and of the store's HEAD at most once per read scope, by `lstat` alone, before it answers.
+`current()` answers the revision after that check, and a HEAD that another process moved drops the entries of the paths Git lists as changed since the HEAD the layer last saw, or every entry when Git cannot list them.
+The layer reads the commit that HEAD names from the branch's loose ref file, through the same bounded read that it uses for Git's `HEAD` file: a regular file of at most 4096 bytes, opened without following a link or blocking, and taken only when it holds one object id of 40 or 64 lowercase hexadecimal characters.
+It asks Git for HEAD only when the branch's ref is packed or kept in a reftable, when that file is anything else, or when HEAD is detached.
+`file(relative, max)` answers a file it already read without opening it again, while a look at the file itself, which never follows a link, finds the file it read, and gives each caller a copy of the bytes.
+`write(relative, bytes)` and `remove(relative)` change a file and move the store to a new revision, and `changed(relatives)` does the same for a change made another way.
+An atomic write through `writeAtomically` to a file of a known store, and each sync that moves the store's HEAD, tell the layer the paths that changed, and a sync whose changes Git cannot list drops everything the layer kept of that store.
+Preparing a clone for syncing at a process's first record access, by its line-ending migration and its adoption, moves no HEAD, so it tells the layer only the paths it rewrote or removed, and the layer keeps every other entry and the HEAD it last saw.
+`derived(key, compute)` keeps one value per key per revision, so a scan or parse over many store files, such as a note or link scan, runs once until the next write or sync.
+Put every input of a derived value that does not come from the store, such as the checkout's configured paths, into its key.
+`shared(key, compute)` gives identical computations in flight one result, and the review server shares identical GET requests through it.
+A hand edit of a file in the clone shows after the next sync that changes the file, or after the server restarts.
+Git's own data under `.git/` and the sync's state under `.prism-sync/` stay outside the layer, and so does the Git work of `src/server/workflow/record-store-sync.mts`.
+`npm run check:store-access` keeps code from reading the store around the layer, and the `static-checks` job runs it.
+It scans the `.mts` files under `src/server`, leaving out `store-reads.mts` and `record-store-sync.mts`.
+In `record-store.mts`, in `store-artifacts.mts`, and in each module that imports `recordStoreOf`, `seenScopes`, `storeSyncBase`, `resolveRecordFile`, `resolveArtifactFile`, `resolveStatusFile`, `resolveLedgerFile`, or `statusFileResolver`, it counts each call of a function imported from `node:fs` or `node:fs/promises`, leaving out comments and string literals.
+`scripts/store-access-known.json` maps each module that still makes such calls to its known count.
+A module that is not in the list fails with one `<path>:<line>: <function>` line per call, and a module above its count fails with `<path>: <n> store file calls, <known> known`.
+A module below its count fails too, until `npm run check:store-access -- --update` lowers the count, and `--update` never raises one, so the list only shrinks.
+`--root <dir>` checks another source tree against its own `scripts/store-access-known.json`.
+
+### Store read performance
+
+`npm run check:store-read-performance` measures the personal server's store read budgets, and `npm test` never runs it, because it takes minutes.
+It generates a synced store of 5,000 files, 2,000 of them run records, on one clone of a local remote, and runs the personal server in a child process on a second clone, counting the store files the server opens.
+While a review page polls as an open tab does, the first clone changes a slice document and records a run each sync interval, and both clones sync.
+It measures these budgets:
+
+| Budget | Limit | What it measures |
+| --- | --- | --- |
+| `idle-cpu-percent` | 5 | The server's CPU use, in percent of one core, over the whole idle window. |
+| `warm-page-ms` | 1000 | An item page while no sync has changed records since the last page. |
+| `synced-page-ms` | 3000 | The first item page after a sync that changed records. |
+| `warm-action-ms` | 1000 | An approval answer while no sync has changed records since the last page. |
+| `synced-action-ms` | 3000 | The first approval answer after a sync that changed records. |
+| `sync-file-reads` | 0 | The store files that the page right after a sync opens beyond those the sync changed, the most of any run. |
+
+Each time is the median of its runs.
+The check prints one `<name> measured <value> budget <limit> ok` or `... over` line per budget, then `over budget: <names>` and exits 1 when a value is above its budget, and exits 2 when it cannot measure.
+When `GITHUB_STEP_SUMMARY` names a file, it appends a table of the budgets and one of every run's measurements.
+
+Run it by hand with smaller sizes and shorter windows while you work, and with a budget file of your own to try a limit:
+
+```bash
+npm run check:store-read-performance -- --files 500 --run-records 200 --idle-seconds 20 --sync-seconds 5 --runs 3
+npm run check:store-read-performance -- --budgets '{"warm-page-ms": 500}'
+npm run check:store-read-performance -- --print-defaults
+```
+
+`--budgets` takes a JSON object, or a file that holds one, and overrides the default budgets by name.
+The `Store read performance` workflow, `.github/workflows/store-read-performance.yml`, runs the check daily and when a maintainer starts it from the Actions tab, and no push or pull request runs it.
+A failed scheduled run opens the one open issue labelled `store-read-performance`, or comments on it, naming each passed budget with its measured value and linking the run.
 
 ### Review app design values
 
@@ -292,7 +419,7 @@ The review demo scripts and the test command use the same `PATH`.
 The seed builds a temporary project whose roadmap, initiative records, verification run, review ledger, coordination state, recorded user gates, and evidence come from the real MCP tools.
 The project is a Git repository, so the browser also lists its source files.
 The browser opens on Attention, which lists the recorded user gates, and the rail's Work place groups the initiatives being worked on by state, lists a few unfinished slices of each, and expands an initiative whose page or slice is open or that has a slice in progress or claimed.
-Answering a gate on Attention records the answer in the initiative's coordination state, and the `deliver-gate-answers` prompt hook passes answered gates to the agent with the next user message until the agent resolves them.
+Answering a gate on Attention records the answer in the initiative's coordination state, and the `deliver-gate-answers` prompt hook passes each answered gate to the agent once, with the next user message, after which Prism closes the gate as taken by that session.
 The same hook runs when a session resumes and lists every open gate, so the resumed agent waits on its unanswered gates again.
 In Claude Code the `wait_for_user_gate` tool also returns the answer: Claude Code moves the call to the background after about two minutes (`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`), its result wakes the idle session, and progress notifications every minute keep the stdio idle window (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`) from cancelling it.
 In Codex, which does not move tool calls to the background, a call that carries the Codex session id in its `_meta` records a wait request in the review app folder and returns `deferred`, and the `wait-for-gate-answers` Stop hook of that session takes the request and waits up to 55 minutes, then blocks the stop with the answers so the turn continues.
@@ -329,6 +456,7 @@ node scripts/review-demo/mockup-compare.mjs --out /tmp/mockup-compare
 
 It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/`, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open and the Agents page showing Archived with one session's details open, and, from the agent-facts pictures in `scripts/review-demo/mockups/agent-facts/`, the Agents page that names each agent by its own name and links its work item) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
 Its harness setup scenes, from `settings-harnesses` to `update-toast`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/harness-setup/` of the Harnesses section, the Settings button advising a change, Settings opened by that advice, and the update toast, and answer the page's harness routes in the browser, so no harness program runs and no harness changes.
+Its desktop app scenes, `desktop-settings`, `desktop-notify`, and `desktop-quit`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/desktop-app/` of the Desktop app section of Settings, the Notifications row, and the quit dialog, and answer the routes of a server that the desktop app started in the browser, so no desktop app runs and nothing quits.
 `--scenes`, `--widths`, `--themes`, and `--densities` narrow the run.
 Read every pair: the layout check finds broken layouts, but only this comparison shows a screen that works and still looks nothing like the design.
 Differences that come from the demo's data, or from mockup content that is deliberately out of scope, are expected; name them in the pull request.
@@ -377,7 +505,8 @@ Shared source unit, index, and worker message types live in `src/server/reposito
 Edit runtime sources under `src/`, then regenerate the complete runtime tree under `dist/`.
 The build compiles TypeScript and copies the remaining JavaScript, browser assets, and runtime registries.
 `dist/` is ignored, so commit only the sources.
-CI builds `dist/` in every job that runs the plugin, and each release package ships the generated JavaScript, so users do not need a TypeScript compiler.
+CI builds `dist/` once in the `build-dist` job to share with downstream test and smoke jobs (and in the `static-checks` job), and each release package ships the generated JavaScript, so users do not need a TypeScript compiler.
+CI shards also cache Playwright Chromium and install Playwright only when `scripts/test-shard.mjs --has-browser` reports that the shard will run browser tests.
 
 ```bash
 npm ci --prefix src/native-runtime --ignore-scripts
@@ -405,7 +534,8 @@ ONNX Runtime stays pinned to `1.22.0` because the `1.30.0` package omits the Int
 `src/native-runtime/.npmrc` sets `install-links=true`, so npm copies the stub into `node_modules` instead of linking it, and the runtime archive contains a real directory.
 The smoke tests run the packaged Node helper without external executables.
 The MCP smoke test also checks native estimates, offline reuse, responsive discovery, and source changes.
-The release workflow builds and tests all five target platforms for the release pull request, and publishes nothing then.
+Packing compiles nothing for a machine, so CI packs both macOS archives on Linux, from the packages that `npm ci --os=darwin --cpu=arm64` (or `x64`) installs, with `node scripts/build-native-runtime.mjs --platform darwin-arm64` (or `darwin-x64`).
+The release workflow packs all five target platforms for the release pull request, tests the Linux and Windows ones, and publishes nothing then.
 After the merge it rebuilds the bundles from the release tag and uploads them, with the pinned model files, as assets of that release.
 Each release's package carries a manifest that names those assets, and its `modelMirror` points the runtime at the model files before it falls back to Hugging Face.
 No separate runtime release, publication branch, or manual manifest copy is involved.
@@ -414,7 +544,7 @@ An empty bundle manifest leaves semantic preparation unavailable and preserves l
 Use a host-owned `PRISM_NATIVE_ASSET_MANIFEST` path for local archive tests.
 Project files cannot select that manifest.
 
-Before a release becomes stable, CI runs the package's default manifest on all five platforms against the public assets.
+Before a release becomes stable, CI runs the package's default manifest on all five platforms, two of them Macs, against the public assets.
 Those checks include semantic discovery, retained receipts, and managed-addition readiness without a manifest override.
 Run `node scripts/native-build/mcp-smoke.mjs --default` to verify the manifest on `main` locally.
 
@@ -436,11 +566,30 @@ A development-only dependency, used only by tests, build scripts, linters, or CI
 | No license, unknown, or custom terms | Not allowed until the maintainer approves it |
 
 A package with a choice of licenses, such as `(MIT OR GPL-3.0)`, is used under the allowed one.
-`npm run check:licenses` enforces this table on every package in the npm lockfiles, and CI runs it.
+`npm run check:licenses` enforces this table on every package in the npm lockfiles and every crate in the Cargo lockfiles, and CI runs it.
 It treats every package that is not development-only as shipped, including optional platform packages.
 [`scripts/dependency-licenses.json`](scripts/dependency-licenses.json) holds the exact lists the check uses, so change it together with this table.
-An exception the maintainer approves goes under `approved` in that file, keyed by package name with the reason as its value.
-Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build collects.
+Its `lockfiles` lists the npm lockfiles, and its `cargoLockfiles` lists the Cargo lockfiles, whose crates all count as shipped apart from the workspace's own.
+A Cargo lockfile names no licenses, so the check takes each crate's license from [`scripts/cargo-licenses.json`](scripts/cargo-licenses.json) and fails on a crate that the file does not name.
+After a change to a Cargo lockfile, record the licenses again, which needs `cargo`, and commit the file with the lockfile:
+
+```bash
+node scripts/check-dependency-licenses.mjs --record-cargo
+```
+
+An exception the maintainer approves goes under `approved` in `scripts/dependency-licenses.json`, keyed by package or crate name with the reason as its value.
+A license the maintainer approves for every crate goes under `approvedLicenses`, keyed by its SPDX identifier.
+Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build or the desktop build collects.
+The desktop build takes each crate's text from the crate, and fails on a crate that carries none until `desktop/licenses/` holds the text from its repository, unless the crate offers Apache-2.0.
+
+### Approved exceptions
+
+The maintainer approved these exceptions for the desktop app on 2026-12-09:
+
+- The crates `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`, and `option-ext`, under MPL-2.0, which Tauri compiles into the app unmodified.
+- The license `Unicode-3.0`, a permissive data license, for any crate.
+- The GTK and WebKitGTK libraries, under LGPL, as separate, unmodified shared libraries that users can replace.
+  The maintainer approved this one for an AppImage, and no download uses it while Linux ships the `.deb` alone.
 
 ## Writing skills
 
@@ -520,6 +669,17 @@ GitHub copies the pull request title into the body of a merge commit, so release
 The squash commit's subject is the pull request title, so write that title as a Conventional Commit.
 Release-please also reads each Conventional Commit line in the squash commit's body as its own entry, so keep only the lines that name separate changes worth listing.
 
+## Previewing a pull request
+
+Label a pull request of this repository `preview` to get a package of its head that installs beside the stable plugin.
+The `Preview` workflow builds the package with the release's own script, names it `<latest release>-pr.<number>.<build>`, and commits it to the branch `preview/pr-<number>`, which every push to the pull request moves.
+Its catalog is named `prism-preview`, so the plugin installs as `prism@prism-preview`, and its `channel.json` names the channel, pull request, and build.
+A pull request that changes the native runtime also gets its bundles on a prerelease tagged `preview-pr-<number>-<build>`; any other preview uses the bundles of the latest release.
+The workflow installs the preview from GitHub in Claude Code and Codex, then sets the `Preview` commit status on the head to its version and commit.
+Closing the pull request deletes the branch and its prereleases.
+Pull requests from forks get no preview, because their token cannot write to this repository.
+Switch to a preview with `node <stable Prism>/dist/server/cli.mjs channel pr <number>` and back with `channel stable`, which keep a preview's server and store clones apart from the stable plugin's, rather than installing `prism@prism-preview` by hand.
+
 ## Cutting a release
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please).
@@ -533,7 +693,7 @@ Anything you want to appear there belongs in a commit subject.
 
 The `Release readiness` status checks the pull request and publishes nothing.
 It refuses a version that is already tagged and a branch that does not contain `main`'s tip.
-It builds and tests the runtime on all five platforms and runs package validation.
+It packs the runtime of all five platforms, tests it on Linux and Windows, and runs package validation.
 It builds the release package and installs it in Claude Code and Codex through a catalog pinned to it, served from a local repository in place of GitHub.
 Wait for `Release readiness` to pass before you merge the release pull request.
 Release-please computes the version from commit prefixes, so the proposed version needs a review.
@@ -547,10 +707,11 @@ Both catalog entries on `main` pin the package tag and its commit, so a push to 
 After the merge, the release workflow publishes in this order, and each step runs only when the steps before it passed:
 
 1. Release-please tags the merge commit `v<version>` and creates a draft GitHub Release.
-2. CI validates the tagged commit, rebuilds the runtime bundles from it on all five platforms, and uploads them and the model files to the draft.
+2. CI validates the tagged commit, rebuilds the runtime bundles of all five platforms from it, and uploads them and the model files to the draft.
 3. CI builds the package with a runtime manifest that names those assets, commits it to the `package` line, and tags it.
-4. On all five platforms, CI installs the package from GitHub in Claude Code and Codex through a catalog pinned to it and calls a Prism tool through each host.
+4. On Linux and Windows, CI installs the package from GitHub in Claude Code and Codex through a catalog pinned to it and calls a Prism tool through each host.
 5. CI makes the Release a prerelease, which makes its assets public without making it the latest Release, and runs the package's default runtime from them on all five platforms.
+   The two Macs, one with Apple silicon and one with Intel, also install the package in both hosts and test the runtime here, so a fault that only a Mac shows appears at this step.
 6. CI makes the Release stable and latest.
 7. CI commits `chore: install <version>` to `main`, which pins both catalog entries to the package and sets `main`'s runtime manifest to the release's.
 

@@ -3,7 +3,7 @@
 // and three initiatives off the roadmap, each with a blocked slice, so more than three initiatives have items.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { editJson, ROOT, writeText } from "./places-browser.mjs";
+import { editJson, ROOT, writeText } from "./review-demo.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
 export const ago = (days) => new Date(Date.now() - days * DAY).toISOString();

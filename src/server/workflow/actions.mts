@@ -15,28 +15,30 @@ import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
-import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
+import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, TAKEN_REASON, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
-import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
-import { NOTE_ID } from "./artifact-paths.mjs";
-import { continueDeliveries } from "./note-deliveries.mjs";
+import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, heldGate, pendingApprovalGates, pendingGateAsked, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { locationArtifact, NOTE_ID, scopeFolder } from "./artifact-paths.mjs";
+import { continueSent, goalRoutes, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
 import { checkSetting, checkTracker } from "./setting-rules.mjs";
-import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
+import { checkoutLabel, hostLabel as machineLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
+import { appendAutonomyEntry, readAutonomyEntries, reviewAppAutonomyEntry, settingResolutionOf } from "./setting-resolutions.mjs";
+import { settingWords, WITHDRAWN_REASON } from "./gate-resolutions.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
-import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
-import { claimContinuation, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
-import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
+import { claudeAccountId, signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
+import { claimContinuation, continuationView, deliveryContinuationKey, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, thisParty, waitsOnPerson } from "./gate-continuations.mjs";
+import { parseAddressedTo, setGateAddressedTo } from "./gate-askers.mjs";
+import { answerTargets, gateOwner, presetTarget, REPLY_CONSEQUENCES, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason, withAnswerTarget } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord } from "../session/launch-records.mjs";
@@ -47,6 +49,8 @@ import {
   gateOfLaunch,
   hostAvailability,
   initiativeRunning,
+  launchEndReason,
+  launchGone,
   launchRunStatus,
   launchRunningMessage,
   LaunchError,
@@ -97,6 +101,10 @@ const text = (name: string, label: string, maxLength: any, extra: any = {}) => f
 
 // ---- Targets ----
 
+// A reply's id, and a session's holder id as a note's author or a mention names it.
+const REPLY_ID = /^r-[0-9a-f]{16}$/;
+const HOLDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
 // The choices that belong to this computer rather than to a project's records.
 const MACHINE_TARGETS = ["machine:prism-runs"];
 
@@ -119,6 +127,11 @@ export function parseTarget(reference: any): any {
   // A question gate kept with an artifact's notes is named as its note is, by the artifact's scope label and location below that scope's folder, and by its gate id.
   match = /^note-gate:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
   if (match && SCOPE_LABEL.test(match[1]) && QUESTION_GATE_ID.test(match[3])) return { kind: "note-gate", reference, scope: match[1], location: match[2], gate: match[3] };
+  // A note's or reply's delivery to an agent session is named by its note, the reply or none for the note itself, and the session's holder id.
+  match = /^note-delivery:([^:]+):([^:#]+)#([^#/@]+)(?:\/([^#/@]+))?@([^@]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3]) && (match[4] === undefined || REPLY_ID.test(match[4])) && HOLDER_ID.test(match[5])) {
+    return { kind: "note-delivery", reference, scope: match[1], location: match[2], note: match[3], reply: match[4] ?? null, session: match[5] };
+  }
   match = /^launch:(.+)$/.exec(reference);
   if (match && LAUNCH_ID_PATTERN.test(match[1])) return { kind: "launch", reference, launch: match[1] };
   match = /^migration-run:(.+)$/.exec(reference);
@@ -204,6 +217,18 @@ async function seenArtifact(projectRoot: string, parsed: any) {
   });
 }
 
+// The continuation key of a note's or reply's delivery to a session, built from the parts of its note-delivery target: the scope label, the artifact's location below that scope's folder,
+// the note, the reply or none, and the session's holder id; a Continue press and a reply sent straight to a target both key their continuation record by it, so they read one record in every scope.
+function deliveryKey({ scope, below, note, reply, session }: { scope: string; below: string; note: string; reply: string | null; session: string }) {
+  return deliveryContinuationKey(`note-delivery:${scope}:${below}#${note}${reply === null ? "" : `/${reply}`}@${session}`);
+}
+
+// An artifact's location below its scope's folder, from its location below artifacts/, as a note-delivery target names it.
+function belowScopeFolder(scope: any, location: string) {
+  const folder = scopeFolder(scope);
+  return folder === "" ? location : location.slice(folder.length + 1);
+}
+
 // Reads what a target's actions need: the initiative's coordination state and record, the index component, the approval gate, the store artifact, or the launched session, and refuses a target that does not exist.
 // readOptions, when given, is the run options reader of the apply that reads the target again, so its reads are not repeated.
 async function readTarget(projectRoot: string, parsed: any, indexer: any, state = undefined, env = process.env, checkouts = null, readOptions: any = null) {
@@ -231,6 +256,23 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     if (!found) throw unknownTarget(parsed.reference);
     const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
     return { ...parsed, artifact: found, noteRecord: found.note, person };
+  }
+  if (parsed.kind === "note-delivery") {
+    // A delivery is a target while the note's folder records it for a person's note or reply, and lists where it can go now.
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    const written = !found ? null : parsed.reply === null ? found.note : found.note.replies.find((reply: any) => reply.id === parsed.reply) ?? null;
+    const delivery = written?.author?.type === "person" ? written.deliveries.find((entry: any) => entry.session === parsed.session) ?? null : null;
+    if (!found || !delivery) throw unknownTarget(parsed.reference);
+    const workItem = found.note.author?.type === "agent" && found.note.author.session === parsed.session ? found.note.author.workItem ?? null : null;
+    const entry = await sessionTargetsOf(projectRoot, parsed.session, { workItem, env, readOptions });
+    // The delivery's continuation record says whether a press here or on another computer already continued it.
+    const continuationRecord = await readContinuation(projectRoot, deliveryKey({ scope: parsed.scope, below: parsed.location, note: parsed.note, reply: parsed.reply, session: parsed.session }));
+    const launchEnded = await startedLaunchEnded(continuationRecord, delivery, env);
+    // A delivery held for a gate's answer lists Send now, whose targets leave the gate out.
+    const held = delivery.state === "pending" && delivery.goesTo?.kind === "with-answer";
+    return { ...parsed, artifact: found, noteRecord: found.note, delivery, entry, workItem, continuationRecord, launchEnded, held };
   }
   if (parsed.kind === "note-gate") {
     // A question gate lives with its artifact's notes in the store: a pending one is a target, and an answered one whose asker Prism recorded, or whose answer Prism continued,
@@ -310,26 +352,36 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
   if (parsed.kind === "initiative" && !(await initiativeExists(projectRoot, parsed.initiative, record))) throw unknownTarget(parsed.reference);
   // The host setting names each host this computer lacks, and the models setting checks a change against its host's report.
   if (parsed.kind === "initiative" || parsed.kind === "slice") {
+    context.autonomyEntries = await readAutonomyEntries(projectRoot, parsed.initiative);
     context.hosts = await hostAvailability({ env });
     context.readOptions = readOptions ?? runOptionsReader(projectRoot, env);
   }
   if (parsed.kind === "initiative") {
     context.launchRunning = await running;
-    // An ACP host that needs a sign-in or cannot run Prism's workflow makes the launch unavailable with its report's reason.
+    // An ACP or plugin-backed host that needs a sign-in, missing plugin, or cannot run Prism's workflow makes the launch unavailable with its report's reason.
     const host = launchHostOf(context);
     if (isAcpHost(host) && context.hosts.find((item: any) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
       context.launchReport = await context.readOptions({ host, purpose: "coordinator" });
+    } else if (host === "antigravity" && context.hosts.find((item: any) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
+      const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+      const plugin = await antigravityPluginStatus(env);
+      if (plugin.state !== "ready") context.launchReport = { state: "failed", reason: plugin.reason };
     }
   }
   if (parsed.kind === "slice" && !(record?.slices && Object.hasOwn(record.slices, parsed.slice))) throw unknownTarget(parsed.reference);
   if (parsed.kind === "gate") {
-    const gate = (coordination!.state?.pending ?? []).find((item: any) => isRecord(item) && item.id === parsed.gate);
+    // A gate that Prism closed as a session took its answer stays a target while Attention lists it under Answered, so its card still says what continued it.
+    const gate = (coordination!.state?.pending ?? []).find((item: any) => isRecord(item) && item.id === parsed.gate) ?? takenTarget(coordination!.state, parsed.gate);
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
     // A gate that a launched session of this machine marked as its own resumes from that session, also without an asker record.
     context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
     await withContinuationRecord(projectRoot, context, env);
+    // An answer more than 7 days old that no session took lists under Not taken, where the person may withdraw it, unless it waits on the
+    // person in Needs you; an answer time that does not parse counts as old, as Attention counts it.
+    context.notTaken = Boolean(gate.answer) && gate.reason !== TAKEN_REASON && Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) > ANSWERED_APPROVAL_KEPT_MS && context.asker.taken === null
+      && !(await waitsOnPersonHere(context, env));
     // The ways to continue read the initiative's launch and this machine's hosts, which only a listing or a continuation needs, never an answer under the state lock.
     if (state === undefined) {
       context.continuation = await continuationOf(projectRoot, context, env, readOptions);
@@ -337,6 +389,25 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
     }
   }
   return context;
+}
+
+// Whether the gate's answer waits on the person, as Attention lists it in Needs you: its continuation failed, or a teammate answered the
+// person's own gate and the answer waits with no target. A teammate's gate whose answer is only recorded for its asker does not.
+async function waitsOnPersonHere(context: any, env: NodeJS.ProcessEnv) {
+  const here = await hereOf(context, env);
+  const view = continuationView(context.continuationRecord ?? null, here);
+  if (!view) return false;
+  const asker = context.asker ?? {};
+  const own = ["waiting", "open"].includes(asker.state) || asker.launched || gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here) !== "teammate";
+  return waitsOnPerson(view, own);
+}
+
+// An initiative's gate that a take closed with an answer at most 7 days old, as Attention lists it under Answered, or null.
+function takenTarget(state: any, id: string) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+  if (gate?.reason !== TAKEN_REASON || !isRecord(gate.answer)) return null;
+  return Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS ? gate : null;
 }
 
 // The state of a gate's asker as its card reads it, { state, reason }: waiting while a wait holds it, then open, not-running, or unknown from this machine's kept session.
@@ -347,7 +418,7 @@ async function askerOf(projectRoot: string, key: { initiative?: string; gate: st
   const target = targetOf(key as any);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+  return { ...state, taken: read.taken, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own, holder: read.holder };
 }
 
 // The gate's shared continuation record and this computer as records name it, which Continue's label and reasons read.
@@ -375,8 +446,9 @@ const settingsOf = (context: any) => (context.coordination.valid ? context.coord
 
 // A setting's fields may follow the target, such as the hosts this computer finds; stored, when given, is the value a change is
 // compared with, for a setting that shows a value it has not stored.
-function setting({ name, label, fields, effect, confirm = null, value, stored = null, after = (values: any) => values.value, ignores = () => [] }: { name: string; label: string; fields: any; effect: any; confirm?: any; value: any; stored?: any; after?: any; ignores?: any }) {
+function setting({ name, label, fields, effect, confirm = null, value, stored = null, after = (values: any) => values.value, ignores = () => [], setBy = null }: { name: string; label: string; fields: any; effect: any; confirm?: any; value: any; stored?: any; after?: any; ignores?: any; setBy?: any }) {
   return {
+    ...(setBy ? { setBy } : {}),
     id: `initiative.${name}`,
     kinds: ["initiative", "slice"],
     label,
@@ -400,15 +472,22 @@ function setting({ name, label, fields, effect, confirm = null, value, stored = 
 const NEXT_AGENT = "Applies to agents started after the change.";
 const autonomyOf = (context: any) => settingsOf(context).autonomy ?? "conservative";
 
+// Who set the initiative's autonomy, as get_coordination_state's settingResolutions.autonomy gives it, with the words shown under Autonomy, or null for the default.
+function autonomySetBy(context: any) {
+  const setting = context.coordination.valid ? settingResolutionOf(context.coordination.state, context.autonomyEntries ?? []) : null;
+  return setting ? { ...setting, words: settingWords(setting) } : null;
+}
+
 // ---- Host and models ----
 
-// Each host in order, Claude Code, Codex, and then the ACP agents that this computer offers, read again for each request, with the
-// reason this computer lacks it, or null where it is found; Prism's own runs list every ACP agent as unavailable.
+// Each host in order, Claude Code, Codex, Antigravity, and then the ACP agents that this computer offers, read again for each request, with the
+// reason this computer lacks it, or null where it is found; Prism's own runs list every ACP agent and Antigravity as unavailable.
 const OWN_RUNS_ON_ACP = "Prism's own runs do not run on ACP agents.";
+const OWN_RUNS_ON_ANTIGRAVITY = "Antigravity does not support read-only format migration runs yet.";
 function hostOptions(context: any, consequence: (label: string) => string, { ownRuns = false } = {}) {
   const hosts = context.hosts ?? HOSTS.map(({ host, label }) => ({ host, label, available: false, reason: null }));
   return hosts.map(({ host, label, available, reason }: any) => {
-    const why = ownRuns && isAcpHost(host) ? OWN_RUNS_ON_ACP : available ? null : reason ?? `${label} was not found.`;
+    const why = ownRuns && isAcpHost(host) ? OWN_RUNS_ON_ACP : ownRuns && host === "antigravity" ? OWN_RUNS_ON_ANTIGRAVITY : available ? null : reason ?? `${label} was not found.`;
     return { value: host, label, consequence: consequence(label), reason: why };
   });
 }
@@ -558,7 +637,8 @@ const SETTING_DEFINITIONS = [
     ], { required: true })],
     effect: "Decides which later gates wait for you; a gate already open keeps waiting for you.",
     confirm: { field: "value", values: ["full"], message: "Agents will accept every design and resolve internal decisions without you." },
-    value: autonomyOf
+    value: autonomyOf,
+    setBy: autonomySetBy
   }),
   setting({
     name: "commit",
@@ -673,8 +753,9 @@ const APPROVAL_ANSWER = {
 
 // The person withdraws a question that no session can read: it closes without an answer, leaves Attention, and starts nothing.
 // It is unavailable while a session could still read an answer, since a wait or an open asker would act on it.
+// An initiative's answered gate can be withdrawn only while Attention lists it under Not taken: its answer is more than 7 days old and no session took it.
 function withdrawUnavailable(context: any) {
-  if (context.gateRecord.answer) return "The question already has an answer.";
+  if (context.gateRecord.answer && !(context.kind === "gate" && context.notTaken)) return "The question already has an answer.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so withdraw the question only after that session ends.";
   return null;
@@ -695,7 +776,7 @@ const GATE_WITHDRAW = {
   revision: (context: any) => context.coordination.revision,
   unavailable: withdrawUnavailable,
   after: () => "withdrawn",
-  change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
+  change: (context: any) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON, answered: Boolean(context.gateRecord.answer) } })
 };
 
 // A question at a block is answered as a decision gate is, against its note's newest change, and the answer marks its note addressed by the person who answered.
@@ -723,6 +804,24 @@ const QUESTION_WITHDRAW = {
   kinds: ["note-gate"],
   effect: "Closes the question without an answer and removes it from Attention; its note stays open and no session starts.",
   revision: (context: any) => context.revision,
+  change: undefined
+};
+
+const GATE_ADDRESS = {
+  id: "gate.address",
+  kinds: ["gate", "approval", "note-gate"],
+  label: "Address to",
+  group: "Question",
+  effect: "Changes who this question is addressed to on Attention.",
+  target: (context: any) => context.reference,
+  fields: () => [text("to", "For", 200, { required: true })],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: () => null,
+  unavailable: (context: any) => context.gateRecord.answer && !context.notTaken ? "The question already has an answer." : context.ambiguous ?? null,
+  after: (values: any) => values.to ?? null,
   change: undefined
 };
 
@@ -767,6 +866,20 @@ function mentionsInput(value: any) {
 }
 
 const mentionsField = () => text("mentions", "Mentions", MENTIONS_INPUT_LIMIT);
+// Goes to is a JSON object from each session's holder id to the target value that the page listed for it, or empty for each session's preset.
+const GOES_TO_INPUT_LIMIT = 8192;
+// It is an input that Reply and Add note take beside their listed fields, since the page fills it from the targets that /api/note-targets lists rather than from a field of its own.
+function goesToInput(value: any) {
+  if (value === undefined || value === null || value === "") return {};
+  if (typeof value !== "string" || value.length > GOES_TO_INPUT_LIMIT) throw invalid("goesTo", `A JSON text of at most ${GOES_TO_INPUT_LIMIT} characters.`, "Goes to must be a JSON object of targets.");
+  let parsed;
+  try { parsed = parseStoreJson(value); } catch { parsed = undefined; }
+  if (parsed === null) return {};
+  if (!isRecord(parsed) || !Object.entries(parsed).every(([holder, target]) => HOLDER_ID.test(holder) && typeof target === "string" && target.length <= 200)) {
+    throw invalid("goesTo", "A JSON object from a session's holder id to a Goes to value, or empty for each session's preset.", "Goes to must name a target for each session it reaches.");
+  }
+  return parsed as Record<string, string>;
+}
 const noteTextField = (label: string) => text("text", label, NOTE_LIMIT, { required: true, multiline: true });
 // Whether the person who lists a note's actions wrote an author record: the same Git user name and host name.
 const isPerson = (author: any, person: any) => author?.type === "person" && person.name !== null && author.name === person.name && author.host === person.host;
@@ -842,6 +955,296 @@ const NOTE_REOPEN = noteAction({
   after: () => ({ state: "open" }),
   operation: (_after: any, context: any) => ({ op: "set_state", note: context.note, state: "open" })
 });
+
+// ---- Where a person's reply or note to an agent session goes ----
+
+const RUNNING_CONSEQUENCE = { waiting: "Goes to the session in its gate wait; nothing starts.", open: "The open session reads it with its next Prism call; nothing starts." } as const;
+const NO_COMPUTER = "Prism cannot name this computer, so it cannot continue the session from here.";
+const LAUNCH_RECORD_GONE = "Prism launched the session, and its launch record is gone from this computer.";
+
+/**
+ * Whose a session that a reply reaches is on this computer: a teammate's when it is a cloud session that another Claude account started,
+ * since a cloud session runs on no computer of the person's, and otherwise as a gate's asker is.
+ */
+function replyOwner(asker: any, here: { machineId: string | null; account: string | null }): "own" | "teammate" {
+  if (asker.known && asker.cloud && asker.cloudAccount !== null && here.account !== null && asker.cloudAccount !== here.account) return "teammate";
+  return gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here);
+}
+
+/**
+ * The Goes to targets of one agent session that a person's reply or note reaches, found by its holder id through the asker record that
+ * its notes kept, never by its harness or checkout: { session, owner, running, options, preset, reason }, with the asker and the context
+ * that a new session reads. A teammate's session offers nothing; a session that waits on a gate or is open offers the one target that it
+ * reads the reply by itself; any other offers its wake or resume and a new orchestration session of its work item, as an answer does.
+ * Given the note's document, a session of the person's own that asked a gate about it, still without an answer, first offers to hold the
+ * reply for that answer, which is the preset; held names that option's value, the gate's target, and its question.
+ */
+async function sessionTargetsOf(projectRoot: string, holder: string, { workItem = null, env = process.env, readOptions = null, document = null }: { workItem?: string | null; env?: NodeJS.ProcessEnv; readOptions?: any; document?: { location: string; path: string | null } | null }) {
+  const entry = await sessionTargetsWithoutGate(projectRoot, holder, { workItem, env, readOptions });
+  if (!document || entry.owner !== "own" || entry.reason === NO_COMPUTER) return { ...entry, held: null };
+  const asked = await pendingGateAsked(projectRoot, holder, document).catch(() => null);
+  if (!asked) return { ...entry, held: null };
+  const option = withAnswerTarget(asked.target, asked.question);
+  return { ...entry, options: [option, ...entry.options], preset: option.value, reason: null, held: { value: option.value, target: asked.target, question: asked.question } };
+}
+
+// The targets of a session as sessionTargetsOf lists them without a gate to hold a reply for.
+async function sessionTargetsWithoutGate(projectRoot: string, holder: string, { workItem = null, env = process.env, readOptions = null }: { workItem?: string | null; env?: NodeJS.ProcessEnv; readOptions?: any }) {
+  const asker: any = await askerOf(projectRoot, sessionAskerKey(holder) as any, env);
+  // A record that names another holder is not this session's.
+  if (asker.known && asker.holder !== null && asker.holder !== holder) Object.assign(asker, { known: false, kept: null });
+  const machine = await thisMachine(env).catch(() => null);
+  const account = await thisClaudeAccount(env).catch(() => null);
+  const base = { session: holder, owner: "own" as "own" | "teammate", running: false, waiting: false, options: [] as any[], preset: null as string | null, reason: null as string | null, asker, context: null as any };
+  if (!machine) return { ...base, reason: NO_COMPUTER };
+  const owner = replyOwner(asker, { machineId: machine.id, account });
+  if (owner === "teammate") return { ...base, owner, reason: TEAMMATE_REPLY };
+  const self = { id: machine.id, host: machine.host, thisMachine: true };
+  const harness = asker.harness ?? "The session";
+  if (asker.state === "waiting" || asker.state === "open") {
+    const waiting = asker.state === "waiting";
+    const option = { value: `now@${machine.id}`, label: waiting ? `${harness} waits on a gate` : `${harness} is open`, consequence: waiting ? RUNNING_CONSEQUENCE.waiting : RUNNING_CONSEQUENCE.open, reason: null, group: "running", kind: "now", machine: self, online: true, seenAt: null, display: `${harness} · ${waiting ? "waiting" : "open"}`, detail: waiting ? "Reads it in its gate wait" : "Reads it with its next Prism call" };
+    return { ...base, running: true, waiting, options: [option], preset: option.value };
+  }
+  // A computer where the session never ran kept no work item for it, so the work item that the session's own notes in the store name stands in.
+  const named = workItem ?? asker.kept?.initiative ?? await storedWorkItem(projectRoot, holder);
+  const context: any = { kind: "note-session", gate: null, gateRecord: { initiative: named }, asker, machine };
+  const c: any = await continuationOf(projectRoot, context, env, readOptions ?? runOptionsReader(projectRoot, env));
+  context.continuation = c;
+  const computers = await readComputers(projectRoot);
+  const persons = personsComputers(computers, { machineId: machine.id, account });
+  const launchContext = c.launch?.context ?? null;
+  const newSessionHost = launchContext ? hostLabel(launchContext, launchHostOf(launchContext)) : c.hosts.find((item: any) => item.available)?.label ?? "a session host";
+  // A session that Prism launched resumes from its launched session, which its launch record names.
+  const resume = !asker.known || asker.cloud ? null : asker.launched && asker.kept ? (asker.kept.launch ? null : LAUNCH_RECORD_GONE) : resumeReason(context, c);
+  const options: any[] = answerTargets(
+    { known: asker.known, cloud: asker.cloud, cloudAccount: asker.cloudAccount, harness: asker.harness, checkout: asker.checkout, machine: asker.machine, machineId: asker.machineId, account: asker.account, kept: Boolean(asker.kept) },
+    { machine, account, remote: c.remote, wakeReason: wakeReason(context, c), resumeReason: resume, newSessionReason: newSessionReason(c), initiativeReason: initiativeReason(c), newSessionHost },
+    computers,
+    persons,
+    REPLY_CONSEQUENCES
+  // A session whose work item is unknown has nothing for a new session to orchestrate, and a new session names the work item it orchestrates, so the person sees what a press starts.
+  ).filter((option: any) => !(named === null && option.group === "new-session"))
+    .map((option: any) => option.group === "new-session" ? { ...option, consequence: newSessionConsequence(named!) } : option);
+  const preset = presetTarget(options);
+  const reason = preset !== null ? null : options.find((option: any) => option.group === "asker")?.reason ?? (asker.known ? options[0]?.reason ?? NO_RECORD : NO_RECORD);
+  // A session that ran on another computer may still be open there, which this computer cannot tell, so it reads what no target here carries with its next Prism call.
+  const elsewhere = asker.known && !asker.cloud && !asker.kept && asker.machineId !== machine.id ? asker.machine ?? "another computer" : null;
+  return { ...base, options, preset, reason, context, elsewhere };
+}
+
+// What a new orchestration session for a reply does, naming the work item it orchestrates.
+const newSessionConsequence = (workItem: string) => `Starts a new orchestration session of ${workItem}, which reads your reply.`;
+
+// The work item that a session's own notes in the record store name, or null.
+async function storedWorkItem(projectRoot: string, holder: string) {
+  const store = await recordStoreOf(projectRoot).catch(() => null);
+  return store?.external ? storedSessionWorkItem(store.base, holder).catch(() => null) : null;
+}
+
+// An entry as /api/note-targets and the page read it.
+const targetsView = (entry: any) => ({ session: entry.session, owner: entry.owner, running: entry.running, options: entry.options, preset: entry.preset, reason: entry.reason });
+
+const notOfferedReply = (holder: string, reason: string) => fail("not_offered", `Goes to for ${holder}: ${reason}`, { reason });
+
+/** Where a reply to one session goes: the Goes to value it was sent with or the entry's preset, refused with not_offered unless the entry lists it available. */
+function replyGoal(entry: any, value: string | null): ReplyGoal {
+  if (entry.owner === "teammate") {
+    if (value !== null) throw notOfferedReply(entry.session, TEAMMATE_REPLY);
+    return { mode: "teammate" };
+  }
+  // A reply held for the answer of the session's gate goes with that answer and starts nothing now.
+  if (entry.held && (value ?? entry.preset) === entry.held.value) return { mode: "held", value: entry.held.value, gate: entry.held.target, question: entry.held.question };
+  if (entry.running) {
+    const now = entry.options.find((item: any) => item.group === "running")?.value ?? null;
+    if (value !== null && value !== now) throw notOfferedReply(entry.session, "The session is running, so it reads your reply by itself.");
+    return { mode: "running", waiting: entry.waiting, value: now };
+  }
+  const chosen = value ?? entry.preset;
+  if (chosen === null) return entry.elsewhere ? { mode: "elsewhere", host: entry.elsewhere } : { mode: "none", reason: entry.reason ?? NO_RECORD };
+  const option = entry.options.find((item: any) => item.value === chosen);
+  if (!option) throw notOfferedReply(entry.session, "Prism does not offer that target for this session.");
+  if (option.reason !== null) throw notOfferedReply(entry.session, option.reason);
+  return { mode: "target", option };
+}
+
+// Starts the new orchestration session of a session's work item that a reply sent to a new session here names: the initiative's own launch, with its run configuration and one-session rule.
+async function startReplySession(projectRoot: string, entry: any, env: NodeJS.ProcessEnv) {
+  const target: any = entry?.context?.continuation?.launch?.context;
+  if (!target) throw new Error("The session's work item has no launch on this computer.");
+  const host = launchHostOf(target);
+  const coordinator = await checkedLaunchChoices(target, host);
+  const { launch }: any = await startLaunch({ projectRoot, initiative: target.initiative, host, coordinator, env });
+  return { initiative: target.initiative as string, host, launch: typeof launch?.id === "string" ? launch.id as string : null };
+}
+
+/**
+ * The Goes to targets of the sessions that a person's reply on a note, or note on an artifact, would reach: { sessions }, one entry for
+ * the author session of the note that target names when an agent wrote it, then one for each holder id in sessions that a mention
+ * names; a person's note, a free note, and a work item mention reach no session.
+ */
+export async function noteTargets({ projectRoot, target, sessions = [], env = process.env, workspace = undefined }: { projectRoot: string; target: any; sessions?: string[]; env?: NodeJS.ProcessEnv; workspace?: any }): Promise<{ sessions: any[] }> {
+  if (workspace !== undefined) return workspaceAccess.run(workspace, () => noteTargets({ projectRoot, target, sessions, env }));
+  const parsed = parseTarget(target);
+  if (!parsed || (parsed.kind !== "note" && parsed.kind !== "artifact")) throw unknownTarget(target);
+  const holders: { holder: string; workItem: string | null }[] = [];
+  let document: { location: string; path: string | null };
+  if (parsed.kind === "note") {
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    if (!found) throw unknownTarget(target);
+    if (found.note.author?.type === "agent") holders.push({ holder: found.note.author.session, workItem: found.note.author.workItem ?? null });
+    document = { location: found.location, path: found.path ?? null };
+  } else {
+    const found = await seenArtifact(projectRoot, parsed);
+    if (!found) throw unknownTarget(target);
+    document = { location: found.location, path: found.path ?? null };
+  }
+  for (const holder of sessions.slice(0, 20)) if (HOLDER_ID.test(holder) && !holders.some((item) => item.holder === holder)) holders.push({ holder, workItem: null });
+  const readOptions = runOptionsReader(projectRoot, env);
+  const entries = [];
+  for (const { holder, workItem } of holders) entries.push(targetsView(await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document })));
+  return { sessions: entries };
+}
+
+// The sessions that a person's reply or note reaches before it is stored, in order: the agent that wrote the note for a reply, then each session it mentions.
+function reachedSessions(definition: any, read: any, after: any) {
+  const holders: { holder: string; workItem: string | null }[] = [];
+  const author = read.noteRecord?.author;
+  if (definition.id === "note.reply" && author?.type === "agent") holders.push({ holder: author.session, workItem: author.workItem ?? null });
+  for (const mention of after.mentions ?? []) if (mention.kind === "session" && !holders.some((item) => item.holder === mention.id)) holders.push({ holder: mention.id, workItem: null });
+  return holders;
+}
+
+// A delivery's Continue is available while the session has not read it, is the person's own, and has a target here: a running session for a delivery that was only recorded, which it reads once continued, and otherwise a session that does not run.
+function noteContinueUnavailable(context: any) {
+  if (context.delivery.state === "delivered") return "The session already read it.";
+  const continued = deliveryContinued(context.continuationRecord, context.launchEnded);
+  if (continued) return continued;
+  const entry = context.entry;
+  if (entry.owner === "teammate") return "The person whose session it is continues the work.";
+  // A reply held for a gate's answer is sent at once by Send now, also to a running session, which then reads it by itself.
+  if (entry.running) return context.held || (context.delivery.state === "pending" && context.delivery.reason === TEAMMATE_REPLY) ? null : "The session is running, so it reads it by itself.";
+  if (entry.preset === null) return `Nothing continues it from this computer: ${entry.reason ?? NO_RECORD}`;
+  return null;
+}
+
+// Why a delivery whose continuation record says a press already continued it, or is continuing it now, on this or another computer, cannot be continued again; null while it can.
+// A continuation that started a launched session which ended before the session read the delivery waits on the person again, as a failed one does, so launchEnded lets Continue start it once more.
+function deliveryContinued(record: any, launchEnded: string | null = null) {
+  const state = effectiveState(record);
+  if (state === "claimed") return `${record.machine.host} is continuing it.`;
+  if (state === "started" && launchEnded !== null) return null;
+  if (state === "started" || state === "delivered") return `${record.machine.host} already continued it.`;
+  return null;
+}
+
+// Why the launched session that a delivery's started continuation on this computer waits on ended while the delivery is still pending, also once its ended launch was cleaned up, or null while it runs or the delivery was read.
+async function startedLaunchEnded(record: any, delivery: any, env: NodeJS.ProcessEnv): Promise<string | null> {
+  if (effectiveState(record) !== "started" || !record.launch || delivery?.state !== "pending") return null;
+  if (record.machine.id !== (await thisMachine(env).catch(() => null))?.id) return null;
+  const reason = await launchEndReason({ id: record.launch, env }).catch(() => null);
+  if (reason !== null) return reason;
+  return (await launchGone({ id: record.launch, env }).catch(() => false)) ? LAUNCH_GONE : null;
+}
+
+const LAUNCH_GONE = "The session that continued it is no longer on this computer.";
+
+const DELIVERY_CHANGED = "The reply's continuation changed since the page read it; read it again.";
+
+// Writes how a claimed delivery's continuation ended: delivered, started while the session it started has not read it yet, or failed, which a later press may retry.
+function finishDelivery(projectRoot: string, key: any, claimed: any, goal: any, delivery: any) {
+  const state = delivery?.state === "delivered" ? "delivered" : delivery?.state === "pending" ? "started" : "failed";
+  return finishContinuation(projectRoot, key, claimed, { state, kind: state === "failed" ? null : goal.option.kind, reason: delivery?.reason ?? null, launch: state === "started" ? delivery?.launch ?? null : null }).catch(() => {});
+}
+
+// Claims a delivery's continuation for a press that continues it on this computer, so no second press here or on another computer continues it again:
+// the claim is written only while the record is the one the press read, and holds once the store's remote confirms it. Answers the claim, or refuses why not.
+async function claimDelivery(projectRoot: string, key: any, read: any, option: any, env: NodeJS.ProcessEnv) {
+  const record = read.continuationRecord ?? null;
+  const refused = deliveryContinued(record, read.launchEnded ?? null);
+  if (refused) throw fail("action_unavailable", refused, { reason: refused });
+  const claim = await claimContinuation(projectRoot, key, read.reply ?? read.note, env, { target: { kind: option.kind, machine: { id: option.machine.id, host: option.machine.host } }, expected: record });
+  if (!claim) {
+    const reason = deliveryContinued(await readContinuation(projectRoot, key)) ?? DELIVERY_CHANGED;
+    throw fail("action_unavailable", reason, { reason });
+  }
+  const confirmed = await confirmContinuationClaim(projectRoot, key, claim);
+  if (confirmed === "unreachable") throw fail("action_unavailable", CLAIM_UNREACHABLE, { reason: CLAIM_UNREACHABLE });
+  if (confirmed === "lost") {
+    const reason = deliveryContinued(await readContinuation(projectRoot, key)) ?? "Another computer is continuing it.";
+    throw fail("action_unavailable", reason, { reason });
+  }
+  return claim;
+}
+
+// A person's reply or note that a session has not read yet, such as a teammate's that a store sync brought, continues that session in one press on its Goes to target.
+// A reply held for the answer of a gate is sent at once on a target without the gate by the same action, labelled Send now.
+const NOTE_CONTINUE = {
+  id: "note.continue",
+  kinds: ["note-delivery"],
+  label: (context: any) => context.held ? "Send now" : "Continue",
+  group: "Notes",
+  effect: "Continues the session that this was sent to on the target that Goes to names: Prism wakes or resumes it, or starts a new orchestration session of its work item.",
+  target: (context: any) => context.reference,
+  fields: (context: any) => noteContinueUnavailable(context) === null ? [choice("goesTo", "Goes to", context.entry.options, { required: false, preset: context.entry.preset })] : [],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context: any) => context.artifact.revision,
+  unavailable: noteContinueUnavailable,
+  after: (values: any) => ({ goesTo: values.goesTo ?? null })
+};
+
+// The note-delivery target of a delivery to a session in the notes of the artifact at a location.
+const deliveryTargetOf = (scope: any, location: string, delivery: { note: string; reply: string | null; session: string }) =>
+  `note-delivery:${scope.label}:${belowScopeFolder(scope, location)}#${delivery.note}${delivery.reply === null ? "" : `/${delivery.reply}`}@${delivery.session}`;
+
+// Each delivery that a press continued here records it in its continuation record, so a later Continue does not start the same session again,
+// and each that it held for a gate's answer is remembered on this computer, so a withdrawal of that gate pressed here sends it on.
+async function recordContinued(projectRoot: string, scope: any, location: string, deliveries: any[], goals: Map<string, ReplyGoal>, env: NodeJS.ProcessEnv) {
+  const held = deliveries.filter((delivery) => goals.get(delivery.session)?.mode === "held" && delivery.state === "pending");
+  await rememberHeldHere(held.map((delivery) => deliveryTargetOf(scope, location, delivery)), env).catch(() => {});
+  for (const delivery of deliveries) {
+    const goal: any = goals.get(delivery.session);
+    if (goal?.mode !== "target" || !goal.option.machine?.thisMachine || delivery.state === "not-reached") continue;
+    const key = deliveryKey({ scope: scope.label, below: belowScopeFolder(scope, location), note: delivery.note, reply: delivery.reply, session: delivery.session });
+    const claim = await claimContinuation(projectRoot, key, delivery.reply ?? delivery.note, env, { target: { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } }).catch(() => null);
+    if (claim) await finishDelivery(projectRoot, key, claim.record, goal, delivery);
+  }
+}
+
+/**
+ * Sends on, once each, the replies held for the answer of a gate that a press on this computer withdrew, in the notes of the store artifact at a location,
+ * on the target each would have had without the gate; only a reply that this computer's person held is sent on here, and every other one reaches its session as a plain delivery.
+ */
+async function sendWithdrawnHeld(projectRoot: string, location: string, gates: Set<string>, env: NodeJS.ProcessEnv) {
+  const found = locationArtifact(location);
+  if (!found) return;
+  for (const item of await heldDeliveries(projectRoot, location).catch(() => [])) {
+    if (!gates.has(item.gate) || !(await heldHere(deliveryTargetOf(found.scope, location, item), env).catch(() => false))) continue;
+    await sendHeldOn(projectRoot, location, item, env, null).catch(() => false);
+  }
+}
+
+// Sends one held reply on the target its session's entry presets without a gate, once: the delivery's continuations run one after another, and one that finds it no longer held sends nothing.
+async function sendHeldOn(projectRoot: string, location: string, item: { note: string; reply: string | null; session: string }, env: NodeJS.ProcessEnv, readOptions: any) {
+  const found = locationArtifact(location);
+  if (!found) return false;
+  const scope = found.scope;
+  const key = deliveryKey({ scope: scope.label, below: belowScopeFolder(scope, location), note: item.note, reply: item.reply, session: item.session });
+  return serializeContinuation(projectRoot, key as any, async () => {
+    const still = (await heldDeliveries(projectRoot, location, item.note)).some((entry) => entry.reply === item.reply && entry.session === item.session);
+    if (!still) return false;
+    const entry = await sessionTargetsOf(projectRoot, item.session, { env, readOptions });
+    const goals = new Map<string, ReplyGoal>([[item.session, replyGoal(entry, null)]]);
+    const deliveries = await continueSent({ projectRoot, location, path: null, sent: [item], goals, by: await thisParty(env), startNewSession: () => startReplySession(projectRoot, entry, env), env });
+    await recordContinued(projectRoot, scope, location, deliveries, goals, env);
+    return true;
+  });
+}
 
 // Whether the roadmap holds an entry that a mention names, read once per applied action.
 function roadmapHolds(projectRoot: string) {
@@ -941,7 +1344,7 @@ const LAUNCH_RUN = {
     const host = launchHostOf(context);
     const availability = context.hosts.find((item: any) => item.host === host);
     if (!availability?.available) return availability?.reason ?? `${hostLabel(context, host)} was not found.`;
-    if (isAcpHost(host) && ["failed", "sign-in"].includes(context.launchReport?.state)) return context.launchReport.reason;
+    if ((isAcpHost(host) || host === "antigravity") && ["failed", "sign-in"].includes(context.launchReport?.state)) return context.launchReport.reason;
     return context.launchRunning ? launchRunningMessage(context.initiative) : null;
   },
   after: () => null,
@@ -972,7 +1375,7 @@ const CONTINUE_EFFECT = "Continues the work with the answer on this computer: Pr
 
 // What the ways to continue read: the initiative the gate names, its roadmap entry, whether it shipped, the launch a new session runs
 // and why it is unavailable, this machine's hosts, and whether a launched session of the initiative runs here.
-async function continuationOf(projectRoot: string, context: any, env: NodeJS.ProcessEnv, readOptions: any) {
+async function continuationOf(projectRoot: string, context: any, env: NodeJS.ProcessEnv, readOptions: any): Promise<any> {
   const named = context.kind === "gate" ? context.initiative : typeof context.gateRecord.initiative === "string" ? context.gateRecord.initiative : null;
   const hosts = await hostAvailability({ env });
   // A review app that runs in a Claude Code cloud session cannot send a wake.
@@ -1099,13 +1502,13 @@ function newSessionReason(c: any) {
   return c.launch.reason;
 }
 
-// A resume continues the asker itself, so it applies only to a Claude Code or Codex session of this machine that Prism kept an id for and that is not running.
+// A resume continues the asker itself, so it applies only to a Claude Code, Codex, or Antigravity session of this machine that Prism kept an id for and that is not running.
 function resumeReason(context: any, c: any) {
   const asker = context.asker;
   if (asker.cloud) return "This is a cloud session; wake it instead.";
   if (!asker.kept) return asker.known ? `The session ran on ${asker.machine ?? "another machine"}; resume it there.` : "Prism kept no session id for it.";
   const host = asker.kept.host;
-  if (host !== "claude-code" && host !== "codex") return `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.`;
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity") return `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.`;
   if (!asker.kept.sessionId) return "Prism kept no session id for it.";
   if (asker.launched) return LAUNCHED_ASKER;
   if (asker.state === "unknown") return `Prism cannot tell whether the session is open: ${asker.reason}`;
@@ -1172,6 +1575,10 @@ function goalWay(context: any, goal: any): any {
 // The record's state as this computer reads it now: a lapsed claim counts as pending.
 const recordState = (context: any) => effectiveState(context.continuationRecord ?? null);
 
+// A session took the answer, so no continuation starts again for it; the card says who took it, where the person follows up.
+const TAKEN_CONTINUE = "A session already took this answer.";
+const answerTaken = (context: any) => Boolean(context.asker?.taken) || context.gateRecord?.reason === TAKEN_REASON;
+
 // Continue is unavailable while the answer reaches the asker by itself, before an answer, once the work continued, while another
 // computer continues it, and when no way applies on this computer.
 function continueUnavailable(context: any) {
@@ -1179,6 +1586,7 @@ function continueUnavailable(context: any) {
   if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
   if (!context.gateRecord.answer) return "Answer the question first.";
+  if (answerTaken(context)) return TAKEN_CONTINUE;
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
   if (context.asker?.launched || context.launchedGate) return LAUNCHED_ASKER;
@@ -1304,6 +1712,12 @@ const GATE_CONTINUE = {
         const winner = await readContinuation(projectRoot, key as any);
         const reason = `${winner?.machine.host ?? "Another computer"} is continuing the work.`;
         throw fail("action_unavailable", reason, { reason });
+      }
+      // A take that the claim's sync brought here puts the record back as it was, and starts nothing.
+      const parsed = parseTarget(context.reference);
+      if (parsed && (await takenSince(projectRoot, parsed, env))) {
+        await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+        throw fail("action_unavailable", TAKEN_CONTINUE, { reason: TAKEN_CONTINUE });
       }
     }
     const record = claim.record;
@@ -2132,7 +2546,7 @@ async function applyRepositoryChange({ definition, read, request, entryOf }: { d
 }
 
 /** Every action, in listing order; a later action joins by adding its definition here. */
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, GATE_ADDRESS, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, NOTE_CONTINUE, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 
 /** The sentence on when an action's change takes effect, or null for an action the registry does not define. */
 export const actionEffect = (id: string) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
@@ -2152,7 +2566,8 @@ function view(definition: any, context: any) {
     available: reason === null,
     reason,
     confirm: definition.confirm(context),
-    revision: definition.revision(context)
+    revision: definition.revision(context),
+    ...(definition.setBy ? { setBy: definition.setBy(context) } : {})
   };
 }
 
@@ -2343,12 +2758,23 @@ export async function applyAction(request: { projectRoot: string; target: string
     return workspaceAccess.run(workspace, () => applyAction(rest));
   }
   const parsed = parseTarget(request.target);
+  // A withdrawal pressed here sends on the replies that this computer's person held for the gate's answer, on its documents, which it reads before the gate changes;
+  // a gate that closes any other way starts nothing, and its held replies reach their sessions as plain deliveries.
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && request.action === "gate.withdraw") {
+    const gate = await heldGate(request.projectRoot, parsed.reference).catch(() => null);
+    const result = await applyActionNow(request);
+    const gates = new Set([parsed.reference, ...(gate ? [gate.target] : [])]);
+    for (const location of gate?.documents ?? []) await sendWithdrawnHeld(request.projectRoot, location, gates, request.env ?? process.env);
+    return result;
+  }
   // An answer and a continuation of one gate run one after another on this computer, each reading the gate after the one before it,
   // so a second press, also from another checkout that shares the gate's records, never continues the same answer twice or writes
   // its refusal over the first's started continuation.
   if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && (request.action === "gate.answer" || request.action === "gate.continue")) {
     return serializeContinuation(request.projectRoot, gateKey(parsed) as any, () => applyActionNow(request));
   }
+  // A delivery's continuations run one after another in the same way, so a second press reads the delivery that the first left.
+  if (parsed?.kind === "note-delivery") return serializeContinuation(request.projectRoot, deliveryKey({ scope: parsed.scope, below: parsed.location, note: parsed.note, reply: parsed.reply, session: parsed.session }), () => applyActionNow(request));
   return applyActionNow(request);
 }
 
@@ -2375,12 +2801,47 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   });
   if (definition.settings) return applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
+  if (parsed.kind === "note-delivery") {
+    // Continue sends the delivery on the target its Goes to names, or the entry's preset, in this press; it records no history entry, since the delivery's own files say what became of it.
+    const checked = await check(definition, read, request);
+    const goal = replyGoal(read.entry, checked!.values.goesTo ?? null);
+    // A press that wakes, resumes, or starts a session here claims the delivery's continuation first, so a second press, here or on another computer, continues it no more.
+    const key = deliveryKey({ scope: parsed.scope, below: parsed.location, note: parsed.note, reply: parsed.reply, session: parsed.session });
+    const claim = goal.mode === "target" && goal.option.machine?.thisMachine ? await claimDelivery(projectRoot, key, read, goal.option, env) : null;
+    let deliveries: any[];
+    try {
+      deliveries = await continueSent({
+        projectRoot, location: read.artifact.location, path: read.artifact.path, sent: [{ note: parsed.note, reply: parsed.reply, session: parsed.session }],
+        goals: new Map([[parsed.session, goal]]), by: await thisParty(env), startNewSession: () => startReplySession(projectRoot, read.entry, env), env
+      });
+    } catch (error) {
+      if (claim) await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+      throw error;
+    }
+    if (claim) await finishDelivery(projectRoot, key, claim.record, goal, deliveries[0]);
+    const actions = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied: null, actions, artifact: { path: read.artifact.path, scope: read.artifact.scope }, deliveries };
+  }
   let applied = null;
   // This computer's claim on continuing an answer, written before the answer is recorded: { record, previous }, and where the answer goes.
   let claim: any = null;
   let goal: any = null;
   // The ids that a note action touched, { note, reply? }.
   let stored: any = null;
+  // How a person's note or reply continued each session it was sent to.
+  let deliveries: any[] | null = null;
+  if (definition.id === "gate.address") {
+    const checked = await check(definition, read, request);
+    let addressedTo;
+    try {
+      addressedTo = parseAddressedTo(checked!.values.to);
+    } catch (caught: any) {
+      throw fail("invalid_input", caught.message);
+    }
+    if (addressedTo === null) throw fail("invalid_input", "Choose who this question is addressed to.");
+    await setGateAddressedTo(projectRoot, gateKey(parsed) as any, addressedTo);
+    return { applied: await entryOf(checked, read), actions: [], addressedTo };
+  }
   if (parsed.kind === "approval") {
     // An ambiguous id is refused before any other check, whatever revision and input the request holds.
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });
@@ -2448,16 +2909,33 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     const actions = withdrawn ? [] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
     return { applied, actions, artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, note: recorded.note, ...(withdrawn ? {} : { launch: continued?.launch ?? null, continuation: continued?.continuation ?? null }) };
   } else if (parsed.kind === "artifact" || parsed.kind === "note") {
-    const checked = await check(definition, read, request);
+    // Reply and Add note take Goes to beside their fields.
+    const takesGoesTo = definition.id === "note.reply" || definition.id === "note.write";
+    const { goesTo: goesToRaw, ...fieldInput } = takesGoesTo && isRecord(input) ? input : { goesTo: undefined, ...(isRecord(input) ? input : {}) };
+    const checked = await check(definition, read, takesGoesTo && isRecord(input) ? { ...request, input: fieldInput } : request);
     applied = await entryOf(checked, read);
     // A note records who wrote it, so a checkout whose Git names no user is refused rather than storing an anonymous one.
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the note cannot record who wrote it; set one with git config user.name and write again.");
     const { artifact } = read;
     const author = { type: "person", name: applied.by.name, host: personHost() };
+    // Where the note or reply goes is decided before it is stored, from the targets of each session it reaches, so a Goes to that names no target it offers stores and starts nothing.
+    // An edit takes no Goes to, so each session it mentions is reached on its preset.
+    const entries = new Map<string, any>();
+    const goals = new Map<string, ReplyGoal>();
+    const chosen: Record<string, string> = takesGoesTo ? goesToInput(goesToRaw) : {};
+    const reached = reachedSessions(definition, read, checked!.after);
+    for (const holder of Object.keys(chosen)) if (!reached.some((item) => item.holder === holder)) throw notOfferedReply(holder, "The note does not reach that session.");
+    for (const { holder, workItem } of reached) {
+      const entry = await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
+      entries.set(holder, entry);
+      goals.set(holder, replyGoal(entry, chosen[holder] ?? null));
+    }
+    // Only a change that reaches a session names this computer, so any other needs no party.
+    const by = goals.size ? await thisParty(env) : null;
     // The store write repeats the artifact's version or the note's newest change under the artifact lock, so a change that lands after the read above is refused as stale.
     const written = await applyPersonNote(projectRoot, {
       location: artifact.location, label: artifact.scope.label, version: parsed.kind === "artifact" ? checked!.after.version : null, revision: parsed.kind === "note" ? artifact.revision : null,
-      operation: definition.operation(checked!.after, read), author, itemExists: roadmapHolds(projectRoot)
+      operation: definition.operation(checked!.after, read), author, itemExists: roadmapHolds(projectRoot), routes: by ? goalRoutes(goals, by) : new Map()
     }).catch((error) => {
       if (error?.code === "artifact_not_found" || error?.code === "note_unknown") throw unknownTarget(target);
       if (error?.code === "version_conflict" || error?.code === "note_changed") throw fail("stale_revision", parsed.kind === "artifact" ? "The file changed since the page read it." : "The note changed since the page read it.");
@@ -2466,8 +2944,15 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     stored = written.results[0];
-    // A person's own note or reply that was sent to sessions continues each that is not running, apart from the response; a change that a store sync brings starts nothing.
-    if (written.deliveries?.sent.length) continueDeliveries({ projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, env });
+    // A person's own note or reply that was sent to sessions continues each in the same press on its goal, whose route the store already keeps with it;
+    // a change that a store sync brings starts nothing.
+    if (by && written.deliveries?.sent.length) {
+      deliveries = await continueSent({
+        projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, goals, by, routed: false,
+        startNewSession: (session: string) => startReplySession(projectRoot, entries.get(session), env), env
+      });
+      await recordContinued(projectRoot, artifact.scope, written.deliveries.location, deliveries, goals, env);
+    }
     // The note action's history entry is the one that its change file gives every reader, so Recent changes lists it alike on this page, after a reload, and in every checkout that sees the artifact.
     const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
     applied = entry;
@@ -2551,7 +3036,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
         claim = { record: claimed.record, previous: claim ? claim.previous : claimed.previous };
       }
       return { entry, ...definition.change(context, checked.after) };
-    } })).entry;
+    }, env })).entry;
     // An answer to a work item's question is recorded on the question in the same action, so the shaping record holds what the person said,
     // and an answer to a work item's ready, merge, split, or kill gate applies its proposal in the same action, so no agent applies a choice the person did not make;
     // an answer to a kill's gates that withdraws or declines an artifact still in use, or kills before every artifact is answered or without a reason, is refused and records nothing.
@@ -2568,6 +3053,9 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       await restoreContinuation(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, claim.record, claim.previous).catch(() => {});
       claim = null;
     }
+    // The person's change of autonomy records who set it, with the action's history entry and author, beside the state; the action stands
+    // where the entry cannot be written, and who set autonomy then reads from the person's mark that the state keeps.
+    if (definition.id === "initiative.autonomy" && applied) await appendAutonomyEntry(projectRoot, parsed.initiative, reviewAppAutonomyEntry(applied, machineLabel()), { strict: false });
   }
   // An answer that no wait, open asker, or launched asker reads continues its work on this computer in the same request.
   const continued = claim && applied ? await continueAnswer({ projectRoot, parsed, read, claimed: claim.record, goal, env, indexer, checkouts, readOptions, by: applied.by, via: applied.via }) : null;
@@ -2578,7 +3066,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   // A note leaves its artifact unchanged, so the target lists its actions again, and the result names the artifact and the note it wrote.
   if (parsed.kind === "artifact" || parsed.kind === "note") {
     const actions = parsed.kind === "artifact" ? [view(definition, read)] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
-    return { applied, actions, artifact: { path: read.artifact.path, ...(read.artifact.path === null ? { location: read.artifact.location } : {}), scope: read.artifact.scope }, note: stored.note };
+    return { applied, actions, artifact: { path: read.artifact.path, ...(read.artifact.path === null ? { location: read.artifact.location } : {}), scope: read.artifact.scope }, note: stored.note, ...(deliveries ? { deliveries } : {}) };
   }
   // A withdrawn gate leaves the pending gates, so its target has no actions left.
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
@@ -2615,6 +3103,8 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
   return serializeContinuation(projectRoot, key, async () => {
     const context: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
     if (!context?.gateRecord?.answer || !context.machine || !context.continuation) return null;
+    // An answer that a session already took continues no more, as Continue refuses it, and its record stays as it is.
+    if (answerTaken(context)) return null;
     const record = context.continuationRecord ?? null;
     if (!record?.target || effectiveState(record) !== "pending" || record.target.machine.id !== context.machine.id || !continuesHere(context)) return null;
     const kind = record.target.kind;
@@ -2629,10 +3119,21 @@ export async function continueTargeted({ projectRoot, reference, env = process.e
     // A record that changed since this read, such as a switch to another computer or another computer's claim that a sync brought, is left as it is.
     const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
     if (!claim || (await confirmContinuationClaim(projectRoot, key, claim)) !== "won") return null;
+    // A take that a sync brought here since the read puts the record back as it was, and starts nothing.
+    if (await takenSince(projectRoot, parsed, env)) {
+      await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {});
+      return null;
+    }
     const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...(sentHere ? {} : { failure: reason }) };
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
+}
+
+// Whether the gate's answer is taken as it reads now; a read that fails leaves the continuation to the way it already chose.
+async function takenSince(projectRoot: string, parsed: any, env: NodeJS.ProcessEnv) {
+  const again: any = await readTarget(projectRoot, parsed, prismIndexer, undefined, env).catch(() => null);
+  return again ? answerTaken(again) : false;
 }
 
 // Continues an answer that this computer claimed: the gate is read again with its answer, the continuation runs, and each one that
@@ -2692,7 +3193,7 @@ async function applyLaunchAction({ projectRoot, definition, context, request, en
   const wake = { ...(outcome.wake === undefined ? {} : { wake: outcome.wake }), ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }) };
   if (outcome.record === false) return { applied: entry, actions: (await listActions({ projectRoot, target, indexer, env, checkouts })).actions, launch: outcome.launch, ...wake };
   try {
-    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }) });
+    await recordPersonAction({ projectRoot, initiative: outcome.initiative, prepare: async () => ({ entry }), env });
   } catch (error: any) {
     // A wake already posted its turn and cannot be taken back, so its result stands and the missing history entry is only a warning;
     // answering with an error would invite the person to wake the session again and post a second turn.

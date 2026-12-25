@@ -3,7 +3,7 @@
 // The contract's first clause names the glossary term Retry deadline and its second names Attempt timeout.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, writeText } from "./places-browser.mjs";
+import { ROOT, writeText } from "./review-demo.mjs";
 
 export const TOUCHED_SLICE = "retry-hardening/timeout-retries";
 

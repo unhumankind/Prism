@@ -1,0 +1,9 @@
+{
+  "kind": "design-view",
+  "samples": [
+    {
+      "path": "initiatives/sample-1/slices/sample-part/design-view.json",
+      "content": "{\n  \"schemaVersion\": 1,\n  \"writtenAt\": \"2026-01-02T03:04:05.678Z\",\n  \"design\": {\n    \"path\": \"docs/plans/sample-1/slice.md\",\n    \"contractSha256\": \"1111111111111111111111111111111111111111111111111111111111111111\"\n  },\n  \"tests\": [\n    {\n      \"path\": \"test/sample.test.mjs\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n    }\n  ],\n  \"examples\": [\n    {\n      \"clause\": 1,\n      \"file\": \"test/sample.test.mjs\",\n      \"test\": \"clause 1: a sample\",\n      \"example\": \"A made-up example.\"\n    }\n  ]\n}\n"
+    }
+  ]
+}

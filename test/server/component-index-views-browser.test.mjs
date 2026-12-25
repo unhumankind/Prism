@@ -69,7 +69,7 @@ test("the index panel and chip name the component of the running build and list 
 
 test("an invalid declaration's refusal shows as the index status's failure", async (t) => {
   resetBackgroundPreparation();
-  const { root, storage } = await project(t, { components: ["## Components", "- net: packages/net", "- app: packages/net/app", ""].join("\n") });
+  const { root, storage } = await project(t, { components: ["## Components", "- net: packages/net", "- app: packages/net/", ""].join("\n") });
   const { runtime, control } = await fakeRuntime(storage);
   await startBackgroundPreparation(root, { runtime, available: async () => true });
   const status = await readIndexingStatus(root, [storage]);

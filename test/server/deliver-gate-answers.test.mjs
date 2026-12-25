@@ -42,7 +42,7 @@ function runHook(payload, directory) {
 
 const prompt = (cwd, session = SESSION) => Readable.from([JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, cwd, prompt: "go" })]);
 
-test("delivers browser answers with the next prompt until the agent resolves them", async (context) => {
+test("delivers browser answers with the next prompt once, since the hook closes their gates", async (context) => {
   const { root, initiative, gates, directory } = await project(context);
   assert.equal(await deliverGateAnswers({ input: prompt(root), environment: {}, directory }), null);
   await answerUserGate({ projectRoot: root, initiative, id: gates[0], choice: "fresh-login", note: "Downloads are sensitive." });
@@ -52,10 +52,11 @@ test("delivers browser answers with the next prompt until the agent resolves the
   assert.match(text, /answered these Prism user gates in the review browser/);
   assert.match(text, new RegExp(`Gate ${gates[0]} \\(decision, initiative reports, slice authorize\\): "Fresh login or active session\\?" Answer: Require a fresh login\\. Note: Downloads are sensitive\\.`));
   assert.doesNotMatch(text, new RegExp(gates[1]));
-  assert.match(await runHook({ hook_event_name: "UserPromptSubmit", session_id: SESSION, cwd: root }, directory), /"additionalContext":"The user answered/);
+  assert.equal(await runHook({ hook_event_name: "UserPromptSubmit", session_id: SESSION, cwd: root }, directory), "", "the hook took the answer, so the next prompt hands it over no more");
   const { revision } = await readCoordinationState({ projectRoot: root, initiative });
   const current = await updateCoordinationState({ projectRoot: root, initiative, expectedRevision: revision, changes: { gateOperations: [{ op: "resolve", id: gates[0] }] } });
   assert.equal(current.state.pending.length, 1);
+  assert.deepEqual(current.alreadyClosed.map((gate) => gate.id), [gates[0]], "a resolve of the taken gate changes nothing");
   assert.equal(await deliverGateAnswers({ input: prompt(root), environment: {}, directory }), null);
   assert.equal(await runHook({ hook_event_name: "UserPromptSubmit", session_id: SESSION, cwd: root }, directory), "");
 });
@@ -101,8 +102,13 @@ test("delivers a gate's answer and resume reminder only to the session that aske
   const theirs = (await deliverGateAnswers({ input: prompt(root, OTHER), environment: {}, directory })).hookSpecificOutput.additionalContext;
   assert.match(theirs, new RegExp(otherGate));
   assert.doesNotMatch(theirs, new RegExp(gates[0]), "an answer to this session's gate never reaches the other session");
+  // The other session's prompt took its answer, so a resume reminds it only of the gate it asked since.
+  const { revision } = await readCoordinationState({ projectRoot: root, initiative: "search" });
+  const later = (await updateCoordinationState({ projectRoot: root, initiative: "search", expectedRevision: revision, changes: { gateOperations: [{ op: "ask", kind: "visual-review", question: "Review the search results.", artifacts: [] }] } })).openedGates[0].id;
+  await rememberAskedGates({ projectRoot: root, initiative: "search", gateIds: [later], session: sessionHolder({ CLAUDE_CODE_SESSION_ID: OTHER }), directory });
   const resumed = (await deliverGateAnswers({ input: start(root, "resume", OTHER), environment: {}, directory })).hookSpecificOutput.additionalContext;
-  assert.match(resumed, new RegExp(otherGate));
+  assert.match(resumed, new RegExp(later));
+  assert.doesNotMatch(resumed, new RegExp(otherGate), "a taken answer is not handed over again");
   assert.doesNotMatch(resumed, new RegExp(`${gates[0]}|${gates[1]}`), "a resumed session is reminded only of the gates it asked");
   assert.equal(await deliverGateAnswers({ input: prompt(root, "unknown-session"), environment: {}, directory }), null, "a session that asked nothing gets nothing");
   assert.equal(await deliverGateAnswers({ input: Readable.from([JSON.stringify({ hook_event_name: "UserPromptSubmit", cwd: root, prompt: "go" })]), environment: {}, directory }), null, "input without a session gets nothing");
@@ -125,13 +131,14 @@ test("a long question is shortened so that each gate keeps its id and whole answ
   assert.ok(one.length <= 3500, `the context stays within the bound, at ${one.length} characters`);
   assert.match(one, new RegExp(`Gate ${gates[0]} \\(decision, initiative reports\\): "Question 1: Which behavior[^"]*…" \\(question shortened; read the whole gate with get_coordination_state\\) Answer: Keep it 1\\. Note: Keep the current columns\\.$`, "m"));
   assert.doesNotMatch(one, /More gates are open/);
-  // Answers whose notes together fill the bound: the first gates keep their whole answers, and the rest wait for a later prompt.
+  // Answers whose notes together fill the bound: the first gates keep their whole answers, and the rest wait for a later prompt;
+  // the first answer was taken with the earlier prompt, so it is not handed over again.
   const note = (index) => `Note ${index}: ${"Keep the current columns and the order. ".repeat(40)}`.trim();
   await answerUserGate({ projectRoot: root, initiative, id: gates[1], choice: "keep", note: note(2) });
   await answerUserGate({ projectRoot: root, initiative, id: gates[2], choice: "keep", note: note(3) });
   const many = (await deliverGateAnswers({ input: prompt(root), environment: {}, directory })).hookSpecificOutput.additionalContext;
   assert.ok(many.length <= 3500, `the context stays within the bound, at ${many.length} characters`);
-  assert.match(many, new RegExp(`Gate ${gates[0]} .* Answer: Keep it 1\\. Note: Keep the current columns\\.$`, "m"));
+  assert.doesNotMatch(many, new RegExp(gates[0]), "a taken answer is handed over once");
   assert.ok(many.includes(`Answer: Keep it 2. Note: ${note(2)}`), "the second answer stays whole");
   assert.doesNotMatch(many, new RegExp(gates[2]), "a gate that does not fit is left out whole rather than cut");
   assert.match(many, /\n… More gates are open; read them with get_coordination_state/);

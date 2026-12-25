@@ -5,9 +5,9 @@ import { Readable } from "node:stream";
 import test from "node:test";
 import { deliverGateAnswers } from "../../dist/hooks/deliver-gate-answers.mjs";
 import { answerApproval, newRecord, parseRecord, rewriteStatusLines, serializeRecord, writtenStatus } from "../../dist/server/workflow/artifact-status.mjs";
-import { startStandaloneReview } from "../../dist/server/review/review-server-pool.mjs";
 import { answerArtifactApproval } from "../../dist/server/workflow/store-artifacts.mjs";
 import { actionOf, apply as applyOn, listing, writeHeaders } from "./fixtures/review-actions.mjs";
+import { presentReview } from "./fixtures/shared-review.mjs";
 import { pause } from "./fixtures/wait.mjs";
 import { adrFile, answerGate, browserRequest, checkout, eventually, git, isolateGit, ok, remoteFile, requirementFile, reviewBrowser, server, syncedWorkspace, version, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 import { viewerEvents } from "./fixtures/viewer-events.mjs";
@@ -173,9 +173,9 @@ test("an applied approval reaches every tab of the workspace that its checkouts 
   const env = { ...process.env, PRISM_REVIEW_APP_DIR: directory };
   const openBrowser = (url) => { opened.push(url); return true; };
   const baseOf = (url) => /^(.*\/[pw]\/[0-9a-f]{16})/.exec(new URL(url).href)[1];
-  const apiBase = baseOf((await startStandaloneReview({ projectRoot: api, env, openBrowser })).url);
+  const apiBase = baseOf((await presentReview(context, { projectRoot: api, env, openBrowser })).url);
   const headers = await writeHeaders(apiBase, opened.at(-1));
-  const webBase = baseOf((await startStandaloneReview({ projectRoot: web, env, openBrowser })).url);
+  const webBase = baseOf((await presentReview(context, { projectRoot: web, env, openBrowser })).url);
   assert.equal(webBase, apiBase, "both checkouts of the workspace open its one page");
   const [onWeb, onApi] = await Promise.all([viewerEvents(context, `${webBase}/api/events`, "action", 2), viewerEvents(context, `${apiBase}/api/events`, "action", 2)]);
   const answered = [];
@@ -224,7 +224,9 @@ test("an approval answer reaches the asking checkout with the next message once,
 
   const read = ok(await prism.call("get_artifact", { path: FILE }));
   assert.equal(read.status, "Draft");
-  assert.deepEqual({ ...read.latestAnswer, answeredAt: typeof read.latestAnswer.answeredAt, entry: typeof read.latestAnswer.entry }, { gate, status: "Approved", choice: "request-changes", note: "Name the currency.", answeredAt: "string", by: read.latestAnswer.by, entry: "string" });
+  const { resolution, ...latest } = read.latestAnswer;
+  assert.deepEqual({ ...latest, answeredAt: typeof latest.answeredAt, entry: typeof latest.entry }, { gate, status: "Approved", choice: "request-changes", note: "Name the currency.", answeredAt: "string", by: latest.by, entry: "string" });
+  assert.deepEqual([resolution.resolver, resolution.choice, resolution.evidence.entry], ["review-app", "request-changes", latest.entry], "the answer carries how its gate ended");
   assert.equal(read.latestAnswer.by.name, "Ada Reviewer");
 
   const again = await askApproval(prism);

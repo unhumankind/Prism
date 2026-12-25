@@ -139,7 +139,7 @@ test("§2 §3 a Claude Code main agent's claim records the model its session-fac
   assert.equal(read.record.slices.reports.claim.model, "claude-opus-5-5");
   assert.equal(read.claims.reports.host, "Claude Code");
   assert.equal(read.claims.reports.model, "claude-opus-5-5");
-  const { serveProject } = await import("./fixtures/kit-browser.mjs");
+  const { serveProject } = await import("./fixtures/review-demo.mjs");
   const { base } = await serveProject(context, space.root);
   const listed = await (await fetch(`${base}/api/claims`)).json();
   const entry = listed.claims.find((item) => item.ref === "slice:reports/reports");

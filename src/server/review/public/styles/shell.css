@@ -461,11 +461,21 @@ body {
 }
 
 .side-body {
+  /* A document toolbar at the top of the body spans its padding and sticks to its top edge. */
+  --prism-doc-toolbar-inset-block: var(--prism-space-4);
+  --prism-doc-toolbar-inset-inline: var(--prism-space-5);
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: var(--prism-space-4) var(--prism-space-5) var(--prism-space-5);
+  padding: var(--prism-doc-toolbar-inset-block) var(--prism-doc-toolbar-inset-inline) var(--prism-space-5);
   border-top: var(--prism-stroke) solid var(--prism-color-line);
+  /* A heading the panel scrolls to, or a control brought into view, stops below the document toolbar, whose height the toolbar sets while it is in the body. */
+  scroll-padding-top: calc(var(--prism-doc-toolbar-height, 0px) + var(--prism-space-7));
+}
+
+/* In the phone's bottom sheet the panel takes the sheet's whole height and its body scrolls, so the panel's head and the document toolbar stay in view. */
+#side-panel-sheet .side {
+  height: calc(100vh - var(--prism-bar-height));
 }
 
 .side-panel-note {
@@ -606,6 +616,27 @@ body {
 
 .coding-agents-note {
   margin: 0;
+}
+
+/* Desktop app: the section's lead, the release beside its row's text, and the quit dialog's message over its sessions. */
+.desktop-app-lead {
+  margin: var(--prism-space-5) 0;
+}
+
+.desktop-app-version {
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.quit-message {
+  margin: 0 0 var(--prism-space-5);
+}
+
+/* The note's text wraps beside Try again, whose caption stays whole. */
+#quit-dialog-retry {
+  flex: none;
 }
 
 /* Harnesses: the section's lead, then its rows, whose action column is wide enough for a whole Align to release button, and Set up every harness below them at their end edge. */
@@ -856,6 +887,24 @@ body {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--prism-space-5);
   min-width: 0;
+}
+
+/* The component's derived dependencies below Folder: the hint, the read-only Depends on list, and its quiet notes, one under another. */
+.component-editor-dependencies {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.component-editor-hint,
+.component-editor-note {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
 }
 
 /* Remove component stands at the footer's start and takes only its own width there, so Cancel and Done stay beside it on a phone. */

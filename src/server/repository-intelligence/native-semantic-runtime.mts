@@ -248,6 +248,12 @@ export class NativeSemanticRuntime implements ComponentRuntime {
     const key = component ? componentStorageKey(root, component.folder === "" ? "" : component.name) : projectStorageKey(root);
     return { root, directory: path.join(this.directory, "projects", key) };
   }
+  /** The content fingerprints whose index of a component of the project at projectRoot is stored on this machine, so a preparation of that content only loads it. */
+  async storedFingerprints(projectRoot: string, component: IndexComponent): Promise<Set<string>> {
+    const location = await this.location(projectRoot, component);
+    const names = await readdir(location.directory).catch(() => [] as string[]);
+    return new Set(names.flatMap(name => /^generation-([0-9a-f]{64})-.+\.json$/.exec(name)?.[1] ?? []));
+  }
   async published(directory: string): Promise<IndexPointer | undefined> {
     try { return await readJson<IndexPointer>(path.join(directory, "current.json")); }
     catch (error) { if (error.code !== "ENOENT") return { diagnostics: [{ code: "corrupt_asset", message: "The previous index pointer is invalid. Rebuild the index." }] }; }
@@ -408,8 +414,8 @@ export class NativeSemanticRuntime implements ComponentRuntime {
       if (typeof projectRoot === "string" && !fingerprints.has(projectRoot)) fingerprints.set(projectRoot, gitFingerprint(projectRoot));
       const fingerprint = typeof projectRoot === "string" ? await fingerprints.get(projectRoot)! : null;
       const read = ++this.reads, snapshot = await source.snapshot(), location = await this.location(snapshot.root, component);
-      // A retained baseline is not the working tree, so its index records no freshness.
-      const live = (snapshot as { enumerator?: string }).enumerator !== "retained";
+      // A retained baseline or a commit's files are not the working tree, so their index records no freshness and supersedes no build of the work tree.
+      const live = !["retained", "commit"].includes((snapshot as { enumerator?: string }).enumerator ?? "");
       if (expectedSnapshot && expectedSnapshot !== snapshot.sourceFingerprint) throw semanticError("stale_snapshot", "The expected repository snapshot has changed. Repeat the reuse search.");
       const generationKey = `${location.directory}\0${snapshot.sourceFingerprint}\0${manifest.identity}`;
       if (retryLimited && this.limited.get(generationKey)?.status === "degraded") this.limited.delete(generationKey);

@@ -7,7 +7,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, followingRun, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, followingRun, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storeLocationOf, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -68,6 +68,11 @@ const isRecord = (value: any) => value !== null && typeof value === "object" && 
 const formatOf: any = (type: any) => ARTIFACT_FORMATS.filter((entry) => entry.type === type).at(-1);
 const label = (entry: any) => entry.scope === null ? entry.path : `${entry.path} in scope ${entry.scope.label}`;
 const named = ({ path: file, scope }: any) => ({ path: file, scope });
+// A migration's source or target as its run records it: a store artifact also by its location in the store, which every checkout of the workspace shares.
+const namedAt = (kinds: any, entry: any) => {
+  const location = storeLocationOf(kinds, entry);
+  return location === null ? named(entry) : { ...named(entry), location };
+};
 const sameScope = (left: any, right: any) => (left?.label ?? null) === (right?.label ?? null);
 const versionOf = (bytes: any) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
@@ -711,7 +716,7 @@ async function proposed(input: any) {
       return { id, ...point, settled: settledBy.has(key) ? { reason: settledBy.get(key) } : null, asked: askedBy.has(key) ? { recommendation: askedBy.get(key) } : null };
     });
     const migration: any = {
-      id: earlier?.id ?? `migration-${randomBytes(8).toString("hex")}`, run: run.id, type, source: named(source), target: named(target), separateSource, summary: given.summary,
+      id: earlier?.id ?? `migration-${randomBytes(8).toString("hex")}`, run: run.id, type, source: namedAt(artifactKinds(config), source), target: namedAt(artifactKinds(config), target), separateSource, summary: given.summary,
       diff: unifiedDiff(source.text, content, { from: `a/${source.path}`, to: `b/${target.path}` }),
       targetDiff: existing ? unifiedDiff(existing.text, content, { from: `a/${target.path}`, to: `b/${target.path}` }) : null,
       leftovers: given.leftovers, unknowns: checked.unknowns, conflicts, points: shownPoints, status: "proposed", proposedAt: new Date().toISOString(), continuingAt: earlier?.continuingAt ?? null,
@@ -744,7 +749,11 @@ function settledTarget(run: any, target: any) {
 const storeKindOfPath = (config: any, file: any) => artifactAddress(artifactKinds(config), file)?.kind ?? null;
 
 // What a proposal's checks passed: its type, artifacts, content, conflicts, leftovers, points, and the versions it was proposed from, so an apply refuses a record changed after them.
-const proposedDigest = (migration: any) => versionOf(Buffer.from(JSON.stringify([migration.type, migration.source, migration.target, migration.separateSource, migration.content, migration.conflicts, migration.leftovers, migration.points.map(pointDetail), migration.versions]), "utf8"));
+// A store artifact counts by its location, so a checkout that configures it at another path than the proposing checkout's still finds the proposal unchanged.
+const digestOf = (migration: any, entry: (named: any) => any) => versionOf(Buffer.from(JSON.stringify([migration.type, entry(migration.source), entry(migration.target), migration.separateSource, migration.content, migration.conflicts, migration.leftovers, migration.points.map(pointDetail), migration.versions]), "utf8"));
+const proposedDigest = (migration: any) => digestOf(migration, ({ location, ...entry }: any) => typeof location === "string" ? { location, scope: entry.scope } : entry);
+// A proposal recorded before its artifacts had locations was digested with each artifact's path, which the checkout that proposed it still reads.
+const unchangedSinceProposal = (migration: any) => migration.digest === proposedDigest(migration) || migration.digest === digestOf(migration, ({ location, ...entry }: any) => entry);
 
 // ---- Entries and choices ----
 
@@ -828,6 +837,8 @@ function placed(config: any, migration: any) {
   const sourceStore = hasStore && storePath(config, migration.source.path);
   for (const [name, entry, store] of [["source", migration.source, sourceStore], ["target", migration.target, targetStore]]) {
     if (store !== (entry.scope !== null)) throw fail("record_invalid", `The ${name} of the format migration ${migration.id} is placed where Prism does not keep ${entry.path}.`, { id: migration.id });
+    // A located store artifact's digest holds its location, so the path this checkout applies must name that location here.
+    if (entry.location !== undefined && storeLocationOf(artifactKinds(config), entry) !== entry.location) throw fail("record_invalid", `The ${name} of the format migration ${migration.id} names a store file that ${entry.path} does not name in this checkout.`, { id: migration.id });
   }
   const separate = !(migration.source.path === migration.target.path && sameScope(migration.source.scope, migration.target.scope) && sourceStore === targetStore);
   if (migration.separateSource !== separate) throw fail("record_invalid", `The format migration ${migration.id} does not say whether its source is separate as its paths do.`, { id: migration.id });
@@ -842,7 +853,7 @@ export async function checkGroupRecords(root: any, run: any, migrations: any) {
   const config = await readWorkflowConfig(root);
   for (const migration of migrations) {
     placed(config, migration);
-    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism applies none of the run's remaining migrations; propose it again.`, { id: migration.id });
+    if (!unchangedSinceProposal(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism applies none of the run's remaining migrations; propose it again.`, { id: migration.id });
   }
 }
 
@@ -864,7 +875,7 @@ export async function applyGroup(root: any, run: any, migrations: any, at: any, 
   const stale = [];
   for (const migration of migrations) {
     const { sourceStore, targetStore } = placed(config, migration);
-    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism did not apply it; propose it again.`, { id: migration.id });
+    if (!unchangedSinceProposal(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism did not apply it; propose it again.`, { id: migration.id });
     const readOf = (entry: any, store: any) => readArtifact(root, config, { path: entry.path, ...(store ? scopeInputOf(entry.scope) : {}) }, { store });
     const source = await readOf(migration.source, sourceStore);
     const target = migration.separateSource ? await readOf(migration.target, targetStore) : source;

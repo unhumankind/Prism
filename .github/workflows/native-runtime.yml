@@ -1,4 +1,4 @@
-name: Native semantic runtime
+name: Native runtime
 
 on:
   workflow_call:
@@ -11,28 +11,28 @@ on:
         required: true
         type: string
   pull_request:
-    paths: ['src/**', 'dist/server/**', 'dist/native-runtime/**', 'dist/hooks/**', 'test/**', 'hooks/**', '.claude-mcp.json', '.codex-mcp.json', 'package.json', 'tsconfig.native.json', 'scripts/build-native-runtime.mjs', 'scripts/native-build/**', 'vendor/native-runtime/**', '.github/workflows/native-runtime.yml', '.github/workflows/release.yml']
+    paths: ['src/**', 'dist/server/**', 'dist/native-runtime/**', 'dist/hooks/**', 'test/**', 'hooks/**', 'hooks.json', '.claude-mcp.json', '.codex-mcp.json', '.antigravity-plugin/**', 'mcp_config.json', 'package.json', 'tsconfig.native.json', 'scripts/build-native-runtime.mjs', 'scripts/native-build/**', '.github/actions/test-native-runtime/**', 'vendor/native-runtime/**', '.github/workflows/native-runtime.yml', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  runtime:
+  build-and-test:
+    name: Build & test (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            platform: darwin-arm64
-          - os: macos-15-intel
-            platform: darwin-x64
           - os: ubuntu-24.04
             platform: linux-x64
+            label: Linux x64
           - os: ubuntu-24.04-arm
             platform: linux-arm64
+            label: Linux arm64
           - os: windows-2025
             platform: win32-x64
+            label: Windows x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -45,21 +45,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.16.0'
-      - name: Install pinned build dependencies without scripts
-        run: |
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-      - name: Build the runtime from TypeScript
-        run: npm run build:native
-      - name: Patch the embedded SDK
-        run: node dist/native-runtime/patch-codegraph.mjs src/native-runtime/node_modules/@colbymchenry/codegraph-${{ matrix.platform }}/lib/dist
-      - name: Stage native dependencies
-        run: npm run stage:native
-
-      - name: Test parsers, language relationships, and containment
-        run: |
-          node --liftoff-only --test --test-reporter=tap --test-timeout=120000 test/native-runtime/*.test.mjs
-          node --test --test-reporter=tap --test-timeout=120000 scripts/native-build/*.test.mjs test/server/native-semantics.test.mjs test/server/conservation.test.mjs
+      - uses: ./.github/actions/test-native-runtime
       - name: Build an immutable runtime archive
         env:
           # Bundles are published only as assets of the release they ship in, so their metadata names that release.
@@ -75,4 +61,43 @@ jobs:
           path: |
             dist/native/*.tar.gz
             dist/native/${{ matrix.platform }}.json
+          compression-level: 0
+
+  # Packing compiles nothing for a machine, so Linux writes the same bytes for a Mac as a Mac does, and no build waits for one of GitHub's few Macs.
+  # mac-checks.yml and verify-mac.yml run the macOS runtime on real ones.
+  pack-macos:
+    name: Pack (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: arm64
+            label: macOS arm64
+          - cpu: x64
+            label: macOS x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - name: Install pinned build dependencies without scripts
+        run: |
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund --os=darwin --cpu=${{ matrix.cpu }}
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+      - name: Build the runtime from TypeScript
+        run: npm run build:native
+      - name: Build an immutable runtime archive
+        env:
+          PRISM_NATIVE_RELEASE_BASE: https://github.com/${{ github.repository }}/releases/download/${{ inputs.release_tag || 'unreleased' }}
+        run: node scripts/build-native-runtime.mjs --platform darwin-${{ matrix.cpu }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-darwin-${{ matrix.cpu }}
+          path: |
+            dist/native/*.tar.gz
+            dist/native/darwin-${{ matrix.cpu }}.json
           compression-level: 0

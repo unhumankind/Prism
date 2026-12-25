@@ -96,9 +96,10 @@ test("clause 18: components are written as a block mapping that reads back as th
     { name: "shared", folder: "packages/shared", testCommand: null, dependsOn: [] }
   ];
   const answer = ok(await set([{ op: "set", key: "components", value: components }]));
-  assert.deepEqual(byKey(answer).components.value, components);
+  assert.deepEqual(byKey(answer).components.value, components.map(({ dependsOn: _ignored, ...component }) => component), "a dependsOn of an item is ignored");
   const written = await text();
   assert.ok(written.startsWith("schemaVersion: 1\ncomponents:\n  billing:\n"), written);
+  assert.doesNotMatch(written, /dependsOn/, "no component is written with dependencies");
   assert.ok(written.endsWith("sharedPaths: []\n"), "the next key is untouched");
 });
 
@@ -124,10 +125,8 @@ test("clauses 15, 20: values that break a rule are refused with the key and the 
     [{ key: "storeSync", value: "sometimes" }, "enum"],
     [{ key: "project.runStatistics.collection", value: "maybe" }, "enum"],
     [{ key: "stack.languages", value: ["TypeScript"] }, "type"],
-    [{ key: "components", value: [{ name: "billing", folder: "packages/billing", testCommand: null, dependsOn: [] }, { name: "payments", folder: "packages/billing/pay", testCommand: null, dependsOn: [] }] }, "component_overlap"],
-    [{ key: "components", value: [{ name: "billing", folder: "packages/billing", testCommand: null, dependsOn: ["ledger"] }] }, "component_dependency_unknown"],
-    [{ key: "components", value: [{ name: "a", folder: "a", testCommand: null, dependsOn: ["b"] }, { name: "b", folder: "b", testCommand: null, dependsOn: ["a"] }] }, "component_cycle"],
-    [{ key: "components", value: [{ name: "Bad Name", folder: "x", testCommand: null, dependsOn: [] }] }, "repository_name"]
+    [{ key: "components", value: [{ name: "billing", folder: "packages/billing", testCommand: null }, { name: "payments", folder: "packages/billing/", testCommand: null }] }, "component_overlap"],
+    [{ key: "components", value: [{ name: "Bad Name", folder: "x", testCommand: null }] }, "repository_name"]
   ];
   for (const [operation, rule] of cases) {
     const error = refused(await set([{ op: "set", ...operation }]), "setting_invalid");

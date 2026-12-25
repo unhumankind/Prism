@@ -21,17 +21,23 @@ const DECLARATION = [
   `  - Test command: ${command("shared")}`,
   "- billing: packages/billing",
   `  - Test command: ${command("billing")}`,
-  "  - Depends on: shared",
   "- web: apps/web",
-  "  - Depends on: billing",
   ""
 ].join("\n");
+// billing uses shared and web uses billing through their package.json files at the tested commit.
+const manifest = (name, dependencies = []) => `${JSON.stringify({ name, dependencies: Object.fromEntries(dependencies.map((item) => [item, "*"])) })}\n`;
+const MANIFESTS = { "packages/shared/package.json": manifest("shared"), "packages/billing/package.json": manifest("billing", ["shared"]), "apps/web/package.json": manifest("web", ["billing"]) };
 
-const verify = (root, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const verify = async (root, extra = {}) => {
+  let answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
+  while (answer?.status === "running") answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
+  return answer;
+};
 
 // A one-slice scope in shared whose slice passed, so billing and web depend on it.
 async function finishedScope(context) {
-  const root = await componentProject(context, { config: workflow({ components: DECLARATION }), requirements: ["r.md#2"] });
+  const root = await componentProject(context, { config: workflow({ components: DECLARATION }), files: MANIFESTS, requirements: ["r.md#2"] });
   await writeFile(path.join(root, `docs/plans/${INITIATIVE}/slice.md`), "# Work\n\n## Contract\n1. Shared values.\n\n## Changes\n- change `packages/shared/index.mjs`: `shared` (§1)\n");
   await update(root, [{ op: "propose_design", slug: INITIATIVE, operations: [{ op: "accept_design", slug: INITIATIVE, frozenTests: ["packages/shared/test/shared.test.mjs"], review: "none", component: "shared" }] }]);
   await update(root, [{ op: "accept_proposal", slug: INITIATIVE, reviewRequired: [] }]);
@@ -47,11 +53,13 @@ test("a dependents' gate and a slice's gate never answer each other", async (con
   const root = await finishedScope(context);
   const asked = await verify(root, { dependents: true });
   assert.equal(asked.status, "approval_needed");
-  assert.deepEqual(asked.commands, [
+  assert.deepEqual(asked.commands.map(({ command, folder, components }) => ({ command, folder, components })), [
     { command: command("billing"), folder: "packages/billing", components: ["root/billing"] },
     { command: command("root", 0), folder: "", components: ["root/web"] }
   ]);
   // A changed slice command opens a slice gate, which cannot answer the dependents' gate, nor the other way round.
+  // A slice that recorded its command needs a new one once the configuration changes (test-discovery.md§8), so the slice reads the configuration as one accepted before slices recorded their command.
+  await rm(path.join(root, `.prism/initiatives/${INITIATIVE}/slices/${INITIATIVE}/test-command.json`));
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(command("shared"), `${command("shared")} again`) }));
   const sliceGate = await verify(root);
   assert.equal(sliceGate.status, "approval_needed");
@@ -78,5 +86,5 @@ test("the dependents' question names each command and its project-relative folde
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: DECLARATION.replace("- web: apps/web\n", `- web: apps/web\n  - Test command: ${command("root", 2)}\n`) }));
   const again = await verify(root, { dependents: true });
   assert.equal(again.status, "approval_needed");
-  assert.deepEqual(again.commands, [{ command: command("root", 2), folder: "apps/web", components: ["root/web"] }]);
+  assert.deepEqual(again.commands.map(({ command, folder, components }) => ({ command, folder, components })), [{ command: command("root", 2), folder: "apps/web", components: ["root/web"] }]);
 });

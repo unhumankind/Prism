@@ -91,8 +91,9 @@ async function acquireFileLock(artifactPath: string, makeError: MakeError, optio
     } catch (caught) {
       if (caught.code !== "EEXIST") {
         // Windows keeps a lock file that its holder just removed until every reader of it closes it, and refuses to create it again meanwhile with EPERM,
-        // so on Windows that refusal waits like a held lock until the deadline.
-        if (process.platform === "win32" && (caught.code === "EPERM" || caught.code === "EACCES") && Date.now() < deadline) {
+        // so on Windows that refusal waits like a held lock until the deadline, and past it ends as a held lock does, which a caller that tries once, as a store sync does, takes as busy.
+        if (process.platform === "win32" && (caught.code === "EPERM" || caught.code === "EACCES")) {
+          if (Date.now() >= deadline) break;
           await wait(25);
           continue;
         }
@@ -187,6 +188,15 @@ export async function renameWhenFree(from: string, to: string, { renameFile = re
   }
 }
 
+// Observers of every atomic write, such as the store read layer, which moves a store to a new revision when one of its files is replaced.
+const atomicWriteObservers = new Set<(target: string) => void>();
+
+/** Calls observer with the path of each file that writeAtomically replaced or tried to replace, and returns a function that stops it. */
+export function observeAtomicWrites(observer: (target: string) => void) {
+  atomicWriteObservers.add(observer);
+  return () => { atomicWriteObservers.delete(observer); };
+}
+
 export interface AtomicWriteOptions { renameFile?: (from: string, to: string) => Promise<void>; mode?: number; beforeTemporary?: (path: string) => Promise<void>; afterTemporary?: (path: string) => Promise<void> }
 
 // A file that a record store shares is written under its write lock, from its own-write record until the write lands, so a sync that reads the record and then takes the lock finds the write on disk.
@@ -218,7 +228,13 @@ async function writeAtomicallyNow(artifactPath: string, contents: string | Uint8
     } finally {
       await handle.close();
     }
-    await renameFile(temporaryPath, artifactPath);
+    try { await renameFile(temporaryPath, artifactPath); }
+    finally {
+      // A rename that failed may still have replaced the file, as a retried rename can, so observers hear of every attempt.
+      for (const observer of atomicWriteObservers) {
+        try { observer(artifactPath); } catch {}
+      }
+    }
     committed = true;
   } finally {
     try {

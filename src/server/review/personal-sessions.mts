@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
+import { stableFolder } from "../channel.mjs";
 import { errorFields, log } from "../log.mjs";
 import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
 import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
@@ -20,6 +21,7 @@ import { MOVE_NOTICE_MS } from "./release-move.mjs";
 // Two relays of one host session share one context, and a context ends once no open session holds it.
 
 export const SESSION_IDLE_MS = 180 * 1000;
+export const CLI_SESSION_IDLE_MS = 30 * 60 * 1000;
 const NOTIFICATION_WAIT_MS = 25 * 1000;
 const NOTIFICATION_LIMIT = 1000;
 const SWEEP_MS = 10 * 1000;
@@ -34,7 +36,7 @@ const HOOK_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // The variables Prism reads from a session, SESSION_VARIABLE, come to a context from its hello and never from this process's environment.
 // Variables that place the server's own state, which only the server sets for a context.
 // No credential travels either, whatever the hello sends: helloVariable refuses one by its name in any letter case.
-const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV|PRISM_RELEASE_NOTICE)$/;
+const SERVER_VARIABLE = /^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR|PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_STORE_GIT_ENV|PRISM_RELEASE_NOTICE|PRISM_MCP_TOOLS)$/;
 // Settings of the server process itself, rather than of any one session, which a context keeps unless its hello names its own.
 export const PROCESS_SETTING = /^(?:PRISM_LOG_LEVEL|PRISM_LOG_DIR|PRISM_STORE_HANDOFF|PRISM_NATIVE_ASSET_MANIFEST|PRISM_REVIEW_BROWSER_ON_START)$/;
 
@@ -103,7 +105,8 @@ export function contextEnvironment(context: Hello["context"], directory: string,
   }
   if (context.projectDir !== null && environment.CLAUDE_PROJECT_DIR === undefined) environment.CLAUDE_PROJECT_DIR = context.projectDir;
   if (context.pluginData !== null && environment.CLAUDE_PLUGIN_DATA === undefined && environment.PLUGIN_DATA === undefined) environment.PLUGIN_DATA = context.pluginData;
-  environment.PRISM_REVIEW_APP_DIR = directory;
+  // The stable folder each plugin derives its own folder from, so a stable plugin that a preview server starts never reaches the preview server.
+  environment.PRISM_REVIEW_APP_DIR = stableFolder(directory);
   // A context and a hook know they run under the personal server, so a context asks the server to launch an agent run rather than launching one itself.
   environment[PERSONAL_CONTEXT_VARIABLE] = "1";
   // The store clones are this server's, so its own Git settings reach a context for the store's Git commands alone, in one variable that
@@ -132,6 +135,7 @@ export type Move = { release: string; folder: string };
 // it opens soon after its start hears of a move.
 export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, skip = new Set(), startNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; skip?: Set<string>; startNote?: StartNote | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
+  const cliSessions = new Map<string, string>();
   const contexts = new Map<string, any>();
   // Contexts whose stop began, as an ended session's does, until their processes have exited, which the server's own stop waits for too.
   const endingContexts = new Set<Promise<void>>();
@@ -259,6 +263,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
     const session = sessions.get(id);
     if (!session) return;
     sessions.delete(id);
+    if (session.cliKey && cliSessions.get(session.cliKey) === id) cliSessions.delete(session.cliKey);
     if (![...sessions.values()].some((other) => other.contextKey === session.contextKey)) {
       told.delete(session.contextKey);
       pendingNotes.delete(session.contextKey);
@@ -525,11 +530,78 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
   }, SWEEP_MS);
   sweep.unref();
 
+  async function cliCall(body: any) {
+    if (closing) throw stopping();
+    if (!isObject(body) || !isObject(body.hello) || !isObject(body.message)) {
+      throw statusError(400, "The body must be an object with hello and message.");
+    }
+    const hello = parseHello(body.hello);
+    const cliKey = hello.context.hostSession !== null
+      ? `host:${hello.context.hostSession}`
+      : `cwd:${hello.context.projectDir ?? hello.context.cwd}`;
+    let id = cliSessions.get(cliKey);
+    let session = id ? sessions.get(id) : undefined;
+    if (!session) {
+      let createdId = randomBytes(12).toString("base64url");
+      while (sessions.has(createdId)) createdId = randomBytes(12).toString("base64url");
+      id = createdId;
+      const contextKey = hello.context.hostSession === null ? `cli:${cliKey}` : `host:${hello.context.hostSession}`;
+      const opens = ![...sessions.values()].some((other) => other.contextKey === contextKey);
+      if (opens && startNote && Date.now() - startedAt <= MOVE_NOTICE_MS && (!startNote.otherReleaseOnly || hello.release !== release)) {
+        pendingNotes.set(contextKey, [startNote.text(hello.release)]);
+      }
+      session = {
+        id: createdId,
+        hello,
+        contextKey,
+        cli: true,
+        cliKey,
+        hostSession: hello.context.hostSession,
+        release: hello.release,
+        client: hello.client,
+        projectDir: hello.context.projectDir,
+        expiresAt: Date.now() + CLI_SESSION_IDLE_MS,
+        notifications: [] as any[],
+        seq: 0,
+        waiters: new Set<() => void>(),
+        calls: new Map<string, any>()
+      };
+      sessions.set(createdId, session);
+      cliSessions.set(cliKey, createdId);
+      if (session.projectDir !== null) onLive(createdId, session.projectDir, session.expiresAt, () => sessions.get(createdId) === session);
+      log.info("session_opened", { release: hello.release, client: hello.client?.name ?? null, cli: true });
+    } else {
+      session.hello = hello;
+      session.release = hello.release;
+      session.client = hello.client;
+      if (session.projectDir === null && hello.context.projectDir !== null) session.projectDir = hello.context.projectDir;
+      session.expiresAt = Date.now() + CLI_SESSION_IDLE_MS;
+      if (session.projectDir !== null) onLive(session.id, session.projectDir, session.expiresAt, () => sessions.get(session.id) === session);
+      const live = contexts.get(session.contextKey);
+      if (live && !live.ended && hello.context.commandEnvironment) {
+        live.write({ jsonrpc: "2.0", method: COMMAND_ENVIRONMENT_METHOD, params: { environment: hello.context.commandEnvironment } });
+      }
+    }
+    return message(session.id, { message: body.message });
+  }
+
+  async function endCliHost(body: any) {
+    if (!isObject(body) || typeof body.hostSession !== "string" || !body.hostSession.trim()) {
+      throw statusError(400, "The body's hostSession must be a non-empty string.");
+    }
+    const id = cliSessions.get(`host:${body.hostSession.trim()}`);
+    if (!id) return { ended: false };
+    await end(id);
+    return { ended: true };
+  }
+
   /** Answers a session route, or returns undefined for a route that is not one. */
   async function answer(method: string, route: string, query: URLSearchParams, body: () => any) {
     if (route === "/control/sessions" && method === "POST") return open(body());
     if (route === "/control/sessions" && method === "GET") return list();
     if (route === "/control/hooks" && method === "POST") return hook(body());
+    if (route === "/control/cli/call" && method === "POST") return cliCall(body());
+    if (route === "/control/cli/end" && method === "POST") return endCliHost(body());
     const one = /^\/control\/sessions\/([^/]+)(\/messages|\/notifications)?$/.exec(route);
     if (!one) return undefined;
     const [, id, rest] = one;

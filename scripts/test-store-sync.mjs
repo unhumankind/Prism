@@ -10,13 +10,17 @@ import { fileURLToPath } from "node:url";
 
 const SUITES = [
   "record-store-sync.test.mjs",
+  "record-store-sync-merges.test.mjs",
   "record-store-sync-paths.test.mjs",
+  "record-store-sync-paths-carried.test.mjs",
   "record-store-sync-raw-files.test.mjs",
   "record-store-sync-crash.test.mjs",
   "record-store-sync-old-git.test.mjs",
   "record-store-sync-git-settings.test.mjs",
   "record-store-sync-remote-side.test.mjs",
   "record-store-sync-letter-case.test.mjs",
+  "record-store-sync-letter-case-edges.test.mjs",
+  "record-store-sync-letter-case-artifacts.test.mjs",
   "artifact-sync-layout.test.mjs",
   "artifact-sync-line-endings.test.mjs",
   "artifact-sync-moves.test.mjs",

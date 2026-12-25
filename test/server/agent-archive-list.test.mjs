@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { archiveProject, entryOf, get, INITIATIVE } from "./fixtures/archived-launches.mjs";
 import { plannedSlices } from "./fixtures/agents.mjs";
-import { writeClaim } from "./fixtures/kit-browser.mjs";
+import { writeClaim } from "./fixtures/review-demo.mjs";
 
 // /api/agents with archived launched sessions and old expired claims: where an archived session is listed, when it leaves the archive
 // by itself, and what the counts of the top bar and the Agents page leave out.

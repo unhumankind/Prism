@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { HOST_REQUEST_REFUSAL, KEPT_EARLY_COMPLETIONS, LAUNCH_NOTE, MAX_LINE_BYTES, TOOL_NAME_MAX, TRACKED_TASKS, hostArguments, hostConversation, hostEnvironment } from "../../dist/server/session/launch-hosts.mjs";
+import { reviewAppReach } from "../../dist/server/session/review-app-reach.mjs";
 
 // The conversations of launched hosts over their standard input and output: which lines count, what Prism writes,
 // when it closes the host's input, and what a run reports.
@@ -38,6 +39,13 @@ test("the host arguments are Claude Code's fixed flags with its session id, and 
 test("the host environment drops the host session variables and names the launch", () => {
   const env = hostEnvironment({ PATH: "/bin", CLAUDECODE: "1", CODEX_THREAD_ID: "t", KEEP: "k" }, "launch-0123456789abcdef");
   assert.deepEqual(env, { PATH: "/bin", KEEP: "k", PRISM_LAUNCH: "launch-0123456789abcdef" });
+});
+
+test("a launched session reads this machine's review app as reachable, whatever reachability its starter read", () => {
+  for (const starter of [{ CLAUDE_CODE_REMOTE: "true" }, { PRISM_REVIEW_APP_REACHABLE: "no" }, { CLAUDE_CODE_REMOTE_SESSION_ID: "cse_01Starter" }, { ANTIGRAVITY_REMOTE: "true" }, { JULES_SESSION_ID: "jules-1" }, { DEVBOX: "1" }, { DEBOX: "1" }]) {
+    const env = hostEnvironment({ PATH: "/bin", ...starter }, "launch-0123456789abcdef");
+    assert.deepEqual(reviewAppReach(env), { reachable: "reachable", source: "launched" }, JSON.stringify(starter));
+  }
 });
 
 test("a line that is no JSON object, or longer than 1 MiB, is ignored", () => {

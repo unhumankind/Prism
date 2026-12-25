@@ -159,7 +159,8 @@ test("clause 59: the catalog's toolbar and query choose its theme, density, and 
   }
 });
 
-test("clauses 21, 22: text and field and choice boundaries in the control entries reach WCAG AA in both themes and densities", { skip, timeout: 120000 }, async (context) => {
+// The catalog sweeps below walk every entry in two themes, so their time grows with the CPU they get: beside the layout check on a loaded CI runner a sweep that takes 20 s alone has taken over 120 s.
+test("clauses 21, 22: text and field and choice boundaries in the control entries reach WCAG AA in both themes and densities", { skip, timeout: 300000 }, async (context) => {
   await useAppDirectory(context);
   const { base } = await serveProject(context, await emptyProject(context));
   const browser = await launch(context);
@@ -177,7 +178,7 @@ test("clauses 21, 22: text and field and choice boundaries in the control entrie
   }
 });
 
-test("clause 23: every keyboard focus stop on the catalog shows a 2px focus outline that reaches 3:1", { skip, timeout: 120000 }, async (context) => {
+test("clause 23: every keyboard focus stop on the catalog shows a 2px focus outline that reaches 3:1", { skip, timeout: 300000 }, async (context) => {
   await useAppDirectory(context);
   const { base } = await serveProject(context, await emptyProject(context));
   const browser = await launch(context);

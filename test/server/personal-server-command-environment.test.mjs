@@ -32,7 +32,7 @@ const probe = (marker) => {
     const { setSessionCommandEnvironment } = await import(${JSON.stringify(pathToFileURL(path.join(DIST, "server", "machine-environment.mjs")).href)});
     const { commandEnvironment } = await import(${JSON.stringify(pathToFileURL(path.join(DIST, "server", "workflow", "verification.mjs")).href)});
     const before = commandEnvironment();
-    const taken = setSessionCommandEnvironment({ PATH: process.env.PATH, PLAYWRIGHT_BROWSERS_PATH: "/opt/pw-browsers", CLAUDE_PLUGIN_ROOT: "/plugin", PRISM_STORE_GIT_ENV: "{}", NODE_USE_ENV_PROXY: "1", COUNT: 2 });
+    const taken = setSessionCommandEnvironment({ PATH: process.env.PATH, PLAYWRIGHT_BROWSERS_PATH: "/opt/pw-browsers", CLAUDE_PLUGIN_ROOT: "/plugin", PRISM_STORE_GIT_ENV: "{}", NODE_USE_ENV_PROXY: "1", PRISM_MCP_TOOLS: "verify_slice", COUNT: 2 });
     const after = commandEnvironment();
     process.stdout.write(JSON.stringify({ taken, before: before.CONTEXT_ONLY ?? null, browsers: after.PLAYWRIGHT_BROWSERS_PATH ?? null, contextOnly: after.CONTEXT_ONLY ?? null, serverOnly: ["CLAUDE_PLUGIN_ROOT", "PRISM_STORE_GIT_ENV", "NODE_USE_ENV_PROXY", "COUNT"].filter((name) => name in after) }));
   `;
@@ -49,4 +49,21 @@ test("a personal server's context runs a test command with the session's environ
 
 test("a process that serves its session directly takes no handed environment and runs a test command with its own", () => {
   assert.deepEqual(probe(false), { taken: false, before: "context", browsers: null, contextOnly: "context", serverOnly: [] });
+});
+
+test("a test command gets no PRISM_MCP_TOOLS, from the server's own environment or the session's, so a Prism server that a project's tests start lists every tool", () => {
+  // The test guard takes the variable out of this process, so the child that reads it is given it by name.
+  const script = `
+    const { setSessionCommandEnvironment } = await import(${JSON.stringify(pathToFileURL(path.join(DIST, "server", "machine-environment.mjs")).href)});
+    const { commandEnvironment } = await import(${JSON.stringify(pathToFileURL(path.join(DIST, "server", "workflow", "verification.mjs")).href)});
+    const own = commandEnvironment();
+    const session = { PATH: process.env.PATH, KEPT: "1", PRISM_MCP_TOOLS: process.env.PRISM_MCP_TOOLS };
+    const taken = setSessionCommandEnvironment(session);
+    const handed = commandEnvironment();
+    const read = (env) => ({ kept: env.KEPT ?? null, tools: env.PRISM_MCP_TOOLS ?? null });
+    process.stdout.write(JSON.stringify({ given: read(process.env), taken, own: read(own), handed: read(handed) }));
+  `;
+  const env = { ...process.env, PRISM_PERSONAL_CONTEXT: "1", KEPT: "1", PRISM_MCP_TOOLS: "wait_for_user_gate,verify_slice" };
+  const seen = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" }));
+  assert.deepEqual(seen, { given: { kept: "1", tools: "wait_for_user_gate,verify_slice" }, taken: true, own: { kept: "1", tools: null }, handed: { kept: "1", tools: null } });
 });

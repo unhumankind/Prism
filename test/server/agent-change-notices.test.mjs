@@ -178,7 +178,8 @@ test("the prompt hook delivers a gate's answer only to the session whose agent a
   assert.match(codexText, new RegExp(fromCodex), "a Codex sub-agent's gate belongs to its root session");
   assert.doesNotMatch(codexText, new RegExp(fromClaude));
   assert.equal(await promptHook(root, "idle-session"), null, "a session that asked nothing gets nothing");
-  assert.doesNotMatch((await promptHook(root, "claude-session", "SessionStart")).hookSpecificOutput.additionalContext, new RegExp(fromCodex));
+  // The prompt took the session's answer, so a resume may list nothing, and never another session's gate.
+  assert.doesNotMatch((await promptHook(root, "claude-session", "SessionStart"))?.hookSpecificOutput.additionalContext ?? "", new RegExp(fromCodex));
 });
 
 test("a change that a store sync brings is shown once even when its time is older than what the session saw", async (context) => {

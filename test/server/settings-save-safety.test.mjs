@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { API_CONFIG, settingsWorkspace } from "./fixtures/workspace-settings.mjs
 
 // A settings save changes only what the person changed: a Markdown section edit keeps every other byte, the configuration's bytes reach the commit
 // with no attribute of the repository selecting a filter or a line-ending conversion, and a conversion whose project-wide values the store refuses pushes nothing.
+// Its push signs nothing whatever the person's configuration says, and a new branch that someone else made first is left as it is.
 
 await isolateGit();
 const { plannedSave } = await import("../../dist/server/workflow/settings-writes.mjs");
@@ -25,7 +26,7 @@ test("a Markdown section edit keeps the blank lines of every other section", asy
 test("a Markdown section edit keeps a CRLF file's line endings", async () => {
   const before = "# Workflow config\r\n\r\n## Verification\r\n- Run the tests.\r\n\r\n## Paths\r\n- ADRs: docs/adr/\r\n";
   assert.equal(await edited(before, { verification: "Run it\ntwice." }), before.replace("- Run the tests.", "Run it\r\ntwice."));
-  const components = await edited(before, { components: [{ name: "server", folder: "packages/server", testCommand: null, dependsOn: [] }] });
+  const components = await edited(before, { components: [{ name: "server", folder: "packages/server", testCommand: null }] });
   assert.equal(components, `${before}\r\n## Components\r\n- server: packages/server\r\n`);
 });
 
@@ -132,4 +133,65 @@ test("a conversion pushes only after the store took its project-wide values", as
   assert.deepEqual(heads, [before], "the store write ran once, before the push");
   assert.equal(git(remote, "rev-parse", "refs/heads/main"), result.commit);
   assert.match(git(remote, "ls-tree", "--name-only", "-r", "refs/heads/main"), /\.prism\/workflow\.yaml/);
+});
+
+const PLAIN = "# Workflow config\n\n## Verification\n- Run it.\n";
+
+// A save of a new verification section through a clone that markdownClone gives.
+async function saveVerification(clone, parent, push) {
+  const { createHash } = await import("node:crypto");
+  const shown = await clone.git(["cat-file", "blob", "refs/heads/main:.prism/workflow.md"]);
+  return saveRepositorySettings({
+    clone,
+    change: { name: "web", revision: `sha256:${createHash("sha256").update(shown.stdout).digest("hex")}`, settings: { verification: `Run it for ${push}.` }, convert: false, push },
+    address: null,
+    record: null,
+    current: async () => null,
+    writeStore: async () => {},
+    directory: parent
+  });
+}
+
+test("a save's push is not signed, whether or not the remote accepts signed pushes, and runs no gpg program", async (context) => {
+  const markers = await mkdtemp(path.join(os.tmpdir(), "prism-settings-safety-"));
+  context.after(() => rm(markers, { recursive: true, force: true }));
+  const log = path.join(markers, "gpg.log");
+  const program = path.join(markers, "gpg");
+  await writeFile(program, `#!/bin/sh\necho "$@" >> '${log.replaceAll("\\", "/")}'\nexit 1\n`);
+  await chmod(program, 0o755);
+  const plain = await markdownClone(context, PLAIN);
+  const signing = await markdownClone(context, PLAIN);
+  // A remote with a certificate nonce takes signed pushes, so there Git would run the gpg program; without one, a signed push fails.
+  git(signing.remote, "config", "receive.certNonceSeed", "seed");
+  git(os.tmpdir(), "config", "--global", "push.gpgSign", "true");
+  git(os.tmpdir(), "config", "--global", "gpg.program", program.replaceAll("\\", "/"));
+  context.after(() => {
+    for (const key of ["push.gpgSign", "gpg.program"]) git(os.tmpdir(), "config", "--global", "--unset", key);
+  });
+  for (const { clone, parent } of [plain, signing]) {
+    for (const [push, outcome] of [["default", "saved"], ["new-branch", "pushed_branch"]]) {
+      const result = await saveVerification(clone, parent, push);
+      assert.equal(result.outcome, outcome, JSON.stringify(result));
+    }
+  }
+  assert.equal(existsSync(log) ? await readFile(log, "utf8") : "", "", "no gpg program ran");
+});
+
+test("a save to a new branch leaves a branch made after its fetch as it is and takes the next name", async (context) => {
+  const { parent, remote, clone } = await markdownClone(context, PLAIN);
+  const head = git(remote, "rev-parse", "refs/heads/main");
+  const fetch = clone.fetch;
+  let made = false;
+  // Both branches sit at the commit that the save builds on, so a push without a lease would move them forward.
+  clone.fetch = async () => {
+    const fetched = await fetch();
+    if (!made) for (const name of ["prism/settings-web", "prism/settings-web-2"]) git(remote, "branch", name, "main");
+    made = true;
+    return fetched;
+  };
+  const result = await saveVerification(clone, parent, "new-branch");
+  assert.equal(result.outcome, "pushed_branch", JSON.stringify(result));
+  assert.equal(result.branch, "prism/settings-web-3");
+  assert.equal(git(remote, "rev-parse", "refs/heads/prism/settings-web-3"), result.commit);
+  for (const name of ["main", "prism/settings-web", "prism/settings-web-2"]) assert.equal(git(remote, "rev-parse", `refs/heads/${name}`), head, `${name} is unchanged`);
 });

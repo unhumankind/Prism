@@ -13,6 +13,9 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-d
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 delete process.env.CLAUDE_CODE_REMOTE;
+delete process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
+delete process.env.PRISM_REVIEW_APP_REACHABLE;
+delete process.env.PRISM_LAUNCH;
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 const { verifySlice } = await import("../../dist/server/workflow/verification.mjs");
 const { checkSliceGate } = await import("../../dist/server/workflow/slice-gate.mjs");
@@ -187,7 +190,14 @@ test("clause 1: a gate answered in conversation is resolved with its choice, whi
   await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: current.revision, changes: { gateOperations: [{ op: "ask", kind: "assistance", question: "Run the setup?", context: "The command needs a person." }] } });
   const assistance = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.pending.find((item) => item.kind === "assistance").id;
   await assert.rejects(resolve({ id: assistance, choice: "accept-deferred", reason: "Done in chat." }), (error) => error.code === "invalid_changes");
-  await resolve({ id: gate, choice: "accept-deferred", reason: "The user chose to accept the low findings in chat." });
+  await assert.rejects(resolve({ id: gate, choice: "accept-deferred", reason: "The user chose to accept the low findings in chat." }), (error) => error.code === "quote_required", "a choice needs the person's quoted words");
+  // The person's words are quoted from a session that reads no review app as reachable.
+  process.env.PRISM_REVIEW_APP_REACHABLE = "no";
+  try {
+    await resolve({ id: gate, choice: "accept-deferred", quote: "Accept the low findings and follow them up later." });
+  } finally {
+    delete process.env.PRISM_REVIEW_APP_REACHABLE;
+  }
   const closed = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state.closed.find((item) => item.id === gate);
   assert.equal(closed.choice, "accept-deferred");
   assert.equal((await review(coordinator, [deferAll(gate)])).accepted, true);

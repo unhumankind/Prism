@@ -15,7 +15,7 @@ const TARGET = `initiative:${INITIATIVE}`;
 const HOST_DEFAULT = { model: null, effort: null, typed: false };
 const KINDS = ["coordinator", "designImplementation", "codeReview", "securityReview", "gateSummary"];
 const emptyEntry = () => ({ provider: null, ...Object.fromEntries(KINDS.map((kind) => [kind, HOST_DEFAULT])) });
-const emptyModels = () => ({ "claude-code": emptyEntry(), codex: emptyEntry() });
+const emptyModels = () => ({ "claude-code": emptyEntry(), codex: emptyEntry(), antigravity: emptyEntry() });
 const INTERNAL_WORDS = /\b(delivery|examples|orchestrat\w*|child sessions?|run model|securityReview|gateSummary|designImplementation)\b/i;
 
 const state = async (root) => {
@@ -103,10 +103,10 @@ test("clause 4: earlier models values migrate without loss: host defaults to no 
   }
   const named = { delivery: "opus", review: "fable", securityReview: "claude-opus-4-8", examples: "haiku" };
   const migrated = { designImplementation: { model: "opus", typed: true }, codeReview: { model: "fable", typed: true }, securityReview: { model: "claude-opus-4-8", typed: true }, gateSummary: { model: "haiku", typed: true } };
-  assert.deepEqual(effectiveSettings({ settings: { models: named } }).models, { "claude-code": migrated, codex: migrated });
+  assert.deepEqual(effectiveSettings({ settings: { models: named } }).models, { "claude-code": migrated, codex: migrated, antigravity: migrated });
   await write(s.root, { models: { delivery: "d", review: "r", securityReview: "s" } });
   const without = { designImplementation: { model: "d", typed: true }, codeReview: { model: "r", typed: true }, securityReview: { model: "s", typed: true } };
-  assert.deepEqual((await state(s.root)).state.settings.models, { "claude-code": without, codex: without }, "a write in the earlier form is stored migrated, and no examples model leaves the summary on the host default");
+  assert.deepEqual((await state(s.root)).state.settings.models, { "claude-code": without, codex: without, antigravity: without }, "a write in the earlier form is stored migrated, and no examples model leaves the summary on the host default");
   const action = actionOf(await listing(s.base, TARGET, s.headers), "initiative.models");
   assert.deepEqual(action.value["claude-code"].designImplementation, { model: "d", effort: null, typed: true });
   assert.deepEqual(action.value.codex.gateSummary, HOST_DEFAULT);
@@ -117,11 +117,11 @@ test("clause 4: an earlier name that breaks the model rule is kept as an earlier
   const { effectiveSettings } = await import("../../dist/server/workflow/state.mjs");
   const long = `${"a".repeat(150)} ${"b".repeat(100)}`;
   const kept = { designImplementation: { earlier: EARLIER }, codeReview: { model: "sonnet", typed: true }, securityReview: { earlier: "Opus 4.1 (work)" }, gateSummary: { earlier: `${"a".repeat(150)} ${"b".repeat(49)}` } };
-  assert.deepEqual(effectiveSettings({ settings: { models: { delivery: EARLIER, review: " sonnet ", securityReview: "  Opus\t 4.1\n(work) ", examples: long } } }).models, { "claude-code": kept, codex: kept }, "white space and control characters become single spaces, and the name keeps its first 200 characters");
+  assert.deepEqual(effectiveSettings({ settings: { models: { delivery: EARLIER, review: " sonnet ", securityReview: "  Opus\t 4.1\n(work) ", examples: long } } }).models, { "claude-code": kept, codex: kept, antigravity: kept }, "white space and control characters become single spaces, and the name keeps its first 200 characters");
   assert.deepEqual(effectiveSettings({ settings: { models: { delivery: "\u0007", review: "opus", securityReview: "opus" } } }).models.codex, { codeReview: { model: "opus", typed: true }, securityReview: { model: "opus", typed: true } }, "a name left empty reads as the host default");
   const migrated = { designImplementation: { earlier: EARLIER }, codeReview: { model: "sonnet", typed: true }, securityReview: { model: "opus", typed: true } };
   await write(s.root, { models: { delivery: EARLIER, review: "sonnet", securityReview: "opus" } });
-  assert.deepEqual((await state(s.root)).state.settings.models, { "claude-code": migrated, codex: migrated }, "a write in the earlier form is taken and stored migrated");
+  assert.deepEqual((await state(s.root)).state.settings.models, { "claude-code": migrated, codex: migrated, antigravity: migrated }, "a write in the earlier form is taken and stored migrated");
   await write(s.root, { models: {}, autonomy: "broad" });
   const files = await filesHolding(s.root, '"autonomy": "broad"');
   assert.equal(files.length, 1, "one state file holds the initiative's settings");
@@ -130,12 +130,12 @@ test("clause 4: an earlier name that breaks the model rule is kept as an earlier
   await writeFile(files[0], `${JSON.stringify(record, null, 2)}\n`);
   const read = await state(s.root);
   assert.equal(read.valid, true, `a record that an earlier Prism wrote reads valid: ${JSON.stringify(read.errors)}`);
-  assert.deepEqual(read.state.settings.models, { "claude-code": migrated, codex: migrated });
+  assert.deepEqual(read.state.settings.models, { "claude-code": migrated, codex: migrated, antigravity: migrated });
   await write(s.root, { push: "off" });
   const after = await state(s.root);
   assert.equal(after.state.settings.push, "off", "an agent's update of another setting is taken");
-  assert.deepEqual(after.state.settings.models, { "claude-code": migrated, codex: migrated }, "and keeps the earlier name");
-  assert.deepEqual(JSON.parse(await readFile(files[0], "utf8")).settings.models, { "claude-code": migrated, codex: migrated }, "the record stores it migrated");
+  assert.deepEqual(after.state.settings.models, { "claude-code": migrated, codex: migrated, antigravity: migrated }, "and keeps the earlier name");
+  assert.deepEqual(JSON.parse(await readFile(files[0], "utf8")).settings.models, { "claude-code": migrated, codex: migrated, antigravity: migrated }, "the record stores it migrated");
 });
 
 test("clause 5: the host action offers every supported host, marks one this computer lacks with its reason, and shows the first one found", async (t) => {
@@ -148,7 +148,8 @@ test("clause 5: the host action offers every supported host, marks one this comp
   assert.deepEqual(action.fields.map((field) => [field.name, field.kind, field.label, field.required]), [["value", "choice", "Host", true]]);
   assert.deepEqual(action.fields[0].options, [
     { value: "claude-code", label: "Claude Code", consequence: "Claude Code runs the launched session and its agents.", reason: "Claude Code was not found: no claude executable on PATH." },
-    { value: "codex", label: "Codex", consequence: "Codex runs the launched session and its agents.", reason: null }
+    { value: "codex", label: "Codex", consequence: "Codex runs the launched session and its agents.", reason: null },
+    { value: "antigravity", label: "Antigravity", consequence: "Antigravity runs the launched session and its agents.", reason: "Antigravity was not found: no agy executable on PATH." }
   ]);
   assert.equal(action.value, "codex", "with no stored host the first host this computer finds shows");
   await write(s.root, { host: "claude-code" });
@@ -184,7 +185,7 @@ test("clause 7: the models action lists the host, the provider, and the five kin
     ["gateSummary", "run-choice", "Design gate summary", "agents", "Turns the design's tests into the short summaries you read at the design gate."]
   ]);
   assert.equal(action.fields[1].option, "provider");
-  assert.deepEqual(action.fields[0].options.map((option) => option.value), ["claude-code", "codex"]);
+  assert.deepEqual(action.fields[0].options.map((option) => option.value), ["claude-code", "codex", "antigravity"]);
   assert.deepEqual(action.value, emptyModels());
 });
 
@@ -300,11 +301,11 @@ test("clause 11: update_coordination_state takes the host and the per-host model
   const tools = await listTools(t);
   const update = tools.find((tool) => tool.name === "update_coordination_state");
   const settings = update.inputSchema.properties.changes.properties.settings;
-  assert.deepEqual(settings.properties.host, { type: "string", ...{ anyOf: [{ enum: ["claude-code", "codex"] }, { pattern: "^acp-[a-z0-9][a-z0-9-]{0,39}$" }] } });
+  assert.deepEqual(settings.properties.host, { type: "string", ...{ anyOf: [{ enum: ["claude-code", "codex", "antigravity"] }, { pattern: "^acp-[a-z0-9][a-z0-9-]{0,39}$" }] } });
   const modelsSchema = settings.properties.models;
   const objectForm = (modelsSchema.oneOf ?? [modelsSchema]).find((entry) => entry.type === "object" && entry.propertyNames);
   assert.ok(objectForm, "models takes an object keyed by host");
-  assert.deepEqual(objectForm.propertyNames, { anyOf: [{ enum: ["claude-code", "codex"] }, { pattern: "^acp-[a-z0-9][a-z0-9-]{0,39}$" }] });
+  assert.deepEqual(objectForm.propertyNames, { anyOf: [{ enum: ["claude-code", "codex", "antigravity"] }, { pattern: "^acp-[a-z0-9][a-z0-9-]{0,39}$" }] });
   const entry = objectForm.additionalProperties;
   assert.deepEqual(Object.keys(entry.properties).sort(), ["codeReview", "coordinator", "designImplementation", "gateSummary", "provider", "securityReview"]);
   assert.equal(entry.additionalProperties, false);
@@ -344,6 +345,7 @@ test("clause 13: the models action shows an earlier name, refuses to apply it wi
   const shown = { model: null, effort: null, typed: false, earlier: EARLIER };
   assert.deepEqual(action.value["claude-code"].designImplementation, shown);
   assert.deepEqual(action.value.codex.designImplementation, shown);
+  assert.deepEqual(action.value.antigravity.designImplementation, shown);
   assert.deepEqual(action.value["claude-code"].codeReview, { model: "sonnet", effort: null, typed: true });
   assert.deepEqual(action.value["claude-code"].gateSummary, HOST_DEFAULT);
   const rest = { codeReview: { model: "sonnet", effort: null, typed: true }, securityReview: { model: "opus", effort: null, typed: true } };
@@ -354,12 +356,13 @@ test("clause 13: the models action shows an earlier name, refuses to apply it wi
   assert.deepEqual([codex.status, codex.json.field, codex.json.message], [400, "designImplementation", earlierReason("Codex")]);
   const malformed = await send(s, "initiative.models", models({ designImplementation: { ...shown, earlier: "Opus\n4.1" } }));
   assert.deepEqual([malformed.status, malformed.json.code, malformed.json.field], [400, "invalid_input", "designImplementation"]);
-  assert.deepEqual((await state(s.root)).state.settings.models, { "claude-code": migrated, codex: migrated }, "nothing refused is stored");
+  assert.deepEqual((await state(s.root)).state.settings.models, { "claude-code": migrated, codex: migrated, antigravity: migrated }, "nothing refused is stored");
   const replaced = await send(s, "initiative.models", models({ coordinator: { model: "fable", effort: "high", typed: false }, ...rest }));
   assert.equal(replaced.status, 200, JSON.stringify(replaced.json));
   assert.deepEqual((await state(s.root)).state.settings.models, {
     "claude-code": { coordinator: { model: "fable", effort: "high" }, codeReview: { model: "sonnet", typed: true }, securityReview: { model: "opus", typed: true } },
-    codex: migrated
+    codex: migrated,
+    antigravity: migrated
   }, "the host default replaces the earlier name of the changed host, and every other host keeps its own");
 });
 

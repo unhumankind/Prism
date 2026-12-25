@@ -573,14 +573,16 @@ test("clause 16: a created or moved artifact's location holds at most 455 bytes 
   const stored = named(500);
   await mkdir(path.dirname(path.join(place.store, "artifacts", location(stored))), { recursive: true });
   await writeFile(path.join(place.store, "artifacts", location(stored)), "# Stored long\n");
-  const listed = ok(await prism.call("get_artifact", { path: "docs/plans/long" })).artifacts.map((entry) => entry.path);
+  // A file left in the store by hand shows after the server's next start, as every hand edit of the store does.
+  const restarted = await server(context, place, api);
+  const listed = ok(await restarted.call("get_artifact", { path: "docs/plans/long" })).artifacts.map((entry) => entry.path);
   assert.deepEqual(listed, [named(455), wide, stored].sort());
-  const read = ok(await prism.call("get_artifact", { path: stored }));
+  const read = ok(await restarted.call("get_artifact", { path: stored }));
   assert.equal(read.content, "# Stored long\n");
-  const written = ok(await prism.call("update_artifact", { operations: [{ op: "write", path: stored, content: "# Stored long, changed\n", expectedVersion: read.version }] })).artifacts[0];
-  const edited = ok(await prism.call("update_artifact", { operations: [{ op: "edit", path: stored, expectedVersion: written.version, edits: [{ oldText: "changed", newText: "edited" }] }] })).artifacts[0];
+  const written = ok(await restarted.call("update_artifact", { operations: [{ op: "write", path: stored, content: "# Stored long, changed\n", expectedVersion: read.version }] })).artifacts[0];
+  const edited = ok(await restarted.call("update_artifact", { operations: [{ op: "edit", path: stored, expectedVersion: written.version, edits: [{ oldText: "changed", newText: "edited" }] }] })).artifacts[0];
   assert.equal(await text(path.join(place.store, "artifacts", location(stored))), "# Stored long, edited\n");
-  ok(await prism.call("update_artifact", { operations: [{ op: "remove", path: stored, expectedVersion: edited.version }] }));
+  ok(await restarted.call("update_artifact", { operations: [{ op: "remove", path: stored, expectedVersion: edited.version }] }));
 });
 
 test("clause 17: a write whose location is a folder of artifacts, lies below a stored file, or lies below another write of the update is refused with invalid_path before any file changes", async (context) => {

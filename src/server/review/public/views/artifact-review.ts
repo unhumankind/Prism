@@ -27,19 +27,24 @@ function baselineTime(at: string, now = new Date()) {
 const ANSWERS: Record<string, string> = { approve: "Approved", "request-changes": "Changes requested" };
 
 // The baseline's own words: what it is, and when and by whom it was decided, leaving out whichever the record does not keep.
+// detail is the plain text the page writes after the words, and detailHtml the same text with its time marked.
 function baselineWords(baseline: any) {
-  const when = baseline.at ? `<time datetime="${escapeHtml(baseline.at)}">${escapeHtml(baselineTime(baseline.at))}</time>` : "";
-  const who = baseline.by?.name ? `by ${escapeHtml(baseline.by.name)}` : "";
-  if (baseline.kind === "accepted") return { text: "the accepted version", detail: ["accepted", when, who].filter(Boolean).join(" "), icon: "check-circle" };
-  // A migration's proposed file compares with its source as the migration read it when it proposed the file.
-  if (baseline.kind === "source") return { text: `${baseline.source?.path ?? "the source"} as the migration read it`, detail: when ? `proposed ${when}` : "", icon: "layers" };
-  const answered = ANSWERS[baseline.choice] ?? "Answered";
-  return { text: "the version answered at a gate", detail: [answered, when, who].filter(Boolean).join(" "), icon: "gate" };
+  const time = baseline.at ? baselineTime(baseline.at) : "";
+  const who = baseline.by?.name ? `by ${baseline.by.name}` : "";
+  const lead = baseline.kind === "accepted" ? "accepted" : baseline.kind === "source" ? (time ? "proposed" : "") : ANSWERS[baseline.choice] ?? "Answered";
+  // A migration's proposed file compares with its source as the migration read it when it proposed the file, which names no person.
+  const parts = baseline.kind === "source" ? [lead, time] : [lead, time, who];
+  const detail = parts.filter(Boolean).join(" ");
+  const detailHtml = parts.filter(Boolean).map((part) => part === time ? `<time datetime="${escapeHtml(baseline.at)}">${escapeHtml(time)}</time>` : escapeHtml(part)).join(" ");
+  if (baseline.kind === "accepted") return { text: "the accepted version", detail, detailHtml, icon: "check-circle" };
+  if (baseline.kind === "source") return { text: `${baseline.source?.path ?? "the source"} as the migration read it`, detail, detailHtml, icon: "layers" };
+  return { text: "the version answered at a gate", detail, detailHtml, icon: "gate" };
 }
 
 // The request a person answered with, quoted under the line, since the changes since then answer it.
-const quoted = (baseline: any) => baseline.kind === "answered" && baseline.note
-  ? `<prism-inline-note class="artifact-baseline-quote" tone="neutral"><prism-icon slot="start" name="note" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(`\u201c${baseline.note}\u201d`)}</span></prism-inline-note>`
+const request = (baseline: any) => baseline.kind === "answered" && baseline.note ? `\u201c${baseline.note}\u201d` : "";
+const quoted = (baseline: any) => request(baseline)
+  ? `<prism-inline-note class="artifact-baseline-quote" tone="neutral"><prism-icon slot="start" name="note" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(request(baseline))}</span></prism-inline-note>`
   : "";
 
 function baselineLine(icon: string, text: string, detail: string, extra = "") {
@@ -56,30 +61,52 @@ export function changesShownAtOpen(review: any) {
   return Boolean(review?.approvals?.length) && baseline?.kind !== "none" && baseline?.held === true && baseline.version !== review.version;
 }
 
+export const GONE_NOTICE = "The record store no longer holds that version, so its changes cannot be shown.";
+
+/**
+ * What a store artifact's changes are compared with, as the page and the side panel both name it, or null for a file the record store does not serve:
+ * { state, icon, text, detail, detailHtml, request, diff, shownAtOpen }, where state is none (no earlier version), gone (the store no longer holds it), same (no changes since it), or changed,
+ * text the words in bold, detail the plain text after them and detailHtml the same with its time marked, request the person's quoted request of an answered baseline,
+ * and diff the block diff of the two versions while they differ, null when the diff gives up; render(content) renders a version of the file as its notes document.
+ */
+export function artifactBaseline(data: any, render: any) {
+  const review = data.artifact;
+  if (!review) return null;
+  const baseline = review.baseline ?? { kind: "none", held: false };
+  const shownAtOpen = changesShownAtOpen(review);
+  if (baseline.kind === "none") return { state: "none", icon: "info", text: "No earlier version to compare with", detail: "no version of this file was accepted or answered at a gate yet", detailHtml: "no version of this file was accepted or answered at a gate yet", request: "", diff: null, shownAtOpen };
+  const words = baselineWords(baseline);
+  const common = { icon: words.icon, detail: words.detail, detailHtml: words.detailHtml, request: request(baseline), shownAtOpen };
+  if (!baseline.held) return { ...common, state: "gone", text: `Compared with ${words.text}`, diff: null };
+  if (baseline.version === review.version) return { ...common, state: "same", text: `No changes since ${words.text}`, diff: null };
+  return { ...common, state: "changed", text: `Compared with ${words.text}`, diff: blockDiff(render(baseline.content), render(data.content)) };
+}
+
+/** The label of the one button that shows or hides a store artifact's changes: Hide changes while they show, else Show and the count of changed blocks. */
+export function changesToggleLabel(shown: boolean, diff: any) {
+  return shown ? "Hide changes" : diff ? `Show ${plural(diff.changes, "change")}` : "Show changes";
+}
+
 /**
  * The line above a store artifact's text, and the text's marked or source body while its changes show, as { row, marked, body }:
  * marked is the rendered text with its change marks, which the page shows as its notes document, body the numbered source lines, and both null when the text shows as it is.
  * render(content) renders a version of the file as the page renders its notes document; state keeps whether the changes show and how.
  */
 export function artifactChangesView(data: any, state: any, render: any) {
-  const review = data.artifact;
-  if (!review) return { row: "", marked: null, body: null };
-  const baseline = review.baseline ?? { kind: "none", held: false };
-  if (baseline.kind === "none") return { row: baselineLine("info", "No earlier version to compare with", "no version of this file was accepted or answered at a gate yet"), marked: null, body: null };
-  const words = baselineWords(baseline);
-  if (!baseline.held) {
-    const notice = '<p class="artifact-baseline-notice">The record store no longer holds that version, so its changes cannot be shown.</p>';
-    return { row: baselineLine(words.icon, `Compared with ${words.text}`, words.detail, notice), marked: null, body: null };
-  }
-  if (baseline.version === review.version) return { row: baselineLine(words.icon, `No changes since ${words.text}`, words.detail, quoted(baseline)), marked: null, body: null };
-  const diff = blockDiff(render(baseline.content), render(data.content));
-  const shown = state.changesShown ?? changesShownAtOpen(review);
+  const view = artifactBaseline(data, render);
+  if (!view) return { row: "", marked: null, body: null };
+  const baseline = data.artifact.baseline;
+  if (view.state === "none") return { row: baselineLine(view.icon, view.text, view.detailHtml), marked: null, body: null };
+  if (view.state === "gone") return { row: baselineLine(view.icon, view.text, view.detailHtml, `<p class="artifact-baseline-notice">${GONE_NOTICE}</p>`), marked: null, body: null };
+  if (view.state === "same") return { row: baselineLine(view.icon, view.text, view.detailHtml, quoted(baseline)), marked: null, body: null };
+  const diff = view.diff;
+  const shown = state.changesShown ?? view.shownAtOpen;
   const as = state.changesAs === "source" || !diff ? "source" : "rendered";
-  const label = shown ? "Hide changes" : diff ? `Show ${plural(diff.changes, "change")}` : "Show changes";
+  const label = changesToggleLabel(shown, diff);
   const toggle = `<prism-button size="sm" pressed="${shown}" aria-pressed="${shown}" data-changes-toggle><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(label)}</span></prism-button>`;
   const choice = shown && diff ? `<prism-segmented label="Changes as" value="${as}" data-changes-as><span value="rendered">Rendered</span><span value="source">Source lines</span></prism-segmented>` : "";
   const legend = shown && as === "rendered" ? '<p class="artifact-diff-legend muted"><span class="artifact-diff-key" data-diff="added">Added</span><span class="artifact-diff-key" data-diff="changed">Changed</span><span class="artifact-diff-key" data-diff="removed">Removed</span></p>' : "";
-  const row = `${baselineLine(words.icon, `Compared with ${words.text}`, words.detail, `${toggle}${choice}${quoted(baseline)}`)}${legend}`;
+  const row = `${baselineLine(view.icon, view.text, view.detailHtml, `${toggle}${choice}${quoted(baseline)}`)}${legend}`;
   if (!shown) return { row, marked: null, body: null };
   if (as === "rendered") return { row, marked: diff!.html, body: null };
   const labels = baseline.kind === "accepted" ? { beforeLabel: "accepted version", afterLabel: "current version" }

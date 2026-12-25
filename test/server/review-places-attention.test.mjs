@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { demoProject, serveProject, useAppDirectory } from "./fixtures/kit-browser.mjs";
+import { demoProject, serveProject, useAppDirectory } from "./fixtures/review-demo.mjs";
 import { prepareAttention } from "./fixtures/places-attention.mjs";
 
 // Attention's counts by kind and by initiative, its failed verifications, and its answered questions, read from the review server over the changed demo.

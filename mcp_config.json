@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "prism-review": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/server/mcp.mjs"],
+      "timeoutSeconds": 3600,
+      "env": {
+        "NODE_USE_ENV_PROXY": "1",
+        "PRISM_TOOL_TIMEOUT_MS": "3600000",
+        "PRISM_MCP_TOOLS": "wait_for_user_gate,verify_slice"
+      },
+      "tools": {
+        "wait_for_user_gate": {
+          "background": "always"
+        }
+      }
+    }
+  }
+}

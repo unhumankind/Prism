@@ -161,12 +161,35 @@ test("returns at once when the host would cancel the wait before backgrounding i
   }
 });
 
-// A cloud session sets MCP_TOOL_TIMEOUT to one minute; the plugin's own server timeout outlasts the longest wait, and the server is told the same value.
-test("the plugin's server timeout outlasts the longest wait and is the one the server checks", async () => {
-  const config = JSON.parse(await readFile(new URL("../../.claude-mcp.json", import.meta.url), "utf8")).mcpServers["prism-review"];
-  assert.equal(typeof config.timeout, "number");
-  assert.ok(config.timeout > MAX_WAIT_MINUTES * 60000, `${config.timeout} ms does not outlast ${MAX_WAIT_MINUTES} minutes`);
-  assert.equal(config.env.PRISM_TOOL_TIMEOUT_MS, String(config.timeout));
+// CLI tool waits defer by default unless --wait sets prism/cliWait=block, so shell commands never hang on long human gates.
+test("CLI gate waits defer by default on Claude Code and Codex, honor --no-wait, and block only when --wait is requested", async (context) => {
+  const { root, gateId } = await project(context);
+
+  const claudeCli = server(context, root, "Claude Code (prism-cli)", { environment: { MCP_TOOL_TIMEOUT: "1000" } });
+  await claudeCli.ready;
+  wait(claudeCli, 2, root, gateId, {}, { "prism/cli": true, "prism/cliSessionId": "claude-cli-session" });
+  assert.equal((await claudeCli.response(2)).result.structuredContent.status, "deferred");
+
+  wait(claudeCli, 3, root, gateId, { maxWaitMinutes: 0.005 }, { "prism/cli": true });
+  const unsupported = (await claudeCli.response(3)).result.structuredContent;
+  assert.equal(unsupported.status, "unsupported_host");
+  assert.match(unsupported.reason, /MCP wait_for_user_gate/);
+
+  wait(claudeCli, 4, root, gateId, { maxWaitMinutes: 0.005 }, { "prism/cli": true, "prism/cliWait": "block" });
+  assert.equal((await claudeCli.response(4)).result.structuredContent.status, "timeout");
+
+  wait(claudeCli, 5, root, gateId, { maxWaitMinutes: 0.005 }, { "prism/cli": true, "prism/cliWait": "defer" });
+  const deferred = (await claudeCli.response(5)).result.structuredContent;
+  assert.equal(deferred.status, "unsupported_host");
+  assert.match(deferred.reason, /--no-wait/);
+
+  const codexCli = server(context, root, "Codex (prism-cli)");
+  await codexCli.ready;
+  wait(codexCli, 6, root, gateId, {}, { "prism/cli": true, "prism/cliSessionId": "codex-cli-session" });
+  assert.equal((await codexCli.response(6)).result.structuredContent.status, "deferred");
+
+  wait(codexCli, 7, root, gateId, { maxWaitMinutes: 0.005 }, { "prism/cli": true, "prism/cliWait": "block" });
+  assert.equal((await codexCli.response(7)).result.structuredContent.status, "timeout");
 });
 
 test("waits on several gates and collects answers given in one visit", async (context) => {

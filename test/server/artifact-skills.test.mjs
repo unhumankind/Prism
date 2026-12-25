@@ -60,7 +60,8 @@ test("clause 46: a skill that finds nonconformance the check did not report repo
 
 test("clauses 47, 61: the common terms define the artifact format words without the word concept, and a format migration is not the move into the store", async () => {
   const workflow = await skill("workflow");
-  const terms = workflow.split("## Common terms")[1] ?? "";
+  const extended = await readFile(new URL("../../skills/workflow/references/common-terms.md", import.meta.url), "utf8");
+  const terms = `${workflow.split("## Common terms")[1] ?? ""}\n${extended}`;
   for (const term of ["Artifact format", "Format finding", "Format migration", "Leftover list"]) assert.match(terms, new RegExp(`^\\| ${term} \\|`, "m"), term);
   assert.doesNotMatch(terms, /^\| Legacy mark \|/m, "legacy marks are withdrawn");
   assert.doesNotMatch(terms, /^\| Migration \|/m, "the bare word stays free of the move of a checkout's artifacts into the store");

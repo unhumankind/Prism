@@ -28,15 +28,15 @@ test("a job without a failed test shows its failure and error lines", () => {
 
 test("the report names the commit and run, gives each failed job its lines, and lists the jobs that show none", () => {
   const report = failureReport({
-    run: { head_sha: "0123456789abcdef", head_commit: { message: "fix: a change\n\nbody" }, run_number: 7, html_url: "https://example.invalid/run/7", run_attempt: 2 },
+    run: { name: "CI", head_sha: "0123456789abcdef", head_commit: { message: "fix: a change\n\nbody" }, run_number: 7, html_url: "https://example.invalid/run/7", run_attempt: 2 },
     jobs: [
-      { name: "server tests (windows-2025, 1/4)", html_url: "https://example.invalid/job/1", conclusion: "failure", log },
-      { name: "checks", html_url: "https://example.invalid/job/2", conclusion: "success" },
-      { name: "windows", html_url: "https://example.invalid/job/3", conclusion: "failure", log: "##[error]Process completed with exit code 1." }
+      { name: "Tests (Windows, 1/4)", html_url: "https://example.invalid/job/1", conclusion: "failure", log },
+      { name: "Static checks", html_url: "https://example.invalid/job/2", conclusion: "success" },
+      { name: "CI gate", html_url: "https://example.invalid/job/3", conclusion: "failure", log: "##[error]Process completed with exit code 1." }
     ]
   });
-  assert.match(report, /^Validate failed on main at 0123456 \(fix: a change\), run \[7\]\(https:\/\/example\.invalid\/run\/7\), attempt 2\./);
-  assert.match(report, /### \[server tests \(windows-2025, 1\/4\)\]\(https:\/\/example\.invalid\/job\/1\)\n\n```\nnot ok 2 - the side panel opens\n  request failed: \/kit\/kit\.css net::ERR_NO_BUFFER_SPACE\n```/);
-  assert.doesNotMatch(report, /checks/);
-  assert.match(report, /Also failed, with no failed test or error line in the log: \[windows\]\(https:\/\/example\.invalid\/job\/3\)\.$/);
+  assert.match(report, /^CI failed on main at 0123456 \(fix: a change\), run \[7\]\(https:\/\/example\.invalid\/run\/7\), attempt 2\./);
+  assert.match(report, /### \[Tests \(Windows, 1\/4\)\]\(https:\/\/example\.invalid\/job\/1\)\n\n```\nnot ok 2 - the side panel opens\n  request failed: \/kit\/kit\.css net::ERR_NO_BUFFER_SPACE\n```/);
+  assert.doesNotMatch(report, /Static checks/);
+  assert.match(report, /Also failed, with no failed test or error line in the log: \[CI gate\]\(https:\/\/example\.invalid\/job\/3\)\.$/);
 });

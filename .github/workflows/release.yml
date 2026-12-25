@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   release-please:
+    name: "Release: plan"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -58,6 +59,7 @@ jobs:
 
   # Readiness checks the open release pull request and publishes nothing.
   readiness-guard:
+    name: "Readiness: guard"
     needs: release-please
     if: needs.release-please.outputs.pr_sha != ''
     runs-on: ubuntu-latest
@@ -80,18 +82,22 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   readiness-runtime:
+    name: "Readiness: runtime"
     needs: [release-please, readiness-guard]
     uses: ./.github/workflows/native-runtime.yml
     with:
       source_ref: ${{ needs.release-please.outputs.pr_sha }}
       release_tag: v${{ needs.readiness-guard.outputs.version }}
 
-  readiness-validate:
+  readiness-ci:
+    name: "Readiness: CI"
     needs: [release-please, readiness-guard]
-    # Validate's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
+    # CI's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts,
+    # and its store compatibility job asks for pull-request read access to read a pull request's labels, which a reusable workflow may ask only of what its caller grants.
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.pr_sha }}
@@ -99,6 +105,7 @@ jobs:
   # The package is served from a local repository in place of GitHub and installed through a catalog pinned to it,
   # with the same check the release runs after the merge, so a broken package or check fails here instead.
   readiness-package:
+    name: "Readiness: package"
     needs: [release-please, readiness-guard, readiness-runtime]
     runs-on: ubuntu-latest
     steps:
@@ -132,7 +139,8 @@ jobs:
           GIT_CONFIG_GLOBAL="$gitconfig" node scripts/host-smoke.mjs --marketplace "$catalog" claude codex
 
   readiness:
-    needs: [release-please, readiness-guard, readiness-runtime, readiness-validate, readiness-package]
+    name: "Readiness: status"
+    needs: [release-please, readiness-guard, readiness-runtime, readiness-ci, readiness-package]
     if: always() && needs.release-please.outputs.pr_sha != ''
     runs-on: ubuntu-latest
     permissions:
@@ -141,29 +149,33 @@ jobs:
       - uses: actions/github-script@v7
         env:
           PR_SHA: ${{ needs.release-please.outputs.pr_sha }}
-          READY: ${{ needs.readiness-guard.result == 'success' && needs.readiness-runtime.result == 'success' && needs.readiness-validate.result == 'success' && needs.readiness-package.result == 'success' }}
+          READY: ${{ needs.readiness-guard.result == 'success' && needs.readiness-runtime.result == 'success' && needs.readiness-ci.result == 'success' && needs.readiness-package.result == 'success' }}
         with:
           script: |
             const ready = process.env.READY === 'true';
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha: process.env.PR_SHA, state: ready ? 'success' : 'failure', context: 'Release readiness',
-              description: ready ? 'The runtime on all five platforms, validation, and the package install passed.' : 'Release readiness failed. Check the workflow run.',
+              description: ready ? 'The runtime on Linux and Windows, the macOS packing, validation, and the package install passed.' : 'Release readiness failed. Check the workflow run.',
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
             });
 
   # After the merge: build from the tag, verify, and publish. Until the last job pins the catalog, nobody installs this version.
-  release-validate:
+  release-ci:
+    name: "Release: CI"
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
-    # Validate's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts.
+    # CI's sharding reads the test durations that main's latest run recorded, which takes reading Actions artifacts,
+    # and its store compatibility job asks for pull-request read access to read a pull request's labels, which a reusable workflow may ask only of what its caller grants.
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/validate.yml
     with:
       source_ref: ${{ needs.release-please.outputs.tag }}
 
   release-runtime:
+    name: "Release: runtime"
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
     uses: ./.github/workflows/native-runtime.yml
@@ -172,6 +184,7 @@ jobs:
       release_tag: ${{ needs.release-please.outputs.tag }}
 
   release-assets:
+    name: "Release: assets"
     needs: [release-please, release-runtime]
     runs-on: ubuntu-24.04
     permissions:
@@ -207,7 +220,8 @@ jobs:
         run: gh release upload "$TAG" assets/* --clobber
 
   release-package:
-    needs: [release-please, release-validate, release-assets]
+    name: "Release: package"
+    needs: [release-please, release-ci, release-assets]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -259,7 +273,8 @@ jobs:
           echo "tag=$package_tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-  release-verify:
+  release-verify-draft:
+    name: "Release: verify draft"
     needs: [release-please, release-package]
     uses: ./.github/workflows/verify-package.yml
     with:
@@ -270,7 +285,8 @@ jobs:
 
   # A prerelease makes the assets public without making the Release latest, so the default runtime can be checked as users download it.
   release-prerelease:
-    needs: [release-please, release-verify]
+    name: "Release: prerelease"
+    needs: [release-please, release-verify-draft]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -282,6 +298,7 @@ jobs:
       - run: gh release edit "$TAG" --draft=false --prerelease --latest=false
 
   release-verify-public:
+    name: "Release: verify public"
     needs: [release-please, release-package, release-prerelease]
     uses: ./.github/workflows/verify-package.yml
     with:
@@ -290,9 +307,20 @@ jobs:
       package_sha: ${{ needs.release-package.outputs.sha }}
       phase: public
 
+  # The one time a release needs a Mac: both kinds test the runtime, install the package, and run the public download.
+  release-verify-mac:
+    name: "Release: verify on Macs"
+    needs: [release-please, release-package, release-prerelease]
+    uses: ./.github/workflows/verify-mac.yml
+    with:
+      source_ref: ${{ needs.release-please.outputs.tag }}
+      package_ref: ${{ needs.release-package.outputs.tag }}
+      package_sha: ${{ needs.release-package.outputs.sha }}
+
   # The Release becomes stable before the pin commit, because that commit starts release-please, which reads a prerelease as no release.
   release-publish:
-    needs: [release-please, release-package, release-verify-public]
+    name: "Release: publish"
+    needs: [release-please, release-package, release-verify-public, release-verify-mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -313,6 +341,9 @@ jobs:
           ref: main
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
       - name: Pin both catalog entries to the package on main
         run: |
           git config user.name "github-actions[bot]"
@@ -323,6 +354,9 @@ jobs:
             git fetch -q origin main
             git checkout -q -B main origin/main
             node scripts/release-package.mjs pin "$GH_REPO" "$PACKAGE_TAG" "$PACKAGE_SHA" "$RUNNER_TEMP/package"
+            # The pin commit carries one sample of each record kind in the form this release writes it, for the store compatibility check.
+            node scripts/store-compat.mjs save-samples --release "$RUNNER_TEMP/package"
+            git add test/store-samples
             if git diff --quiet; then echo "main already pins $PACKAGE_TAG."; exit 0; fi
             git commit -q -a -m "chore: install $VERSION" -m "Both catalog entries now pin $PACKAGE_TAG, and development uses the runtime of $TAG."
             if git push origin main; then exit 0; fi

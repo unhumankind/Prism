@@ -7,9 +7,11 @@ import { fileURLToPath } from "node:url";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { configureStoreGit, storePathsWritten, storeSynced } from "./store-reads.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { CHANNEL_FILE, pluginChannel, previewBranchForm, previewBranchPattern } from "../channel.mjs";
 import { localRepository, localTransport, UnresolvableLocalRemote } from "./git-local-repository.mjs";
 import { STORE_PROTOCOLS, withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -22,7 +24,7 @@ import { compactOwnWrites, diskHolds, fileSha256, ownWriteNeeded, readOwnWrites,
 // One process at a time syncs a store, and record reads and writes wait while a merge replaces record files.
 export const SYNC_DIRECTORY = ".prism-sync";
 // treeFilesMax, when set, stands in for the bound on a store tree's files, and historyBytesMax for the bound on a listing of the history that the remote lacks, so a test can reach either with a small store.
-const SETTINGS: Record<string, any> = { debounceMs: 5000, pullIntervalMs: 30000, waitMs: 10000, applyLockMs: 2000, gitTimeoutMs: 120000, treeFilesMax: null, historyBytesMax: null };
+const SETTINGS: Record<string, any> = { debounceMs: 5000, pullIntervalMs: 30000, waitMs: 10000, applyLockMs: 2000, gitTimeoutMs: 120000, busyLockRetries: 5, busyLockRetryMs: 2000, treeFilesMax: null, historyBytesMax: null };
 // A short-lived process, such as a hook, reads the clone as it is: a pull it starts would outlive its host's time limit and be killed partway.
 let pullOnRead = true;
 const PUSH_ATTEMPTS = 3;
@@ -78,6 +80,8 @@ export function cancelRecordSyncs() {
   lastFetch.clear();
   rerun.clear();
   written.clear();
+  for (const { timer } of busyLockRetries.values()) clearTimeout(timer);
+  busyLockRetries.clear();
 }
 
 // The script that finishes the syncs a process hands off when it ends.
@@ -551,6 +555,27 @@ export function scheduleRecordSync(base: string, carriesWrite = true) {
   updateWatcher();
 }
 
+// How many syncs in a row of each store found a Git lock file busy, and the timer of the next try.
+const busyLockRetries = new Map<string, { count: number; timer: ReturnType<typeof setTimeout> }>();
+// Windows can refuse a lock file that its holder is deleting at that moment with Permission denied rather than File exists.
+const BUSY_LOCK = /Unable to create '[^']*\.lock': (File exists|Permission denied)/;
+
+/** After a sync that a busy Git lock file stopped, sync again a few times, waiting longer each time; a lock that stays is left to the person, as the sync status names it. */
+function retryAfterBusyLock(base: string, message: string) {
+  if (!BUSY_LOCK.test(String(message ?? ""))) return;
+  const count = (busyLockRetries.get(base)?.count ?? 0) + 1;
+  clearTimeout(busyLockRetries.get(base)?.timer);
+  if (count > SETTINGS.busyLockRetries) { busyLockRetries.delete(base); return; }
+  // The failed sync may still be writing its status when the timer fires; the retry starts once it ended, never after the write debounce that a rerun waits for.
+  const timer = setTimeout(() => {
+    const retry = () => { syncRecordStore(base).catch(() => {}); };
+    if (running.has(base)) running.get(base).then(retry, retry);
+    else retry();
+  }, SETTINGS.busyLockRetryMs * count);
+  timer.unref();
+  busyLockRetries.set(base, { count, timer });
+}
+
 /** Start a background sync after a record read when the last fetch is older than the pull interval; the read never waits for it. */
 export function pullRecordStoreIfStale(base: string) {
   watched.add(base);
@@ -742,10 +767,17 @@ export async function syncRecordStoreNow(base: string, options = {}) {
   clearTimeout(scheduled.get(base));
   scheduled.delete(base);
   const deadline = Date.now() + SETTINGS.gitTimeoutMs;
+  let busyTries = 0;
   while (true) {
     // A running sync may have committed before the caller's write, so the caller's own sync starts after it.
     while (running.has(base)) await running.get(base).catch(() => {});
     const status = await syncRecordStore(base, options);
+    // A caller that waits for the outcome, such as the process that finishes an ended server's syncs, tries a busy lock again itself, since it may end before a later sync would run.
+    if (status.state === "git_failed" && BUSY_LOCK.test(String(status.message ?? "")) && ++busyTries <= SETTINGS.busyLockRetries && Date.now() < deadline) {
+      clearTimeout(busyLockRetries.get(base)?.timer);
+      await new Promise((resolve) => setTimeout(resolve, SETTINGS.busyLockRetryMs * busyTries));
+      continue;
+    }
     if (status.state !== "skipped" || Date.now() > deadline) return status;
     clearTimeout(scheduled.get(base));
     scheduled.delete(base);
@@ -762,6 +794,7 @@ export async function commitStoreFiles(base: any, { message, files }: any) {
   return withFileLock(syncPath(base, "sync"), async () => {
     const top = await git(base, ["rev-parse", "--show-toplevel"]);
     if (!top.ok || path.resolve(top.text) !== path.resolve(base) || await gitTooOld()) return false;
+    if (await previewBranchRefusal(base)) return false;
     const run = { own: { message, files: new Set(files) }, lockTried: true };
     return commitLocal(base, await identity(base), run);
   }, undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
@@ -933,9 +966,12 @@ export function syncRecordStore(base: string, options: any = {}) {
       return await withFileLock(syncPath(base, "sync"), async () => {
         // Only a process that logs reads the state before the sync, so a sync where nothing logs runs no Git command more.
         const before = log ? await Promise.all([readSyncStatus(base), headOf(base)]).catch(() => null) : null;
+        const head = before ? before[1] : await headOf(base).catch(() => null);
         // A sync writes the branch's and the upstream's files, which are no change of this machine's, so none of its writes is recorded as one; a caller's hook is Prism's or a person's own step again.
         const hooks = Object.fromEntries(["beforeApply", "beforePush"].filter((name) => typeof options[name] === "function").map((name) => [name, (...args: any[]) => withOwnWrites(() => options[name](...args))]));
-        const status = await withoutOwnWrites(() => sync(base, { ...options, ...hooks }));
+        let status;
+        try { status = await withoutOwnWrites(() => sync(base, { ...options, ...hooks })); busyLockRetries.delete(base); }
+        finally { await reportChangedFiles(base, head); }
         if (before) await logSync(base, before[0], before[1], status).catch(() => {});
         // A caller that must act on the store exactly as this sync left it, such as a move that decides against this pull, does so before the lock is released.
         await options.whileLocked?.(status);
@@ -947,6 +983,8 @@ export function syncRecordStore(base: string, options: any = {}) {
       // An upstream entry that no store may hold, or a path that leads outside the store, stops the merge before any file changes, so the branch stays and every sync reports it until the upstream drops it.
       if (error.unsafePath) return writeStatus(base, { state: "merge_failed", message: error.message, ...await counts(base).catch(() => ({})) }).catch(() => ({ state: "merge_failed", message: withoutCredentials(error.message) }));
       // A Git error outside fetch, merge, and push, such as a leftover index lock, is reported as it is and never repaired here.
+      // A lock file that another Git process holds for a moment, such as an editor's or a git pull of the person's, is busy rather than broken, so a few later syncs try again.
+      retryAfterBusyLock(base, error.message);
       return writeStatus(base, { state: "git_failed", message: error.message }).catch(() => ({ state: "git_failed", message: withoutCredentials(error.message) }));
     }
   })().finally(() => {
@@ -969,6 +1007,47 @@ export function syncRecordStore(base: string, options: any = {}) {
 }
 
 const syncListeners = new Set<(base: string, status: any) => void>();
+const changeListeners = new Set<(base: string, relatives: string[] | null) => void>();
+
+/**
+ * Calls listener with a store's base and the store-relative paths that a sync changed, each time a sync moves the store's HEAD, before the sync lock is released,
+ * or with null when Git cannot list them, so the listener drops everything it kept of that store.
+ */
+export function onStoreFilesChanged(listener: (base: string, relatives: string[] | null) => void) {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+// The paths that changed between the HEAD before a sync and the HEAD after it, reported to each listener; nothing when HEAD did not move.
+// The store read layer hears first, so a listener that reads the store reads it as the sync left it.
+async function reportChangedFiles(base: string, before: string | null) {
+  const after = await headOf(base).catch(() => null);
+  if (after === before) return;
+  const relatives = before !== null && after !== null ? await changedBetween(base, before, after) : null;
+  // The layer also learns the HEAD the sync left, so it compares a later HEAD, moved by another process, against it.
+  await storeSynced(base, relatives, { before, after }).catch(() => {});
+  notifyListeners(base, relatives);
+}
+
+// The store-relative paths that differ between two commits, or null when Git cannot list them.
+async function changedBetween(base: string, from: string, to: string): Promise<string[] | null> {
+  const diff = await git(base, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", from, to]).catch(() => null);
+  return diff?.ok ? diff.stdout.toString("utf8").split("\0").filter(Boolean) : null;
+}
+
+// The store read layer runs Git through the sync's own settings, at a read that finds the store's HEAD moved by another process.
+configureStoreGit({ head: (base) => headOf(base), changes: (base, from, to) => changedBetween(base, from, to) });
+
+function notifyFilesChanged(base: string, relatives: string[] | null) {
+  storeSynced(base, relatives).catch(() => {});
+  notifyListeners(base, relatives);
+}
+
+function notifyListeners(base: string, relatives: string[] | null) {
+  for (const listener of changeListeners) {
+    try { listener(base, relatives); } catch {}
+  }
+}
 
 /** Calls listener with each store's base and outcome after each sync that ran, and returns a function that stops it. */
 export function onRecordStoreSynced(listener: (base: string, status: any) => void) {
@@ -1316,7 +1395,8 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
   return withFileLock(syncPath(source, "sync"), async () => {
     if (!(await qualifies())) return false;
     const token = (await readFile(lock, "utf8").then(parseStoreJson).catch(() => null))?.token;
-    await renameFolder(source, target);
+    try { await renameFolder(source, target); }
+    finally { notifyFilesChanged(source, null); notifyFilesChanged(target, null); }
     const moved = path.join(target, path.relative(source, lock));
     const owner = await readFile(moved, "utf8").then(parseStoreJson).catch(() => null);
     if (token && owner?.token === token) await rm(moved, { force: true });
@@ -1334,6 +1414,8 @@ export async function moveUnderSyncLock(source: any, target: string, qualifies: 
 export async function prepareStoreFiles(base: string) {
   if (migrated.has(base) || await rawFilesRecorded(base)) return;
   await mkdir(syncPath(base), { recursive: true });
+  // A migration rewrites files on disk without moving HEAD; each rewrite goes through an atomic write, which the store read layer observes,
+  // so the layer reads again only the files rewritten and keeps every other entry and the HEAD it saw.
   await withFileLock(syncPath(base, "sync"), () => withoutOwnWrites(() => migrateLineEndings(base)), undefined, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
 }
 
@@ -1562,7 +1644,12 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
         return;
       }
       if (next) await writeAtomically(target, next);
-      else { await rm(target, { force: true }); await prune(target); }
+      else {
+        try { await rm(target, { force: true }); }
+        // A file removed changes what values derived from the store hold, so the store read layer hears of it as of any other write.
+        finally { storePathsWritten([target]); }
+        await prune(target);
+      }
       saved.push(file);
     });
   }
@@ -1587,7 +1674,7 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
       withheld.delete(file);
       keepBranch(file);
       if (next) await writeAtomically(target, next);
-      else await prune(target);
+      else { storePathsWritten([target]); await prune(target); }
       saved.push(file);
     });
   }
@@ -1607,6 +1694,8 @@ async function settleDifferences(base: string, branch: Map<string, any>, files: 
       if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
     } finally {
       await rm(temporary, { force: true });
+      // A file written back changes what values derived from the store hold, so the store read layer hears of it as of any other write.
+      storePathsWritten([target]);
     }
   }
   if (saved.length) {
@@ -2339,10 +2428,31 @@ async function pushBranch(base: string, remote: any, destination: string, commit
   return result;
 }
 
+/**
+ * In a preview, the status of a sync that must not run because the clone is not on the preview branch of the channel's pull request, or tracks another branch; null where the sync may run.
+ * The refused sync commits, fetches, merges, and pushes nothing, and the record files written stay on disk.
+ */
+async function previewBranchRefusal(base: string) {
+  const channel = pluginChannel();
+  if (channel.channel !== "preview") return null;
+  const form = previewBranchForm(channel.pullRequest);
+  const refuse = (found: string) => ({ state: "preview_branch_required", message: `This Prism is a preview, which syncs a store clone only on its branch ${form}, and ${found}, so nothing was committed, fetched, merged, or pushed; the records written stay on disk.` });
+  if (channel.pullRequest === null) return refuse(`its ${CHANNEL_FILE} cannot be read`);
+  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  if (!branch) return refuse("the clone is on no branch");
+  if (!previewBranchPattern(channel.pullRequest).test(branch)) return refuse(`the clone is on the branch ${branch}`);
+  // The branch syncs to itself alone, so a clone that tracks another branch would merge or push the stable branch.
+  const upstream = await upstreamOf(base);
+  if (upstream && upstream.merge !== `refs/heads/${branch}`) return refuse(`the clone's branch ${branch} tracks ${upstream.merge.replace(/^refs\/heads\//, "")}`);
+  return null;
+}
+
 async function sync(base: string, options: any) {
   const top = await git(base, ["rev-parse", "--show-toplevel"]);
   if (top.missing) return writeStatus(base, { state: "not_a_repository", message: "Git is not available, so the record store is not synced." });
   if (!top.ok || path.resolve(top.text) !== path.resolve(base)) return writeStatus(base, { state: "not_a_repository", message: "The record store is not the top of a Git checkout, so it is not synced." });
+  const off = await previewBranchRefusal(base);
+  if (off) return writeStatus(base, off);
   const tooOld = await gitTooOld();
   if (tooOld) return writeStatus(base, { state: "git_failed", message: tooOld });
   const author = await identity(base);

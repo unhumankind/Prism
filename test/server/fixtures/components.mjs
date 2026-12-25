@@ -28,16 +28,14 @@ const CHECK = [
   ""
 ].join("\n");
 
-/** The declaration used by most tests: billing depends on shared, web on billing, and docs on nothing, with one shared lockfile and one shared folder. */
+/** The declaration used by most tests: billing, shared, web, and docs, with one shared lockfile and one shared folder. */
 export const DECLARATION = [
   "## Components",
   "- billing: packages/billing",
   `  - Test command: ${command("billing")}`,
-  "  - Depends on: shared",
   "- shared: packages/shared/",
   `  - Test command: ${command("shared")}`,
   "- web: apps/web",
-  "  - Depends on: billing",
   "- docs: handbook",
   `  - test command (runs in the folder): ${command("docs", 1)}`,
   "- shared paths: package-lock.json, config/shared/",
