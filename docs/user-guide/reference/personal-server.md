@@ -17,6 +17,24 @@ A tool call from such a session for a tool that the app's release does not have 
 A session replaces an app only when the app speaks an older protocol, the number `protocol` in its discovery file, and the desktop app did not start it; the new app takes the same port, and open review pages reload into the new version.
 It runs the tool calls and hooks of each Prism session that connects to it in a process of that session's own, with that session's project folder and settings, so two sessions never share a claim, a gate wait, or a note.
 
+## Server home
+
+Your personal Prism server runs from one installation on your machine, the server home, whichever harness starts it.
+The server home is the folder `server-home` in Prism's [application folder](../shared-records/setup-and-sync.md#application-folder), and it holds each installed release in `releases/<release>` and the file `home.json`, readable only by you, which names the release that runs as `current` and the one before it as `previous`.
+When the plugin of a published release starts the server, Prism first copies that plugin into the server home if its release is newer than every release there, then starts the server of `current` from its folder, so an older plugin starts the newer release that is already installed.
+Before a release starts, Prism checks that its folder and every file in it are yours, reached through no link, writable by no other user, and unchanged since Prism installed them; a folder that fails this is installed again when the plugin that starts the server is of the same release.
+The server runs on the Node.js of the harness that starts it.
+
+When Prism cannot create, write, or trust the server home, or the release there does not start, the server runs from the plugin that starts it, and the first tool result of each session says once `Prism runs your personal Prism server from <plugin folder> instead of its server home <server home>, because <reason>.`.
+The next start tries the server home again, so correct what the reason names and restart the server.
+A `home.json` that is missing or damaged is no such reason, and Prism fills the server home again.
+You may delete the `server-home` folder while no Prism runs, and the next start fills it again without touching a record, a setting, or a store clone.
+Prism never deletes that folder itself, also not after you removed the last plugin.
+
+A checkout, a development marketplace's copy, and a plugin of a release from before the server home are never installed there, whatever their release number, and neither is a preview.
+Such a copy runs its own server when it starts one, except that a checkout or development copy starts the release in the server home when that release has a newer number.
+Run `prism restart-server` from a checkout to run its own code whatever the server home holds.
+
 ## Environment variable isolation
 
 The review app keeps only these variables of the session that started it: your machine's variables, such as `PATH`, `HOME`, the locale, the temporary folders, the display, the SSH agent, the proxy, and trusted certificates, the `PRISM_*` settings, the plugin's data folder, and Git's settings for its own store syncs, such as `GIT_CONFIG_*`, `GIT_SSH_COMMAND`, and `GIT_ASKPASS`.
@@ -76,7 +94,8 @@ When the session's Prism process exits during a call, the call fails with the co
 A hook of a session apart runs the release that the host started it from, which after a move is still the old one, and on Codex that hook fails once Codex removed the old folder, while the session's tool calls go on.
 A session that the personal server answers never moves this way.
 
-Your personal Prism server moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
+A personal Prism server that runs outside the [server home](#server-home), from the folder of the plugin that started it, moves itself to a newer Prism release that its harness installs, between two tool calls, when a Prism plugin started it, while one that the desktop app started never moves.
+A server that runs from the server home changes its release when it starts again, such as through `prism restart-server` of the newer plugin.
 It looks for one when a tool call or a hook of any session arrives while it runs no hook and no call other than `wait_for_user_gate` calls.
 It finds the harness and checks the newer release's folder as a session apart does, except that in Claude Code only the release that `plugins/installed_plugins.json` names for the user counts, because the server serves no one project.
 When it finds one whose folder passes the check, it refuses that call or hook before anything of it runs, so the plugin's MCP server or hook command sends it once more to the next server, and it stops as described below, naming the newer release's folder as the plugin whose server a session starts in the gap.
@@ -110,10 +129,12 @@ An app that crashes or is killed ends no call this way, and each call it was run
 
 ## Restart your personal server
 
-Run `node "<plugin folder>/dist/server/cli.mjs" restart-server` to restart your personal Prism server at the release of the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, such as a checkout or a `--plugin-dir` folder, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
+Run `node "<plugin folder>/dist/server/cli.mjs" restart-server` to restart your personal Prism server with the Prism plugin in that folder, for example after you updated a plugin that the server does not move to by itself, or while a gate wait holds its move, since a session's newer plugin alone never replaces a running app of the same protocol.
 Claude Code keeps each installed release in `~/.claude/plugins/cache/prism/prism/<release>`, or under the folder that `CLAUDE_CONFIG_DIR` names, and in a Prism checkout the plugin folder is the checkout itself, where `node dist/server/cli.mjs restart-server` runs the same command.
 A personal Prism server of release 0.41.0 or earlier names the command as `<plugin folder>/bin/prism`, which a plugin of a later release no longer has, so run `dist/server/cli.mjs` of that plugin folder in its place.
-It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the app of its own release, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
+It stops the running app as described above, waits up to your drain time and 15 seconds more for it to exit, starts the next app, waits up to 45 seconds for it to answer, and prints `Restarted your personal Prism server at release <new>; it ran release <old>.`.
+The plugin of a published release first installs itself in the [server home](#server-home) when it is the newest, and the release that then runs is the newest one there, which can be newer than that plugin.
+A checkout or another development copy starts its own server.
 When no app runs, it starts one and prints `Started your personal Prism server at release <release>.`.
 It changes nothing else, and an app that the desktop app started it leaves running, says to update the desktop app instead, and exits with code 1, as it does with `prism restart-server:` and the reason for any other failure.
 For 10 seconds after the stop, any session of the old release that must start an app starts the app of the plugin that ran `prism restart-server`, so a session that calls in the gap cannot start the old release again.

@@ -115,6 +115,10 @@ npm ci --prefix src/native-runtime --ignore-scripts
 npm run build:native
 ```
 
+A checkout and every copy of it are development copies, because only a release package holds `server-release.json`, so they never enter the person's server home, `server-home` in Prism's application folder, whatever version the manifests name.
+A server that a development copy starts runs that copy's own code, unless the server home holds a release with a newer number, which then runs instead.
+Run `node dist/server/cli.mjs restart-server` in the checkout to move your personal server to the checkout's code in either case, or set `PRISM_REVIEW_APP_DIR` to a folder of its own to leave your personal server alone.
+
 Load the working tree into Claude Code:
 
 ```bash
@@ -159,6 +163,7 @@ npm run build:desktop                       # or: npm run build:desktop -- --out
 ```
 
 `scripts/build-desktop.mjs` checks the toolchain and that `dist/` is fresh, stages the release package's entries, Node.js, and the license texts under `desktop/app/resources/`, runs Tauri, and lists what it wrote in `downloads.json`.
+The app carries a release package, with `server-release.json`, only when the checkout is exactly the tag `v<version>` with no change, and a development copy otherwise.
 The app's version is the one in the plugin manifests, so nothing under `desktop/` carries a version of its own.
 The scheme of the app's links stands only in the constant `LINK_SCHEME` in `desktop/core/src/links.rs`, from which the build registers it, so a new name changes that line and the user guide's links.
 Keep every decision in `desktop/core`, where `cargo test` reaches it without a window system, and keep `desktop/app` to turning platform events into its events and its effects into Tauri calls.
@@ -702,6 +707,8 @@ Check that the proposed bump matches the actual behavior change before merging.
 
 Users install a package, not this repository.
 A package holds only what runs: both manifests, the marketplace files, the MCP definitions, `skills/`, `hooks/`, `dist/`, `vendor/`, `assets/`, the README, the license and notices, and the changelog.
+Its root also holds `server-release.json`, which the package build writes from `src/server/server-release.mts` for the tag `v<version>` alone, and which says that the copy is a published release, the store format it writes, and the Node.js and desktop app it needs.
+Raise a number in that module in the same change that needs it, because an installed release reads the file of a newer one before it runs that release's code.
 Each package is one commit on the `package` line, whose history holds only packages, and its tag is `prism--v<version>`.
 Both catalog entries on `main` pin the package tag and its commit, so a push to `main` changes nothing that users install.
 

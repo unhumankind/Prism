@@ -53,7 +53,7 @@ The review app can also do this for you: **Settings**, then **Harnesses**, lists
 A harness set up there takes its plugin from a catalog in Prism's own folder, so the commands above then move it only to the release that Prism last set up, and in Codex `codex plugin marketplace upgrade prism` no longer works, so align Codex from Settings instead.
 
 Both commands install the latest release, and an update moves you only when a new release is published.
-Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/dist/server/cli.mjs" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to move it at once, as [Restart your personal server](../reference/personal-server.md#restart-your-personal-server) describes.
+Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/dist/server/cli.mjs" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to install that release in the [server home](../reference/personal-server.md#server-home), which every harness shares, and move the server to it at once, as [Restart your personal server](../reference/personal-server.md#restart-your-personal-server) describes.
 Changes are listed in [CHANGELOG.md](https://github.com/unhumankind/Prism/blob/main/CHANGELOG.md).
 Before 1.0, a minor release can include a breaking migration, and [Upgrading and migrations](../reference/upgrading.md) covers the one in 0.10.0 and later changes.
 
