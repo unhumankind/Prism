@@ -16,9 +16,12 @@ const HASH = /^[0-9a-f]{64}$/;
 // The most bytes a record file holds, which a record that Prism writes never reaches, since it splits its entries into records of at most OWN_WRITES_RECORD_BYTES.
 export const OWN_WRITES_FILE_MAX = 1024 * 1024;
 const OWN_WRITES_RECORD_BYTES = 256 * 1024;
-// The record files a store's folder holds before a write compacts the older ones, and after a compaction twice what it left, so a folder that cannot shrink is not read again at every write.
+// The record files a store's folder holds before a write compacts the older ones. After a compaction, the next one waits for as many new records as the entries it kept, and at least this many,
+// so a long run of writes that no sync commits yet, such as a move of a thousand files, checks each kept entry a bounded number of times rather than once for every few dozen writes.
 const OWN_WRITES_COMPACT_AT = 64;
 const compactAt = new Map<string, number>();
+// The entries that the latest compaction of each store's records kept, by the store's real path.
+const keptByCompaction = new Map<string, number>();
 
 // The stores whose shared files this process writes, by their real path, which the record store registers as it resolves each one.
 const stores = new Set<string>();
@@ -114,7 +117,7 @@ async function boundOwnWrites(base: string) {
   const key = path.resolve(base);
   if (count <= (compactAt.get(key) ?? OWN_WRITES_COMPACT_AT)) return;
   const left = await import("./record-store-sync.mjs").then(({ compactOwnWriteRecords }) => compactOwnWriteRecords(base)).catch(() => null);
-  if (typeof left === "number") compactAt.set(key, Math.max(OWN_WRITES_COMPACT_AT, left * 2));
+  if (typeof left === "number") compactAt.set(key, Math.max(OWN_WRITES_COMPACT_AT, left * 2, left + (keptByCompaction.get(key) ?? 0)));
 }
 
 /**
@@ -283,6 +286,7 @@ export async function compactOwnWrites(base: string) {
       if (!kept.has(key) && await ownWriteNeeded(base, entry, 1)) kept.set(key, entry);
     }
   }
+  keptByCompaction.set(path.resolve(base), kept.size);
   // The compacted records are in place before the records they replace go, so a reader of the folder finds every entry in one or the other.
   if (read.records.length > 1 || (read.records.length === 1 && kept.size < read.records[0].files.length)) {
     await withoutOwnWrites(() => writeOwnWriteRecord(base, [...kept.values()]));
