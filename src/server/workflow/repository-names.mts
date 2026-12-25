@@ -74,14 +74,34 @@ export function sameRemote(left: any, right: any) {
   return identity !== null && identity === remoteIdentity(right);
 }
 
+// The checkout's origin remote as Git prints it, "" for none, or undefined while Git could not read it.
+// Git exits with 1 for a setting that is not set, also outside a repository; any other failure, such as a configuration file it cannot read, says nothing about the remote.
+const originRemote = (root: string) => new Promise<string | undefined>((resolve) => {
+  execGit(["-C", root, "config", "--get", "remote.origin.url"], { timeout: 10000 }, (error, stdout) => {
+    resolve(!error ? stdout.trim() : error.code === 1 || (error.code as unknown) === "ENOENT" ? "" : undefined);
+  });
+});
+
+// The waits before Git is asked again for a remote it could not read.
+const REMOTE_RETRY_MS = [100, 300, 1000];
+
 // What the checkout can prove about itself: its shown remote, or null for no network remote, its root commit, and why history may not prove it.
-async function checkoutFacts(root: string) {
-  const [origin, shallow, head] = await Promise.all([
-    git(root, ["config", "--get", "remote.origin.url"]),
-    git(root, ["rev-parse", "--is-shallow-repository"]),
-    git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
-  ]);
-  return { remote: publicRemote(origin || null), root: await rootCommit(root, shallow), shallow: shallow === "true", commits: Boolean(head), folder: path.basename(root) };
+// A remote that stays unreadable is refused, because registering it as no remote would refuse the repository its own name from then on.
+async function checkoutFacts(root: string, fail: any) {
+  for (let attempt = 0; ; attempt += 1) {
+    const [origin, shallow, head] = await Promise.all([
+      originRemote(root),
+      git(root, ["rev-parse", "--is-shallow-repository"]),
+      git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    ]);
+    if (origin !== undefined) {
+      return { remote: publicRemote(origin || null), root: await rootCommit(root, shallow), shallow: shallow === "true", commits: Boolean(head), folder: path.basename(root) };
+    }
+    if (attempt === REMOTE_RETRY_MS.length) {
+      throw fail("store_unavailable", `Git could not read the configuration of the checkout ${root}, so Prism cannot tell which repository it is and used no records of its store. Run \`git config --get remote.origin.url\` there to see why, then try again.`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, REMOTE_RETRY_MS[attempt]));
+  }
 }
 
 const registrationFile = (base: string, name: string) => path.join(base, REPOSITORIES, `${name}.json`);
@@ -492,7 +512,7 @@ async function recordAccepted(root: string, base: string, name: string) {
 }
 
 async function checkName({ root, base, name, fail, beforeWrite = async () => {}, sync = false }: { root: string; base: string; name: string; fail: any; beforeWrite?: any; sync?: boolean }) {
-  const facts = await checkoutFacts(root);
+  const facts = await checkoutFacts(root, fail);
   // A proposal is advice, so registrations Prism cannot read leave it derived from the remote or folder alone rather than failing the operation.
   const proposal = async () => proposedName(await readRegistrations(base, fail).catch(() => []), facts);
   if (name === null || name === undefined) {

@@ -164,14 +164,21 @@ export async function write(root, file, text) {
 
 export const read = (root, file) => readFile(path.join(root, file), "utf8");
 
-export function git(root, ...args) {
-  return execFileSync("git", args, { cwd: root, stdio: "pipe", encoding: "utf8" });
+export const git = (root, ...args) => runGit(root, args);
+
+// Git can fail without a word on its error output, so a failure also says how Git ended and what it printed.
+function runGit(root, args, env = process.env) {
+  try { return execFileSync("git", args, { cwd: root, stdio: "pipe", encoding: "utf8", env }); }
+  catch (error) {
+    error.message += `\nstatus ${error.status}, signal ${error.signal}, code ${error.code}, output: ${String(error.stdout ?? "").trim() || "none"}`;
+    throw error;
+  }
 }
 
 /** Commits every file of the project with the given author date, so a migration can read dates from the source's history. */
 export function commitAll(root, message = "Add artifacts", date = "2026-03-14T10:00:00Z") {
   git(root, "add", "-A");
-  execFileSync("git", ["commit", "-q", "-m", message], { cwd: root, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+  runGit(root, ["commit", "-q", "-m", message], { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
 }
 
 /** A Git checkout on main with a local identity, the workflow config, and the given files; files defaults to the conforming set. */

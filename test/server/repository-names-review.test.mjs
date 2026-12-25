@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { git, registration, repository, storeFolder } from "./fixtures/repository-checkouts.mjs";
+import { pause } from "./fixtures/wait.mjs";
 
 const environment = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-repository-review-env-")));
 await writeFile(path.join(environment, "gitconfig"), "");
@@ -55,4 +56,39 @@ test("remote identity ignores scheme, user, host case, port, and surrounding sla
   for (const spelling of ["github.com:acme/api.git", "https://GitHub.com/acme/api", "ssh://github.com:22/acme/api.git/", "git://github.com/acme/api.git"]) assert.equal(remoteIdentity(spelling), "github.com/acme/api", spelling);
   assert.equal(remoteIdentity("https://github.com/Acme/API.git"), "github.com/Acme/API");
   assert.equal(remoteIdentity(null), null);
+});
+
+test("a checkout whose Git configuration cannot be read is refused and registers nothing, and registers its remote once it can be read", async (context) => {
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-repository-review-")));
+  context.after(() => rm(parent, { recursive: true, force: true }));
+  const store = await storeFolder(parent);
+  const api = await repository(parent, "api", { remote: "https://github.com/acme/api.git", repository: "api" });
+  const root = git(api, "rev-list", "--max-parents=0", "HEAD");
+  const config = path.join(api, ".git", "config");
+  const kept = await readFile(config);
+  // Every Git command of the checkout fails while its configuration is broken.
+  await writeFile(config, "[broken\n");
+  const refusal = await recordStoreOf(api).then(() => null, (error) => error);
+  assert.equal(refusal?.code, "store_unavailable", String(refusal?.message));
+  assert.ok(recordsUnavailable(refusal));
+  assert.equal(await registration(store, "api").catch(() => null), null, "a failed read is never registered as a repository without a remote");
+  await writeFile(config, kept);
+  assert.equal((await recordStoreOf(api)).repository, "api", "the next operation asks Git again");
+  const registered = await registration(store, "api");
+  assert.deepEqual([registered.remotes, registered.root], [["https://github.com/acme/api.git"], root]);
+});
+
+test("a Git configuration that cannot be read for a moment still registers the checkout with its remote", async (context) => {
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-repository-review-")));
+  context.after(() => rm(parent, { recursive: true, force: true }));
+  const store = await storeFolder(parent);
+  const api = await repository(parent, "api", { remote: "https://github.com/acme/api.git", repository: "api" });
+  const config = path.join(api, ".git", "config");
+  const kept = await readFile(config);
+  await writeFile(config, "[broken\n");
+  const located = recordStoreOf(api);
+  await pause(150, "the first read has to meet the broken configuration, and no event says when Git has read it");
+  await writeFile(config, kept);
+  assert.equal((await located).repository, "api");
+  assert.deepEqual((await registration(store, "api")).remotes, ["https://github.com/acme/api.git"]);
 });

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 import { CLOUD_ENV, askedGate, card } from "./fixtures/answer-continues.mjs";
 import { writeComputer } from "./fixtures/answer-targets.mjs";
@@ -39,6 +41,20 @@ const focused = (page) => page.evaluate(() => {
   const element = host?.closest?.("prism-button, prism-choice-option, prism-menu-item") ?? host;
   return { tag: element?.localName ?? null, inPicker: Boolean(element?.closest?.("prism-menu-picker")), text: (element?.textContent ?? "").replace(/\s+/g, " ").trim() };
 });
+
+// Asks the page to check its listings until the reading is accepted, and returns the last reading: the page skips a check asked for while another still reads,
+// so the first response after a computer's heartbeat can be a listing read before it.
+const polled = (page, read, accept) => settled(async () => {
+  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
+  return read();
+}, accept);
+
+// Waits until the open menu shows studio's item with the text of its new listing.
+async function studioListed(page, pattern) {
+  const item = page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "On studio" });
+  assert.match(await polled(page, () => item.innerText({ timeout: 1000 }), (text) => pattern.test(text)), pattern, "the open menu shows studio's new listing");
+  await repainted(page);
+}
 
 const pickerText = (page) => page.locator(`${SHEET} .gate-deliver prism-menu-picker`).innerText().then((text) => text.replace(/\s+/g, " ").trim());
 
@@ -88,8 +104,7 @@ test("a picked Goes to target that goes offline falls back to the preset, and Se
   await sheet.locator("prism-choice-option").filter({ hasText: "Drop" }).click();
   // studio is last seen long ago, so the next listing marks it unavailable.
   await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 45 });
-  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
-  const shown = await settled(() => pickerText(page), (text) => !/studio/.test(text));
+  const shown = await polled(page, () => pickerText(page), (text) => !/studio/.test(text));
   assert.doesNotMatch(shown, /Only recorded/, "a picker with an available target never says the answer is only recorded");
   assert.match(shown, /Claude Code · cloud/, "the preset is shown");
   await sheet.locator(".gate-deliver prism-menu-picker prism-button").click();
@@ -118,10 +133,7 @@ test("an open Goes to menu stays open on the same item while a listing refresh u
   assert.match(before.text, /studio/, `the keyboard reached studio: ${JSON.stringify(before)}`);
   // studio's heartbeat moves its last-seen time and nothing else, and the next listing carries it.
   await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 5 });
-  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
-  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
-  await listed;
-  await repainted(page);
+  await studioListed(page, /seen 5 min ago/);
   assert.equal(await page.locator("prism-menu[open]").count(), 1, "the menu is still open");
   const during = await focused(page);
   assert.deepEqual([during.tag, during.inPicker], [before.tag, before.inPicker], `focus stays in the menu: ${JSON.stringify(during)}`);
@@ -144,11 +156,8 @@ test("an open Goes to menu stays open on the same item while a listing refresh a
   await page.keyboard.press("ArrowDown");
   assert.match((await focused(page)).text, /On studio/);
   await writeComputer(s.root, { host: "late", minutesAgo: 1 });
-  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
-  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
-  await listed;
+  await polled(page, () => page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "late" }).count(), (count) => count === 1);
   await repainted(page);
-  await settled(() => page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "late" }).count(), (count) => count === 1);
   const during = await focused(page);
   assert.deepEqual([during.tag, during.inPicker], ["prism-menu-item", true], `focus stays in the menu: ${JSON.stringify(during)}`);
   assert.match(during.text, /On studio/, "on studio's item");
@@ -164,10 +173,7 @@ async function heldRedraw(page, s, studio, minutesAgo = 5) {
   await page.locator(`${SHEET} .gate-deliver prism-menu-picker prism-button`).click();
   await page.locator("prism-menu[open]").waitFor();
   await writeComputer(s.root, { id: studio, host: "studio", minutesAgo });
-  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
-  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
-  await listed;
-  await repainted(page);
+  await studioListed(page, minutesAgo < 10 ? new RegExp(`seen ${minutesAgo} min ago`) : /Offline since/);
   assert.equal(await page.locator("prism-menu[open]").count(), 1, "the menu is still open");
 }
 
@@ -248,11 +254,7 @@ test("a focused Goes to target that goes offline while the menu is open keeps fo
   await page.keyboard.press("ArrowDown");
   assert.match((await focused(page)).text, /On studio/, "the keyboard reached studio");
   await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 15 });
-  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
-  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
-  await listed;
-  await repainted(page);
-  await settled(() => page.locator("prism-menu[open] prism-menu-item").filter({ hasText: "studio" }).first().getAttribute("disabled"), (value) => value !== null);
+  await studioListed(page, /Offline since/);
   const during = await focused(page);
   assert.deepEqual([during.tag, during.inPicker], ["prism-menu-item", true], `focus stays in the menu: ${JSON.stringify(during)}`);
   assert.match(during.text, /On studio/, `focus stays on studio's item, now unavailable: ${JSON.stringify(during)}`);
@@ -303,9 +305,11 @@ test("Escape closes an open Goes to menu and shows the newest listing after a pr
   await page.keyboard.press("Enter");
   await page.locator("prism-menu[open]").waitFor();
   await writeComputer(s.root, { id: studio, host: "studio", minutesAgo: 5 });
-  const listed = page.waitForResponse((response) => response.url().includes("/api/actions?"));
-  await page.evaluate(() => document.dispatchEvent(new Event("prism:poll")));
-  await listed;
+  // The page may hold the redraw until the menu closes, so the listing itself says when the page has the new heartbeat.
+  const { seenAt } = JSON.parse(await readFile(path.join(s.root, ".prism", "computers", `${studio}.json`), "utf8"));
+  const listings = [];
+  page.on("response", (response) => { if (response.url().includes("/api/actions?")) response.text().then((text) => listings.push(text), () => {}); });
+  assert.ok(await polled(page, () => listings.some((text) => text.includes(seenAt)), Boolean), "the page read studio's new heartbeat");
   await repainted(page);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("prism-menu[open]").count(), 0, "Escape closed the menu");
