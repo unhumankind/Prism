@@ -9,7 +9,7 @@ import { checkout, closeServers, isolateGit, notes, server } from "./fixtures/wo
 // The README and license files at a store's root take a bound of 1 MiB, and the .gitattributes and .gitignore there one of 64 KiB, as every other kind of store file takes its own:
 // a sync refuses an upstream above the bound by name, withholds a local file above it, and line-merges, saves, and names such a file as it does every other.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -24,6 +24,12 @@ async function put(root, files) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await writeFile(path.join(root, file), contents);
   }
+}
+
+// This machine's change of store files, written and then taken in, as a change made by hand reaches the store.
+async function change(store, files) {
+  await put(store, files);
+  await takeHandChanges(store, Object.keys(files));
 }
 
 function push(root, message) {
@@ -57,7 +63,7 @@ test("a sync refuses an upstream README above 1 MiB, or a .gitignore above 64 Ki
     const before = await readFile(path.join(b, file), "utf8").catch(() => null);
     await put(a, { [file]: contents });
     push(a, `a large ${file}`);
-    await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
     const status = await syncRecordStoreNow(b);
     assert.equal(status.state, "merge_failed", JSON.stringify(status));
     assert.ok(status.message.includes(file), `the refusal names ${file}: ${status.message}`);
@@ -70,7 +76,7 @@ test("a sync refuses an upstream README above 1 MiB, or a .gitignore above 64 Ki
 test("a sync withholds a local README above 1 MiB with a fix that fits, keeps it on disk, and syncs every other change", { timeout: 240000 }, async (context) => {
   const { remote, a, b } = await stores(context);
   const big = readme(MiB + 1);
-  await put(b, { "README.md": big, [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { "README.md": big, [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.deepEqual(status.withheld.map((entry) => entry.path), ["README.md"]);
@@ -93,7 +99,7 @@ test("a small README that both machines changed line-merges: changes to differen
 
   await put(a, { "README.md": lines("Prism store of the team", "Kept by the team.") });
   push(a, "the first line");
-  await put(b, { "README.md": lines("Prism store", "Kept by the team, from b.") });
+  await change(b, { "README.md": lines("Prism store", "Kept by the team, from b.") });
   const merged = await syncRecordStoreNow(b);
   assert.equal(merged.state, "ok", JSON.stringify(merged));
   const both = lines("Prism store of the team", "Kept by the team, from b.");
@@ -103,7 +109,7 @@ test("a small README that both machines changed line-merges: changes to differen
   git(a, ["pull", "-q", "origin", "main"]);
   await put(a, { "README.md": lines("Prism store of a", "Kept by the team, from b.") });
   push(a, "a conflicting first line");
-  await put(b, { "README.md": lines("Prism store of b", "Kept by the team, from b.") });
+  await change(b, { "README.md": lines("Prism store of b", "Kept by the team, from b.") });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   const conflict = status.conflicts.find((entry) => entry.path === "README.md");
@@ -128,7 +134,7 @@ test("a README line that both machines changed is named as a change of both mach
   const lines = (first) => `${first}\n\nThe store holds the records.\n`;
   await put(a, { "README.md": lines("Prism store of a") });
   push(a, "the first line on a");
-  await put(b, { "README.md": lines("Prism store of b") });
+  await change(b, { "README.md": lines("Prism store of b") });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   assert.equal(status.message, "Concurrent changes to store files were resolved; the store keeps the upstream's side, and this machine's versions are saved.");
@@ -148,6 +154,7 @@ test("a removal of the README that gives way to another machine's edit is named 
   await put(a, { "README.md": "Prism store of a\n" });
   push(a, "an edit on a");
   await rm(path.join(b, "README.md"));
+  await takeHandChanges(b, ["README.md"]);
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   assert.equal(status.message, "Concurrent changes to store files were resolved; this machine's removal of a file gave way to the upstream's change, so the store holds the upstream's version there again.");

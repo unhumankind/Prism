@@ -43,8 +43,8 @@ async function copiedBuild(base, { format } = {}) {
   if (format !== undefined) {
     const file = path.join(base, "dist/server/workflow/store-format.mjs");
     const source = await readFile(file, "utf8");
-    assert.match(source, /^const STORE_FORMAT = 1;$/m);
-    await writeFile(file, source.replace(/^const STORE_FORMAT = 1;$/m, `const STORE_FORMAT = ${format};`));
+    assert.match(source, /^const STORE_FORMAT = 2;$/m);
+    await writeFile(file, source.replace(/^const STORE_FORMAT = 2;$/m, `const STORE_FORMAT = ${format};`));
   }
   return base;
 }
@@ -144,16 +144,16 @@ test("§13 a file the build writes that its record kinds do not name fails the c
 
 test("§12 a build whose STORE_FORMAT is higher than the release's fails the check unless the pull request is marked, and the marked run passes", LINUX_ONLY, async (context) => {
   const work = await folder(context);
-  const build = await copiedBuild(path.join(work, "build"), { format: 2 });
+  const build = await copiedBuild(path.join(work, "build"), { format: 3 });
   const unmarked = await run(["cross-release", "--release", ROOT, "--build", build]);
   assert.equal(unmarked.code, 1, unmarked.stdout + unmarked.stderr);
-  assert.ok(failures(unmarked.stdout).includes("fail: store format raised from 1 to 2 without the store-format label"), unmarked.stdout);
+  assert.ok(failures(unmarked.stdout).includes("fail: store format raised from 2 to 3 without the store-format label"), unmarked.stdout);
   const marked = await run(["cross-release", "--release", ROOT, "--build", build, "--store-format-change"]);
   assert.equal(marked.code, 0, marked.stdout + marked.stderr);
   assert.deepEqual(failures(marked.stdout), []);
-  assert.match(marked.stdout, /^store format raised from 1 to 2$/m);
+  assert.match(marked.stdout, /^store format raised from 2 to 3$/m);
   const lines = marked.stdout.split(/\r?\n/);
-  assert.ok(lines.indexOf("store format raised from 1 to 2") < lines.findIndex((line) => line.startsWith("turn 1: ")), "the raise is reported before the turns");
+  assert.ok(lines.indexOf("store format raised from 2 to 3") < lines.findIndex((line) => line.startsWith("turn 1: ")), "the raise is reported before the turns");
   assert.deepEqual(lines.filter((line) => /^turn \d+: /.test(line)), [`turn 1: release ${VERSION} ok`, `turn 2: build ${VERSION} ok`, `turn 3: release ${VERSION} ok`, `turn 4: build ${VERSION} ok`]);
 });
 

@@ -86,6 +86,7 @@ test("clauses 16, 19: a claim of another computer that reached the store's remot
   const file = path.join(machines.storeB, "initiatives", INITIATIVE, "continuations", `${id}.json`);
   const pending = JSON.parse(readFileSync(file, "utf8"));
   await writeFile(file, `${JSON.stringify({ ...pending, state: "claimed", at: new Date().toISOString(), machine: { id: "machine-fedcba9876543210", host: "studio" }, nonce: "fedcba9876543210fedcba9876543210" }, null, 2)}\n`);
+  await (await import("../../dist/server/workflow/record-store-sync.mjs")).takeHandChanges(machines.storeB, [file]);
   await syncB();
   await syncA();
   await browserRequest(review, "/api/entity?ref=attention");

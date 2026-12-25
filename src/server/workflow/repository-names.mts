@@ -6,6 +6,7 @@ import path from "node:path";
 import { windowsDeviceName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { recordCheckout } from "./machine-checkouts.mjs";
+import { registerOwnWriteStore, removeOwnFiles } from "./own-writes.mjs";
 import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
@@ -373,7 +374,7 @@ async function withRegistrationLock<T>(base: string, fail: any, action: () => Pr
 async function withdraw(base: string, name: string, contents: any) {
   const target = registrationFile(base, name);
   const bytes = await registrationBytes(target).catch(() => null);
-  if (bytes?.equals(Buffer.from(serialize(contents)))) await rm(target, { force: true });
+  if (bytes?.equals(Buffer.from(serialize(contents)))) await removeOwnFiles(target, { force: true });
 }
 
 const unconfirmed = (fail: any, name: string, status: any) => {
@@ -493,6 +494,8 @@ export const readStoreRegistrations = (base: string, fail: any) => readRegistrat
  * The first acceptance of a checkout in this process records the checkout in this machine's checkout list, never in the store.
  */
 export async function checkRepositoryName(options: any) {
+  // A registration that a sync confirms is this machine's own write to a store that syncs, so it is recorded.
+  if (options.sync) registerOwnWriteStore(options.base);
   const checked = await checkName(options);
   if (checked.repository) await recordAccepted(options.root, options.base, checked.repository);
   return checked;

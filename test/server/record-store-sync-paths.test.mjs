@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { setupSyncPaths } from "./fixtures/sync-paths.mjs";
 
-const { exists, git, isAncestor, pushCrafted, stores, syncRecordStore, writtenThrough } = await setupSyncPaths();
+const { exists, git, isAncestor, pushCrafted, stores, syncRecordStore, takeHandChanges, writtenThrough } = await setupSyncPaths();
 
 // Paths a crafted tree can hold, and where a sync that followed each would have written.
 const CRAFTED = [
@@ -43,7 +43,7 @@ for (const { label, names, target, contents, mode } of CRAFTED) {
   for (const diverged of [false, true]) {
     test(`a sync refuses an upstream path with ${label}${diverged ? " after a local change" : ""}, and writes and removes nothing`, async (context) => {
       const { storeA, storeB } = await stores(context);
-      if (diverged) await writeFile(path.join(storeB, "artifacts", "plans", "local.md"), "# Local\n");
+      if (diverged) { await writeFile(path.join(storeB, "artifacts", "plans", "local.md"), "# Local\n"); await takeHandChanges(storeB, ["artifacts/plans/local.md"]); }
       const crafted = pushCrafted(storeA, names, contents, mode);
       // Store b already holds the crafted objects, as after any fetch without checks, so the sync's own path check is what refuses them.
       git(storeB, ["fetch", "-q", "origin"]);

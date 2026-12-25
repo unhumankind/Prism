@@ -13,7 +13,7 @@ Object.assign(process.env, {
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
 const SYNC = new URL("../../dist/server/workflow/record-store-sync.mjs", import.meta.url).href;
-const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow, takeSavedConflicts } = await import(SYNC);
+const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow, takeHandChanges, takeSavedConflicts } = await import(SYNC);
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -96,6 +96,7 @@ for (const kind of KINDS) for (const stopAt of ["first-ls-tree", "read-tree", "u
     git(storeA, ["commit", "-q", "-am", "a's edit"]);
     git(storeA, ["push", "-q", "origin", "main"]);
     await writeFile(path.join(storeB, ...kind.parts), kind.b);
+    await takeHandChanges(storeB, [kind.parts.join("/")]);
     syncStopped(storeB, stopAt);
     // The lock that the stopped process held expires 30 seconds after it was taken, which the test stands in for by ageing it.
     const old = new Date(Date.now() - 60000);
@@ -120,7 +121,7 @@ function nextServer(store, before) {
     const sync = await import(${JSON.stringify(SYNC)});
     sync.configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
     const before = ${JSON.stringify(before ?? null)};
-    if (before) await writeFile(before.file, before.text);
+    if (before) { await writeFile(before.file, before.text); await sync.takeHandChanges(${JSON.stringify(store)}, [before.path]); }
     const status = await sync.syncRecordStoreNow(${JSON.stringify(store)});
     const taken = await sync.takeSavedConflicts();
     await sync.confirmSavedConflicts(taken);
@@ -135,6 +136,7 @@ async function conflictingEdits(context, kind) {
   git(made.storeA, ["commit", "-q", "-am", "a's edit"]);
   git(made.storeA, ["push", "-q", "origin", "main"]);
   await writeFile(path.join(made.storeB, ...kind.parts), kind.b);
+  await takeHandChanges(made.storeB, [kind.parts.join("/")]);
   return made;
 }
 
@@ -162,7 +164,7 @@ for (const kind of KINDS) {
     syncStopped(storeB, "first-ls-tree");
     await ageLocks(storeB, kind);
     const target = path.join(storeB, ...kind.parts);
-    const next = nextServer(storeB, { file: target, text: kind.b2 });
+    const next = nextServer(storeB, { file: target, path: kind.parts.join("/"), text: kind.b2 });
     assert.equal(next.status.state, "conflicts", JSON.stringify(next.status));
     assert.equal(next.status.conflicts.length, 1, JSON.stringify(next.status.conflicts));
     assert.deepEqual(await savedTexts(storeB), [kind.b2], "the newest local version is saved, once");

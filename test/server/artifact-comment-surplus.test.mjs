@@ -9,7 +9,7 @@ import { checkout, closeServers, git, isolateGit, notes, requirementFile, server
 // on a file that already holds the comments a file may hold, also when the comment reached the disk after the sync read the folder, and no folder on disk holds more than a reader takes.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
-const { syncRecordStore, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { syncRecordStore, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { withFileLock } = await import("../../dist/server/workflow/artifact-store.mjs");
 
 const LIMIT = 1000;
@@ -75,6 +75,7 @@ test("a comment that the folder's bound leaves out of a merge is named as one on
   const own = commentPath(LIMIT + 1);
   const damaged = commentPath(LIMIT + 2);
   await put(b, { [own]: commentLine(LIMIT + 1, "From this machine."), [damaged]: "{\"text\":\"Not a comment.\"}\n" });
+  await takeHandChanges(b, [own, damaged]);
   const synced = await syncRecordStoreNow(b);
   assert.equal(synced.state, "conflicts", synced.message);
   assert.equal(atHead(b).length, LIMIT, "the merged folder holds 1000 comments");
@@ -97,6 +98,7 @@ for (const [how, race] of [
   ["while the sync fetches", async (b) => syncRecordStore(b, { beforeApply: () => put(b, { [commentPath(LIMIT + 1)]: commentLine(LIMIT + 1, "Written meanwhile.") }) })],
   ["before a sync that finds an update holding the artifact lock", async (b) => {
     await put(b, { [commentPath(LIMIT + 1)]: commentLine(LIMIT + 1, "Written meanwhile.") });
+    await takeHandChanges(b, [commentPath(LIMIT + 1)]);
     let release;
     const held = withFileLock(path.join(b, "artifacts"), () => new Promise((resolve) => { release = resolve; }));
     await new Promise((resolve) => setTimeout(resolve, 50));

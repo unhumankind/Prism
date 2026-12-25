@@ -16,6 +16,7 @@ Object.assign(process.env, {
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
 test.after(() => rm(environment, { recursive: true, force: true }));
+const { takeHandChanges } = await import(SYNC);
 
 const git = (cwd, args, input) => execFileSync("git", ["-C", cwd, ...args], { input, stdio: ["pipe", "pipe", "pipe"] }).toString().trim();
 const exists = (target) => access(target).then(() => true, () => false);
@@ -63,6 +64,7 @@ for (const [label, local, upstream, kept, folder = "artifacts/plans"] of [
       await mkdir(path.dirname(path.join(storeB, file)), { recursive: true });
       await writeFile(path.join(storeB, file), contents);
     }
+    await takeHandChanges(storeB, Object.keys(local));
     for (const [file, contents] of Object.entries(upstream)) {
       await mkdir(path.dirname(path.join(storeA, file)), { recursive: true });
       await writeFile(path.join(storeA, file), contents);
@@ -99,6 +101,7 @@ for (const [label, from, to, inside] of [
     // A file the store does not share keeps the old folder alive, so the sync gives the folder its new spelling instead of writing into the old one.
     if (inside) await writeFile(path.join(storeB, from, ".keep"), "");
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+    await takeHandChanges(storeB, ["roadmap.json"]);
     const status = syncIgnoringCase(storeB);
     assert.equal(status.state, "ok", JSON.stringify(status));
     const names = await readdir(path.join(storeB, path.dirname(from)));

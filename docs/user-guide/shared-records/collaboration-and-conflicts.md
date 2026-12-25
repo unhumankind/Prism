@@ -129,7 +129,8 @@ Only a result that the server writes to its host counts, so any call that the ho
 ## When a newer Prism changed the store
 
 A store records its format in `store-format.json` at its root, as `{ "schemaVersion": 1, "format": 1, "release": "<release>" }`, where `release` is the Prism release that raised the store to that format.
-The first write of a Prism release to a store that records no format, or an older one, writes this file with its own format and release beside the write, and every sync shares it.
+The first write of a Prism release to a store that records no format writes this file with format 1 and its release beside the write, and every sync shares it.
+No write records a format above 1 by itself: format 2 records only when a person raises the store to it, as [Stop older releases from writing](#stop-older-releases-from-writing) describes.
 When two machines change the file, a sync keeps the version with the greater format, or the upstream's of two equal formats.
 A store's format is the greatest that `store-format.json` records on disk, at the tip of the store's branch, and at the upstream that its last fetch brought, and a file that does not hold such an object counts as newer than every format.
 While a store's format is newer than the running Prism understands, Prism changes nothing in the store: each tool call that would change a store file, such as `update_initiative`, `update_roadmap`, `update_artifact`, `update_coordination_state`, or `verify_slice`, is refused with `store_format_newer` before it changes anything.
@@ -152,3 +153,15 @@ A sync that cannot fetch, merge, or push keeps the held changes on the branch, a
 A sync that held no change brings nothing in and reports no `heldIn`.
 The next tool result of one Prism server on the machine then says once how many held changes reached the store, and names each saved file with its saved copy and why it was saved, and a Prism server started later on that machine does not say it again.
 `PRISM_STORE_FORMAT` set to a whole number below the release's format makes a Prism process act as a release of that format, which is meant for tests; no value lets a Prism write a store of a newer format.
+
+### Stop older releases from writing
+
+Prism releases that understand store format 2 record each store write they make on the machine, so a sync pushes only those, while older releases record none and push whatever differs on disk.
+Raising the store to format 2 makes every older release refuse to change it, as above, while their sessions keep reading it.
+Before you raise it, the review app lists who still writes the store with an older release: `GET ./api/store/writers` answers `{ storeFormat, raised, writers: [{ author: { name, email }, lastWrote, commit, commits }], scanned, complete, revision }`.
+A writer is the Git author of commits on the store's branch or its fetched upstream whose message starts with `prism: ` and that carry no `Prism-Writes: own` trailer, with the time and id of the newest such commit and their number, newest first.
+Older releases name no machine, only the Git author of the store clone, so machines that share one Git identity show as one writer, and a commit made by hand shows as no writer.
+The listing reads at most the newest 10000 commits, and `complete` is false when the history holds more.
+`POST ./api/store/format` with `{ revision }`, the revision of the listing you saw, and the tab's write session writes `store-format.json` as `{ "schemaVersion": 1, "format": 2, "release": "<release>" }` and syncs it, answering `{ storeFormat: 2, release }`.
+It answers 409 `writers_changed` with the current listing when the writers changed since, 409 `already_raised` when the store is already of format 2 or more, 409 `store_format_newer` while the store is of a format this Prism cannot write, and 403 `write_forbidden` without a write session, each changing nothing.
+The review app offers this in the store details under **Older Prism writers**, as [the review app guide](../review-app/index.md#older-prism-writers) describes.

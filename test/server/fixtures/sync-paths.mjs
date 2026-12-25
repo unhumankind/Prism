@@ -13,7 +13,7 @@ export async function setupSyncPaths() {
     HOME: environment, GIT_CONFIG_GLOBAL: path.join(environment, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment,
     GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
   });
-  const { cancelRecordSyncs, configureRecordSync, syncRecordStore } = await import("../../../dist/server/workflow/record-store-sync.mjs");
+  const { cancelRecordSyncs, configureRecordSync, syncRecordStore, takeHandChanges } = await import("../../../dist/server/workflow/record-store-sync.mjs");
   configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
   test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -75,5 +75,5 @@ export async function setupSyncPaths() {
     try { execFileSync("git", ["-C", store, "merge-base", "--is-ancestor", commit, "HEAD"], { stdio: "pipe" }); return true; } catch { return false; }
   }
 
-  return { git, exists, writtenThrough, stored, stores, pushCrafted, isAncestor, syncRecordStore };
+  return { git, exists, writtenThrough, stored, stores, pushCrafted, isAncestor, syncRecordStore, takeHandChanges };
 }

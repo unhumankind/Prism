@@ -6,11 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import { checkout, isolateGit, ok, remoteFile, server, syncedWorkspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
-// A sync commits the removal of a shared file only when the disk once held it as the branch does.
-// A shared file that the disk never received, as when an older Prism moved the branch past files its version does not write, is never pushed as a removal:
+// A sync commits the removal of a shared file only when a record of Prism's own writes names it.
+// A shared file that the disk lacks otherwise, as when an older Prism moved the branch past files its version does not write, is never pushed as a removal:
 // the sync writes it back from the branch, and its status names it.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, listSavedCopies, prepareStoreFiles, readSyncStatus, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, prepareStoreFiles, readSyncStatus, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -64,7 +64,7 @@ test("files that an older Prism moved the branch past without writing them are w
   assert.deepEqual(remoteFiles(remote), [...Object.keys(SHARED), "roadmap.json"].sort(), "the remote keeps every shared file");
   for (const [file, contents] of Object.entries(SHARED)) assert.equal(await readFile(path.join(mine, ...file.split("/")), "utf8"), contents, `${file} is back on disk`);
   assert.deepEqual(status.restored, Object.keys(SHARED).sort());
-  assert.match(status.message, /the disk never received/);
+  assert.match(status.message, /that the disk lacked without a removal that Prism made on this machine/);
   assert.deepEqual((await readSyncStatus(mine)).restored, Object.keys(SHARED).sort());
 
   const again = await syncRecordStoreNow(mine);
@@ -72,7 +72,7 @@ test("files that an older Prism moved the branch past without writing them are w
   assert.equal(again.restored, undefined, "a later sync has nothing to write back");
 });
 
-test("a file removed on disk after this Prism's last sync still syncs as a removal", async (context) => {
+test("a file removed by hand and taken in syncs as a removal", async (context) => {
   const { remote, other, mine } = await stores(context);
   await put(other, SHARED);
   git(other, ["add", "-A"]);
@@ -81,6 +81,7 @@ test("a file removed on disk after this Prism's last sync still syncs as a remov
   assert.equal((await syncRecordStoreNow(mine)).state, "ok");
   // The store's own messages ask a person to remove files from the store by hand, as when a store holds more files than it may, and the next sync commits those removals.
   await rm(path.join(mine, ...ACCEPTED.split("/")));
+  await takeHandChanges(mine, [ACCEPTED]);
 
   const status = await syncRecordStoreNow(mine);
   assert.equal(status.state, "ok", status.message);
@@ -165,20 +166,7 @@ test("records that another Prism version moved the branch past are written back,
   assert.deepEqual(status.restored, Object.keys(added).sort());
 });
 
-test("records that an older Prism of the same disk record layout moved the branch past are written back", async (context) => {
-  const { remote, other, mine } = await syncedRecords(context);
-  // A version whose record layout reads the same but that does not share every file this one does, as when a new record kind joined an existing folder.
-  const { layout } = JSON.parse(await readFile(path.join(mine, ".prism-sync", "disk.json"), "utf8"));
-  await push(other, { [WORK_ITEM]: rec({ item: 1 }) });
-  await otherVersionMoves(mine, layout);
-
-  const status = await syncRecordStoreNow(mine);
-  assert.equal(status.state, "ok", status.message);
-  assert.ok(remoteFiles(remote).includes(WORK_ITEM), "the work item stays on the remote");
-  assert.deepEqual(status.restored, [WORK_ITEM]);
-});
-
-test("a record that the upstream removed while another Prism version moved the branch is removed from disk, not committed back", async (context) => {
+test("a record that the upstream removed while another Prism version moved the branch is set aside and removed from disk, not committed back", async (context) => {
   const { remote, other, mine } = await syncedRecords(context);
   await push(other, { [ASKER]: rec({ asker: 1 }) });
   assert.equal((await syncRecordStoreNow(mine)).state, "ok");
@@ -189,8 +177,9 @@ test("a record that the upstream removed while another Prism version moved the b
   assert.equal(status.state, "ok", status.message);
   assert.ok(!remoteFiles(remote).includes(ASKER), "the removed record stays removed");
   assert.equal(await readFile(path.join(mine, ...ASKER.split("/")), "utf8").catch(() => null), null, "and the disk takes the removal");
-  assert.deepEqual(status.unapplied, [ASKER]);
-  assert.match(status.message, /whose removal the disk never received/);
+  assert.deepEqual(status.setAside?.map((entry) => entry.path), [ASKER]);
+  assert.equal(await readFile(path.join(mine, ...status.setAside[0].savedAs.split("/")), "utf8"), rec({ asker: 1 }), "the disk's bytes are saved");
+  assert.match(status.message, /took the branch's version of 1 store file that differed on disk without a change that Prism made on this machine/);
 });
 
 test("a record that the upstream changed while another Prism version moved the branch takes the upstream's version, not this disk's older one", async (context) => {
@@ -235,12 +224,13 @@ test("a clone that no sync of this Prism version recorded never pushes a record 
   assert.equal(status.state, "ok", status.message);
   assert.equal(git(remote, ["show", `main:${WORK_ITEM}`]), JSON.stringify({ ready: { gate: "gate-0123456789ab" } }), "the remote keeps the newer record");
   assert.equal(await readFile(path.join(mine, ...WORK_ITEM.split("/")), "utf8"), rec({ ready: { gate: "gate-0123456789ab" } }), "and the disk takes it");
-  const saved = (await listSavedCopies(mine)).find((copy) => copy.path === WORK_ITEM);
+  const saved = status.setAside?.find((copy) => copy.path === WORK_ITEM);
   assert.ok(saved, "the disk's older record is saved as a copy");
   assert.equal(await readFile(path.join(mine, ...saved.savedAs.split("/")), "utf8"), rec({ ready: null }), "with the bytes the disk held");
 
-  // From then on this version has its own disk record, and a change it writes is pushed as before.
+  // A change that a person takes in is pushed as before.
   await writeFile(path.join(mine, ...INITIATIVE.split("/")), rec({ title: "Billing, renamed" }));
+  await takeHandChanges(mine, [INITIATIVE]);
   assert.equal((await syncRecordStoreNow(mine)).state, "ok");
   assert.equal(git(remote, ["show", `main:${INITIATIVE}`]), JSON.stringify({ title: "Billing, renamed" }), "a later change of this machine's is pushed");
 });

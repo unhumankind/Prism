@@ -8,7 +8,7 @@ import { setupSyncMachines } from "./fixtures/sync-machines.mjs";
 const {
   configureRecordSync, confirmSavedConflicts, exists, fetchJson, folder, getInitiative, git, listInitiatives, listSavedConflicts,
   machines, project, readRecord, readSavedConflict, readSyncStatus, remoteFile, startReviewServer, STATE, STATE_FILE,
-  syncConfig, syncRecordStore, takeSavedConflicts, updateInitiative, withFileLock, writeRecord
+  syncConfig, syncRecordStore, takeHandChanges, takeSavedConflicts, updateInitiative, withFileLock, writeRecord
 } = await setupSyncMachines();
 
 test("shares an initiative created on one machine with another through the remote", async (context) => {
@@ -27,7 +27,7 @@ test("creates no commits when store sync is off", async (context) => {
   await writeRecord(root, STATE, "{}\n");
   await pause(100, "sync is off, so no commit may follow, and a change that must not happen leaves nothing to wait for");
   assert.equal(git(storeA, "rev-list", "--count", "HEAD"), "1");
-  assert.equal(await exists(path.join(storeA, ".prism-sync")), false);
+  assert.equal(await exists(path.join(storeA, ".prism-sync", "status.json")), false, "no sync ran");
   assert.match(git(storeA, "status", "--porcelain"), /initiatives\//);
 });
 
@@ -213,6 +213,7 @@ test("turns a local write that lands before the merge step into a saved conflict
     if (injected) return;
     injected = true;
     await writeFile(path.join(storeA, STATE_FILE), "{\"v\":\"a\"}\n");
+    await takeHandChanges(storeA, [STATE_FILE]);
   } });
   assert.equal(status.state, "conflicts");
   assert.deepEqual(status.conflicts.map((item) => item.path), [STATE_FILE]);

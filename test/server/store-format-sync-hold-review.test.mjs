@@ -9,7 +9,7 @@ import { checkout, exists, git, isolateGit, notes, ok, remoteFile, server, synce
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 const RELEASE = JSON.parse(await readFile(new URL("../../.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
-const { cancelRecordSyncs, configureRecordSync, syncRecordStore } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, syncRecordStore, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { forgetMigrations } = await import("../../dist/server/workflow/record-store.mjs");
 const { updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
@@ -92,9 +92,11 @@ test("a held local removal that the merge undid is saved, naming the conflict fo
   assert.equal((await syncRecordStore(place.storeA)).state, "ok");
   older();
   await rm(path.join(place.storeB, "initiatives", "gone", "initiative.json"));
+  await takeHandChanges(place.storeB, ["initiatives/gone/initiative.json"]);
   current();
   const record = path.join(place.storeA, "initiatives", "gone", "initiative.json");
   await writeFile(record, (await readFile(record, "utf8")).replace("\"Gone\"", "\"Gone on a\""));
+  await takeHandChanges(place.storeA, [record]);
   await create(rootA, "raise-format");
   assert.equal((await syncRecordStore(place.storeA)).state, "ok");
   assert.match(remoteFile(place.remote, "initiatives/gone/initiative.json"), /Gone on a/);
@@ -121,6 +123,7 @@ test("a held store-format.json that the upstream's version replaced is saved wit
   older();
   await writeFile(path.join(place.storeB, "store-format.json"), `${JSON.stringify({ schemaVersion: 1, format: 1, release: "0.0.1" })}\n`);
   current();
+  await takeHandChanges(place.storeB, ["store-format.json"]);
   await create(rootA, "raise-format");
   assert.equal((await syncRecordStore(place.storeA)).state, "ok");
   older();
@@ -158,6 +161,7 @@ test("a held record that this machine changed again before the bring-in, and tha
   current();
   const record = path.join(place.storeB, "initiatives", "web-work", "initiative.json");
   await writeFile(record, (await readFile(record, "utf8")).replace("\"Reports\"", "\"Reports v2\""));
+  await takeHandChanges(place.storeB, [record]);
   const conflicts = async () => (await readdir(path.join(place.storeB, ".prism-sync", "conflicts")).catch(() => [])).length;
   const brought = await syncRecordStore(place.storeB);
   assert.ok(["ok", "conflicts"].includes(brought.state), brought.message);

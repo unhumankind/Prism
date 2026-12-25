@@ -5,7 +5,7 @@ import test from "node:test";
 import { splitEvidence } from "./fixtures/split-evidence.mjs";
 import { setupSyncMachines } from "./fixtures/sync-machines.mjs";
 
-const { canonicalJson, exists, getInitiative, getRoadmap, git, listSavedConflicts, machines, MergeConflict, nestedDeeperThan, parseVersions, readSyncStatus, STATE, STATE_FILE, syncRecordStore, syncRecordStoreNow, takeSavedConflicts, updateInitiative, updateRoadmap, writeRecord } = await setupSyncMachines();
+const { canonicalJson, exists, getInitiative, getRoadmap, git, listSavedConflicts, machines, MergeConflict, nestedDeeperThan, parseVersions, readSyncStatus, STATE, STATE_FILE, syncRecordStore, syncRecordStoreNow, takeHandChanges, takeSavedConflicts, updateInitiative, updateRoadmap, writeRecord } = await setupSyncMachines();
 
 // Structural merges of roadmap and initiative records that changed on both machines.
 const ROADMAP_FILE = "roadmap.json";
@@ -191,7 +191,7 @@ test("keeps the upstream registration whole when both machines change it, even w
   const value = await machines(context);
   const file = "repositories/api.json";
   const registration = (remotes, root) => `${JSON.stringify({ schemaVersion: 1, name: "api", remotes, root, registeredAt: "2026-11-03T00:00:00.000Z" }, null, 2)}\n`;
-  const write = (store, bytes) => mkdir(path.join(store, "repositories"), { recursive: true }).then(() => writeFile(path.join(store, file), bytes));
+  const write = (store, bytes) => mkdir(path.join(store, "repositories"), { recursive: true }).then(() => writeFile(path.join(store, file), bytes)).then(() => takeHandChanges(store, [file]));
   await write(value.storeA, registration(["https://github.com/acme/api.git"], null));
   await syncRecordStore(value.storeA);
   await syncRecordStore(value.storeB);
@@ -215,7 +215,7 @@ test("keeps the upstream registration and saves this machine's when either side 
   const value = await machines(context);
   const file = "repositories/api.json";
   const registration = (remotes) => `${JSON.stringify({ schemaVersion: 1, name: "api", remotes, root: null, registeredAt: "2026-11-03T00:00:00.000Z" }, null, 2)}\n`;
-  const write = (store, name, bytes) => mkdir(path.dirname(path.join(store, name)), { recursive: true }).then(() => writeFile(path.join(store, name), bytes));
+  const write = (store, name, bytes) => mkdir(path.dirname(path.join(store, name)), { recursive: true }).then(() => writeFile(path.join(store, name), bytes)).then(() => takeHandChanges(store, [name]));
   await write(value.storeA, file, registration(["https://github.com/acme/api.git"]));
   await syncRecordStoreNow(value.storeA);
   await syncRecordStoreNow(value.storeB);
@@ -251,6 +251,7 @@ test("merges a registration added on both machines into the upstream one instead
   for (const [store, remote] of [[value.storeA, "https://github.com/acme/api.git"], [value.storeB, "https://github.com/beta/api.git"]]) {
     await mkdir(path.join(store, "repositories"), { recursive: true });
     await writeFile(path.join(store, file), registration(remote));
+    await takeHandChanges(store, [file]);
   }
   const status = await syncBoth(value);
   assert.equal(status.state, "ok");

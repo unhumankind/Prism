@@ -13,15 +13,45 @@ A `legacy-marks/` folder that an earlier Prism wrote is no longer part of this l
 
 Prism uses Git in the store only to keep these files' bytes: the clone and every sync write each file as the remote's branch holds it, and every commit holds each file as it is on disk.
 So no `.gitignore` or `.gitattributes` line, in the store or in your Git configuration, and no line-ending setting such as `core.autocrlf`, changes what Prism commits, merges, or writes.
-A sync commits the removal of a file Prism shares only when the disk once held that file as the branch does, so a removal on disk, by Prism or by hand, still syncs.
-Each sync records in `.prism-sync/disk-records.json` the commit whose files it left on disk, one record for each Prism version, so two versions that share one clone never read each other's record as their own.
-When another program moved the branch since, such as another Prism version, which takes the remote's newer files into the branch without writing or removing the files its version does not share, or Git run by hand, a file that the branch gained or changed meanwhile and that the disk lacks never reached the disk, so the sync writes it back from the branch instead of pushing its removal.
-When the branch moved forward from the recorded commit, a file that the disk still holds as that commit did and that the branch changed or removed meanwhile never received that change, so the sync writes the branch's version to disk, or removes the file from disk, instead of pushing the disk's older version back.
-A README, license, `.gitattributes`, or `.gitignore` at the store's root is never written back, so its removal by hand always syncs.
-A clone with no record from this Prism version but one from another, such as one another version synced last, or the first sync after an update, commits no removal at all: every shared file that the branch holds and the disk lacks is written back, so a removal made by hand just before that sync needs making again.
-A clone with no record at all, such as one an earlier Prism made or one cloned with Git, has every file written back the same way when its top folder, such as `artifact-status/`, is missing from the disk altogether, since a removal leaves the store's top folders in place.
-The sync's status then lists each file it wrote back under `restored`, and each file it removed from disk under `unapplied`, and its message names them.
-`.prism-sync/disk.json` keeps the record that earlier Prism versions read.
+A sync pushes only the changes that Prism made on this machine.
+Before Prism writes, removes, or moves a file that the store shares, from any session, hook, or review app, it writes a record of that write under `.prism-sync/own-writes/`, named by the UTC time and a random suffix, such as `2026-12-08T09-30-00-000Z-1a2b3c4d.json`.
+Prism writes these records also while the store's sync is off, so a sync turned on later commits those changes; with sync off, they stay under `.prism-sync/own-writes/` and nothing is committed.
+Prism holds the file's write lock from its record until the write lands, so a record's write is on disk by the time anyone else takes that lock.
+Once the folder holds more than 64 records, the next write merges them into as few records as their entries need, and drops each entry whose bytes the file no longer holds, so the folder stays small while no sync empties it.
+A sync removes each record it read once its commits hold the record's writes, and keeps an entry whose write no commit holds while the file on disk still holds it, as a write that reached the disk while the sync ran does.
+Both check each entry under its file's write lock and keep it while a write still holds that lock, so an entry goes once a later write by Prism or a change by hand has replaced its bytes, and a record's time never keeps it.
+The files that a sync's merge writes are recorded the same way until the sync moves the branch, so a sync that stops in between, as when its host closes, leaves them for the next sync to commit rather than set aside.
+A record holds `{"schemaVersion":1,"files":[{"path":"<store path>","sha256":"<hash of the bytes written>"}]}`, with `sha256` null for a removal, and a move records its source as removed and its target with its bytes.
+A sync commits a file whose state on disk differs from the store's branch only when a record names that file with the hash of the bytes it holds, or names its removal while the disk lacks it.
+Every other difference takes the branch's version, whoever made it, such as a person who edited the file in the clone, Git run by hand, or another Prism version that moved the branch without writing the file:
+
+- A changed file, or one that the branch lacks, is first saved under `.prism-sync/conflicts/<time>/<path>`, and then the branch's version is written over it, or it is removed.
+- A file above its kind's bound is saved by moving it there, so its bytes are never read.
+- A file that the disk lacks while the branch holds it is written back from the branch, and nothing is saved for it.
+- A file that changes while the sync replaces it is left as it is for the next sync.
+
+The sync's status lists each saved file under `setAside`, as `{ path, savedAs }` with `savedAs` relative to the store, each file written back under `restored`, and each file whose saved copy could not be written under `notSetAside`, as `{ path, reason }`; such a file stays on disk as it is and enters no commit, and a later sync sets it aside once its copy can be written.
+The message names the files, and the next tool result of each Prism server on the machine names each saved file once with the absolute path of its copy.
+Both end by naming `prism take-hand-change --saved` and the review app's **Changes made outside Prism**, which take such a change back when a person made it on purpose.
+A change made by hand in the store's clone reaches the store only once it is taken in before the next sync, as [Take a change made by hand](../shared-records/setup-and-sync.md#take-a-change-made-by-hand) describes.
+
+A sync removes each record it read once it pushed, or found no upstream to push to, and a record written since stays for the next sync; a record of a file that the sync withheld is carried into a new record, so the file stays this machine's change.
+A record left by a session that ended before any sync counts at the machine's next sync.
+A record file whose name ends in `.json` and that holds no record of schema version 1, as a newer Prism may write, stays in place, and the sync then commits, sets aside, merges, and pushes nothing and ends in state `own_writes_unreadable`, naming the files under `unreadable`.
+Prism never reads a record file that is a link, a pipe, or anything other than a regular file, or that holds more than 1 MiB, and counts it as such a file, so remove it by hand.
+Every commit that a sync makes, its merges among them, ends with the trailers `Prism-Writes: own` and `Prism-Release: <release>`, which name the release that made it.
+Before the store's branch points at such a commit, the sync adds its id to `.prism-sync/own-commits.json`, this machine's record of its own commits, and it drops an id once the remote's branch holds that commit or the store's branch no longer does.
+While the remote holds the store's branch, a sync never pushes a commit that the remote's branch does not hold unless that record lists it, such as a commit or a merge made with Git in the store's clone, or a commit that an older Prism made on a clone it shares with this one.
+On a store's first publish, while the remote holds no branch yet, and when the remote no longer holds the branch and the store knows no commit that other machines share, a sync has nothing to compare with, so it pushes the commits you made by hand in the store with its own once they pass the push checks described below.
+The trailer alone keeps no commit, since Git copies it into a commit you make with `git commit --amend`, `git commit -C`, a cherry-pick, or a rebase.
+After each fetch, and before it merges, the sync compares the store's branch with the remote's branch as that fetch left it, so a commit that another machine took off the remote's branch by a forced push is not pushed back.
+When the branch holds a commit that the record does not list, the sync moves the branch back, keeping every file on disk as it is, to the newest commit along its first parents whose unpushed commits the record all lists, or else to the last commit it shares with the remote's branch.
+When the remote no longer holds the branch, the commits that the store knows other machines share, which it records under `refs/prism-store/shared/` as described below, stand in for the remote's branch.
+So the sync's own commits and merges that wait for a push stay and are pushed, Prism's own writes of the commits it took off are committed again, and every other change of those commits is set aside with a saved copy as described above.
+A missing record, or one that Prism cannot read, lists no commit.
+The commits that a sync held because the remote's store format was newer stay on the branch, so the sync that later merges them still brings them in.
+To share a change that you committed by hand, take its saved copy back with `prism take-hand-change --saved` and the copy's path.
+Earlier Prism versions decided what a sync commits from `.prism-sync/disk-records.json` and `.prism-sync/disk.json`, which this version neither reads nor writes.
 
 ## Git configuration and ref isolation
 
@@ -30,7 +60,8 @@ On Windows, a store path can pass 260 characters, so a Git command that you run 
 Your Git configuration, the variables Prism's process inherits, and the store's own refs also never change what Prism checks or pushes:
 
 - Every Git command in the store reads the objects themselves, so a replace ref, a `.git/info/grafts` file, a commit-graph file, or a reachability bitmap never makes Prism check other objects than those the push sends.
-- A push sends only the store's branch, as `HEAD:<branch>`, so it never sends a tag, whatever `push.followTags` says, never pushes a submodule, and never mirrors, whatever `remote.<name>.mirror` or `remote.<name>.push` say.
+- A push sends only the store's branch, as `<commit>:<branch>`, so it never sends a tag, whatever `push.followTags` says, never pushes a submodule, and never mirrors, whatever `remote.<name>.mirror` or `remote.<name>.push` say.
+- The commit a push sends is the one that the sync compared with the remote's branch and checked, and it is sent only while the store's branch still points at it, so a commit you make by hand while a sync runs is never pushed unchecked: the sync starts its attempt over, and while the remote holds the branch it takes that commit off.
 - A sync's fetch names the remote's branches and `refs/remotes/<remote>/` on its command line, so it takes no tag and removes no ref outside that folder, such as a tag of yours, whatever `remote.<name>.fetch`, `remote.<name>.tagOpt`, or `fetch.pruneTags` say, and it removes each remote-tracking branch there whose branch the remote deleted, so the push check takes as known only commits the remote still holds.
 - Every command walks trees only as deep as Git's default `core.maxTreeDepth` of 2048 folders, and a first clone always names its remote `origin`, whatever `clone.defaultRemoteName` says.
 - A variable such as `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ICASE_PATHSPECS`, or `GIT_ATTR_SOURCE` that Prism's process inherits never reaches a store command.
@@ -84,8 +115,8 @@ To remove such a file, use a separate clone of the remote instead of the store:
 
 The next sync of each machine takes the removal.
 A sync commits only the files Prism shares, so Prism never commits another file or a link you put in the store, and the remote's latest tree never holds one.
-A commit you make by hand in the store is different: the next sync pushes it as part of the branch's history, so every file it holds reaches the remote's history and every clone fetches it, although Prism's next commit takes those files out of the branch's latest tree.
-So never commit a file by hand in the store that you would not share with everyone who can read the remote.
+A commit you make by hand in the store does not change that while the remote holds the store's branch: the next sync takes it off the store's branch, as described above, so none of its files reaches the remote.
+On a store's first publish, and when the remote's branch is gone and the store knows no commit that other machines share, such a commit is pushed, so never commit a file by hand in the store that you would not share with everyone who can read the remote.
 A sync never commits a file that another machine could not take, and every other change still syncs:
 
 - A file Prism shares whose name holds more than 200 bytes or whose path holds more than 512 stays on disk and out of every commit.
@@ -142,7 +173,7 @@ To recover, shrink or remove that file, or remove comment files from that folder
 A sync also lists no more of a branch than 250000 files whose paths hold at most 512 bytes each, and refuses an upstream whose branch holds more files, or whose listing holds more bytes, in the same way, with a message that gives that bound, so remove files, or shorten their paths, on the remote's branch to recover.
 An upstream that holds an entry whose path holds more than 32767 bytes, the most that any supported machine holds, ends the listing at that entry and is refused in the same way, with a message that shows the start of that path.
 A first clone checks the remote's branch in the same way, and a push checks this store's history for such a path before it sends it.
-A commit you made by hand that takes this store's branch past 250000 files is refused before the sync merges, with the command that takes that commit off, as for a file larger than its limit.
+A commit you made by hand that takes this store's branch past 250000 files is taken off the branch before the sync merges, as any commit made by hand is, and its files are set aside; only on a store's first publish, while the remote holds no branch to go back to, and when the remote's branch is gone and the store knows no commit that other machines share, is it refused with the command that takes that commit off, as for a file larger than its limit.
 Once you run that command, the files of that commit are this machine's changes on disk, so the sync treats them as described above and stops at the bound until enough files are removed on this machine or another.
 When both machines made one file larger and their merge would pass its limit, the file keeps the other machine's version, and this machine's is saved under `.prism-sync/conflicts/` and named as a line conflict is.
 When the version of a file that both machines last shared is larger than its kind's limit, as a commit made elsewhere can leave in the remote's history, and both machines changed it since, the sync never reads that version: the file keeps the other machine's version, and this machine's is saved under `.prism-sync/conflicts/` and named as a line conflict is.
@@ -158,11 +189,11 @@ Before every push, Prism also checks every object that the push would send with 
 Each sync records under `refs/prism-checked/branch` the commit up to which the store's branch passed these checks, also while fetches or pushes fail, so a later check walks only the commits after it, and a store whose pushes failed for a long time checks each sync's commits once.
 Prism reads every listing of the history that the remote lacks as Git writes it, a batch of commits at a time, within 256 MiB for each batch, and the commits and trees of that history pack within 1 GiB, so a sync takes bounded memory however long that history is.
 A merge's own changes are only the files that it holds differently from every parent, so merging another machine's changes adds nothing to that listing.
-A push with a single commit whose listing passes 256 MiB, which only a commit made by hand makes, is refused with `merge_failed` and a message that names that commit, and taking it off the store's branch, such as with `git reset --soft` and the commit before it, or with `git update-ref -d HEAD` when that commit is the branch's first, lets the next sync push again.
+A push with a single commit whose listing passes 256 MiB, which only a commit made by hand on a store's first publish makes, since a sync takes every other commit made by hand off, is refused with `merge_failed` and a message that names that commit, and taking it off the store's branch, such as with `git reset --soft` and the commit before it, or with `git update-ref -d HEAD` when that commit is the branch's first, lets the next sync push again.
 A sync also lists at most 4096 branches of a remote, and refuses a remote that holds more in the same way.
 Prism applies Git's own checks of every commit and tree in those objects itself, as Git 2.43 and later make them, so the check holds on an older Git that checks less, such as Git before 2.43, which takes a name over 4096 bytes and a folder nested more than 2048 folders deep, which Git 2.43 and later refuse to walk, Git before 2.40, which takes a commit date after a carriage return, or Git before 2.27, which takes a tree that holds a file and a folder of one name.
 It also checks the `.gitattributes` at the root of every tree in those objects as Git 2.43 does, refuses every other entry in them whose name Git reads as `.gitmodules` or `.gitattributes`, since Git before 2.39.1 does not check a `.gitattributes` and Git before 2.30.1 takes more `.gitmodules` URLs, and refuses a symbolic link whose target leads into Git's folder or holds more than 260 bytes, which Git 2.39.4, 2.43.4, 2.45.1, and the other releases of May 2024 refuse.
-A push whose objects fail them, such as one of a commit you made by hand, is refused with `merge_failed`, and the message names the file and the exact command that takes that commit off the store's branch while every file stays on disk.
+A push whose objects fail them, such as one of a commit you made by hand before a store's first publish, or one of a commit that this machine's record of its own commits lists, is refused with `merge_failed`, and the message names the file and the exact command that takes that commit off the store's branch while every file stays on disk.
 The command is `git reset --soft` with the tip of the remote's branch when the remote holds the branch, else with the commit before the first commit that the remote lacks and that holds the file, or `git update-ref -d HEAD` when that commit is the branch's first, as on a store's first publish.
 After each fetch and push the store records under `refs/prism-store/shared/` the latest commits of its own branch that the remote's branches held, which is the commit this machine pushed, a fetched tip that its branch holds, or the last commit its branch shares with a fetched tip that it has not merged.
 It counts those commits as ones that the remote and other machines already hold, also after the remote's branch is deleted, and keeps only commits that its branch holds, so these refs stay few and never lose a commit of its branch that other machines share.

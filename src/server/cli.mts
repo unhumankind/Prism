@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { realpath } from "node:fs/promises";
 import { startStandaloneReview, startWorkspacesReview } from "./review/review-server-pool.mjs";
 import { restartServer } from "./restart-server.mjs";
 import { nameProcess } from "./process-title.mjs";
@@ -22,6 +23,8 @@ const USAGE =
   "Usage: prism review [artifact-path]\n" +
   "       prism review --workspaces\n" +
   "       prism restart-server\n" +
+  "       prism take-hand-change <file>...\n" +
+  "       prism take-hand-change --saved <saved copy>...\n" +
   "       prism channel pr <number>\n" +
   "       prism channel stable\n" +
   "       prism tools [filter]\n" +
@@ -32,6 +35,8 @@ const USAGE =
   "Without an artifact path, the browser opens on Attention.\n" +
   "With --workspaces, it opens the review app's list of workspaces from any folder.\n" +
   "restart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\n" +
+  "take-hand-change takes files of the project's record store that were changed or removed by hand, named by their path in the store, as this machine's change, and syncs the store;\n" +
+  "with --saved, it puts back copies that a sync set aside, named as the sync named them, and takes them so.\n" +
   "channel pr <number> moves Claude Code and Codex onto the preview of a pull request, and channel stable moves them back; new sessions use it.\n" +
   "tools lists every Prism CLI tool; help <tool> shows parameters and examples for one tool.\n" +
   "batch executes multiple Prism tool calls in one command; any Prism tool can also be called directly as a subcommand.\n";
@@ -178,6 +183,7 @@ if (command === "channel") {
       parsed.target === "list" ||
       parsed.target === "review" ||
       parsed.target === "restart-server" ||
+      parsed.target === "take-hand-change" ||
       parsed.target === "channel"
     ) {
       if (parsed.field !== undefined || parsed.op !== undefined || parsed.schemaOnly) {
@@ -264,6 +270,17 @@ if (command === "channel") {
   );
   await new Promise((resolve) => stream.write(text, resolve));
   process.exit(code);
+} else if (command === "take-hand-change") {
+  const named = process.argv.slice(3);
+  const saved = named[0] === "--saved";
+  const files = saved ? named.slice(1) : named;
+  if (!files.length) {
+    process.stderr.write(USAGE);
+    process.exit(2);
+  }
+  const [stream, text, code] = await takeHandChange(files, saved).then((lines) => [process.stdout, lines, 0] as const, (error) => [process.stderr, `prism take-hand-change: ${error.message}\n`, 1] as const);
+  await new Promise((resolve) => stream.write(text, resolve));
+  process.exit(code);
 } else if (command === "review" && !extra.length) {
   if (artifactPath === "--workspaces") {
     let result;
@@ -348,4 +365,18 @@ if (command === "channel") {
     process.stderr.write(`${USAGE}\nUnknown command "${command}". Run "prism tools" to list available tools.\n`);
     process.exitCode = 2;
   }
+}
+
+// Take files that a person changed or removed by hand in the project's record store, or copies that a sync set aside, as this machine's change, then sync once while the store's sync is on.
+// A refusal takes nothing and runs no sync.
+async function takeHandChange(files: string[], saved: boolean) {
+  const { locateRecordStore } = await import("./workflow/record-store.mjs");
+  const { syncRecordStoreNow, takeHandChanges, takeSavedCopies } = await import("./workflow/record-store-sync.mjs");
+  // The checkout's repository name check is left out, since a registration it makes runs a sync that would settle the very changes this command takes.
+  const store = await locateRecordStore(await realpath(process.cwd()));
+  if (!store.external) throw new Error("this project names no record store, so no change was taken.");
+  const taken: any[] = saved ? await takeSavedCopies(store.base, files) : await takeHandChanges(store.base, files);
+  let lines = taken.map((item) => `taken: ${item.path} (${item.change})${item.from ? ` from ${item.from}` : ""}\n`).join("");
+  if (store.sync) lines += `sync: ${(await syncRecordStoreNow(store.base)).state}\n`;
+  return lines;
 }

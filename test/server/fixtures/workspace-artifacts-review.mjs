@@ -125,12 +125,14 @@ export async function rawStores(context, files) {
   git(parent, "clone", "-q", remote, "b");
   return { remote, a, b: path.join(parent, "b") };
 }
+// Write files by hand; on this machine, b, they are then taken in as this machine's change, while the other machine, a, commits its own with Git.
 export async function put(root, files) {
   for (const [file, contents] of Object.entries(files)) {
     if (contents === null) { await rm(path.join(root, file), { force: true }); continue; }
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await writeFile(path.join(root, file), contents);
   }
+  if (path.basename(root) === "b") await (await import("../../../dist/server/workflow/record-store-sync.mjs")).takeHandChanges(root, Object.keys(files));
 }
 export function push(root, message, first = false) {
   git(root, "add", "-A");

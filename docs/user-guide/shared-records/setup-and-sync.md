@@ -87,6 +87,29 @@ These problems make every record operation fail with `store_unavailable`, and th
 The first record access from a checkout moves its existing records into the store, as described below.
 For raw-bytes sync guarantees, Git configuration isolation, size limits, and object checks, see [Git sync and code clones reference](../reference/git-sync-internals.md).
 
+### Take a change made by hand
+
+A change made by hand in the store's clone, such as an edit or a removal, reaches the store as this machine's own change only once it is taken in before the next sync.
+Every message that asks you to change or remove a store file by hand, such as a stop at the bound on a store tree's files or a file above its kind's limit, says so.
+Run `prism take-hand-change <file>...` in a checkout whose configuration names the record store, naming each file by its path in the store or by its absolute path inside it:
+
+```bash
+prism take-hand-change initiatives/reports/state.json roadmap.json
+```
+
+It records each named file as it is on disk, a change or a removal, prints `taken: <path> (changed)` or `taken: <path> (removed)` for each, then, while the store's sync is on, runs one sync and prints `sync: <state>`.
+To take back a copy that a sync set aside, name the copy as the sync's status or message names it, or by its absolute path:
+
+```bash
+prism take-hand-change --saved .prism-sync/conflicts/2026-12-08T09-30-00-000Z/initiatives/reports/state.json
+```
+
+It writes the copy's bytes over the file at its path, records them, removes the copy, prints `taken: <path> (changed) from <saved copy>`, and syncs in the same way.
+When one argument names no file that the store shares, such as a path under `.git` or `.prism-sync` or outside the store, or no saved copy, the command takes none of the named files, runs no sync, prints why on standard error, and exits 1; it refuses in the same way in a project that names no record store, and while the store's format is newer than this Prism understands.
+Without a file it prints its usage and exits 2.
+The review app's store details offer the same under **Changes made outside Prism**, as [the review app guide](../review-app/index.md#changes-made-outside-prism) describes.
+From code, `takeHandChanges(store, files)` and `takeSavedCopies(store, savedCopies)` from `dist/server/workflow/record-store-sync.mjs` do the same without the sync.
+
 ## Share records between checkouts on one machine
 
 1. Create a folder outside the project, for example next to it:
@@ -214,11 +237,12 @@ The list shows saved records with their diffs, and below them names each other s
 
 | State | Meaning | What to do |
 |---|---|---|
-| `ok` | The last sync committed, merged, and pushed; a file it left out is listed under `withheld`, and its message names it with the fix that fits its reason, a file it wrote back because the disk never received it is listed under `restored`, and a file it removed from disk because the disk never received its removal is listed under `unapplied`. | Nothing, or give each withheld file the fix that the message names for it. |
+| `ok` | The last sync committed, merged, and pushed; a file it left out is listed under `withheld`, and its message names it with the fix that fits its reason, a file it set aside because it differed on disk without a change that Prism made on this machine is listed under `setAside` with its saved copy, a file it wrote back is listed under `restored`, and a file it could not set aside is listed under `notSetAside`. | Nothing, or give each withheld file the fix that the message names for it. |
 | `conflicts` | A record, an artifact, or a README, license, `.gitattributes`, or `.gitignore` at the store's root changed on both sides in a way that does not merge, so this machine's version is saved under `.prism-sync/conflicts/`; where this machine's removal of an artifact stands against the other machine's comment or status record, that change of the other machine is saved there instead, a comment or status record of either machine whose path would be too long at its moved artifact's new place is saved there too, and a local removal that gave way saves nothing. The message says whose copy each saved file holds and why. | Review the saved file. |
 | `no_upstream` | A path store's branch has no upstream, so Prism only commits locally; a remote store sets its upstream on its first sync instead. | Set an upstream with `git branch --set-upstream-to`. |
 | `not_a_repository` | Sync is on, but the store is not the top of a Git checkout. | Clone the store, or turn sync off. |
 | `preview_branch_required` | A preview of a pull request found its store clone on a branch other than `prism-preview/<machine>/pr-<N>` of its pull request, or tracking another branch, so it committed, fetched, merged, and pushed nothing; the records it wrote stay on disk. | Run `node <stable Prism>/dist/server/cli.mjs channel pr <N>` from the stable Prism to prepare the clone on its preview branch. |
 | `fetch_failed` or `push_rejected` | The remote could not be reached, sent an object that fails Git's object checks, refused the push, or kept moving for three attempts. | Check access to the remote; Prism retries on the next write or read, and a commit whose objects fail the checks needs removing from the remote's history. |
 | `merge_failed` | A file other than a record, an artifact, or a README, license, `.gitattributes`, or `.gitignore` at the store's root conflicted, a record or an artifact stayed locked through every attempt, the store's branch and its upstream share no commit, the merge would hold a file Prism does not write and a file Prism writes whose paths differ only in letter case, or the upstream's branch holds a file larger than its kind's limit or a comment folder of more than 1000 comment files, the branch to push, or a commit of it that the remote lacks, holds a file larger than its kind's limit, the upstream's branch or the branch to push holds an entry that no store may hold, such as a symbolic link, a submodule link, the sync folder, a name that Windows refuses, a path that is not UTF-8, a name too long for some machine, or two paths that differ only in letter case, the push would send an object that fails Git's object checks or a history that lists more than a sync reads, or the tree to push, this machine's changes merged with the other machine's as fetched, would hold more than 250000 files. | Read the status message; a busy record clears on its own, a store past 250000 files needs files that it no longer needs removed from it, an entry that no store may hold, a file over its limit, or a comment folder over 1000 needs a commit on the remote's branch, made from a separate clone, that removes or shrinks the path the message names, and an object that fails the checks, or a file over its limit that a commit made by hand put on the branch to push, needs the commit that holds it taken off the store's branch with the `git reset --soft` or `git update-ref -d HEAD` command that the message gives, or, where the message gives no command, the change it names instead. |
+| `own_writes_unreadable` | A record of own writes under `.prism-sync/own-writes/` is no record that this Prism reads, as when a newer Prism wrote it, so the sync committed, set aside, merged, and pushed nothing; the status lists the records under `unreadable`, and the review browser shows `Records held for a newer Prism`. | Update Prism on this machine. |
 | `git_failed` | Git failed for another reason, such as a leftover `.git/index.lock`, or this machine's Git is older than 2.25; any other error inside a sync is reported this way too, and never stops the server. | When another Git process holds a lock for a moment, Prism syncs again by itself, up to five times over about half a minute. A lock that stays is yours to clear: fix the store with Git, or update Git; Prism never deletes Git's locks. |

@@ -10,7 +10,7 @@ import { pause } from "./fixtures/wait.mjs";
 // A sync never merges while files under the artifact lock are uncommitted on disk because an artifact update held that lock: it does nothing, ends as skipped rather than failed, and the next sync tries again.
 const environment = await isolateGit();
 const { withFileLock } = await import("../../dist/server/workflow/artifact-store.mjs");
-const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStore, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -56,6 +56,7 @@ async function stores(context, kind) {
   const b = path.join(parent, "b");
   assert.equal((await syncRecordStoreNow(b)).state, "ok");
   await put(b, { [MINE]: comment("about the first artifact") });
+  await takeHandChanges(b, [MINE]);
   await put(a, Object.fromEntries(Object.keys(artifactOf(W, "1")).map((file) => [file, null])));
   if (kind === "moves") await put(a, artifactOf(W2, "1"));
   push(a, kind);

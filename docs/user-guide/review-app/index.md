@@ -38,6 +38,24 @@ Anywhere else it also checks every 30 seconds for a change that a watcher missed
 The store's details, which the store button in the status bar opens, say under **Outside changes** whether such changes show at once, and list each folder that Prism checks instead of watching, with the reason.
 A tab connected to the review app reads the checkout's other files and the store's sync status every 5 seconds, and every 1.5 seconds while its connection is down.
 
+### Changes made outside Prism
+
+With a record store outside the checkout, the store's details hold a section **Changes made outside Prism**.
+It lists each store file that differs on disk without a change that Prism made on this machine, as changed, added, or removed, which the next sync gives the branch's version, with a **Keep as this machine's change** button that takes the file as it is on disk.
+Below them it lists the copies that syncs set aside, newest first with when each was saved, each with a **Take back** button that writes the copy over its file and takes it so.
+An entry leaves the list once taken, the store syncs soon after, and only a tab that Prism opened can take one, as `prism take-hand-change` does from a terminal, which [Shared records](../shared-records/setup-and-sync.md#take-a-change-made-by-hand) describes.
+`GET ./api/store/hand-changes` answers `{ differences: [{ path, change }], setAside: [{ path, savedAs, at }] }`, and `POST ./api/store/hand-changes` with `{ files: [path, ...] }` or `{ savedAs }` and the tab's write session answers `{ taken }`; it answers 403 `write_forbidden` without a write session, 400 `not_a_store_file` or `saved_copy_unknown` with the path, and 409 `store_format_newer`, each changing nothing.
+
+### Older Prism writers
+
+With a record store outside the checkout, the store's details also hold a section **Older Prism writers**.
+It lists the name, email, and last write time of each Git author who last wrote the store with a Prism release that does not record its own writes.
+While the store is not raised, **Stop older releases from writing…** asks `Raise the store format?` and says `Prism releases that do not record their own writes can no longer write this store. Sessions that still run such a release keep reading it but can no longer change it.`
+**Raise the store format** raises the store to format 2 for the list that the question shows, and **Cancel** changes nothing.
+When the list changed in the meantime, the question shows the new list and waits for you to confirm again.
+Once raised, the section says `Format 2: only Prism releases that record their own writes change this store.`
+Only a tab that Prism opened can raise the format, and [Shared records](../shared-records/collaboration-and-conflicts.md#stop-older-releases-from-writing) describes what the raise changes.
+
 ## In this section
 
 - [Navigation and layout](navigation-and-layout.md): themes, Settings sections, left-rail places, tabs, and the Agents menu.

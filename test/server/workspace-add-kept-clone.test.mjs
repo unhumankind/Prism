@@ -70,7 +70,9 @@ for (const [way, extra] of WAYS) {
     assertAtRemote(clone, store);
     assert.equal(await nameOf(prism, answer), "Theirs");
     await writeFile(path.join(clone, "roadmap.json"), roadmap("Later"));
-    const { syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+    const { syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
+    // A sync pushes only Prism's own writes, so the hand write is taken in as this machine's change first.
+    await takeHandChanges(clone, ["roadmap.json"]);
     assert.equal((await syncRecordStoreNow(clone)).state, "ok");
     assert.equal(git(store.bare, "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
     assert.equal(git(store.bare, "rev-list", "--count", "refs/heads/main"), "2");
@@ -179,7 +181,9 @@ test("a store cloned while its repository holds a tag named like its branch sync
   const [folder] = (await readdir(path.join(where.app, "stores"))).filter((name) => !name.startsWith("."));
   const clone = path.join(where.app, "stores", folder);
   await writeFile(path.join(clone, "roadmap.json"), roadmap("Later"));
-  const { syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+  const { syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
+  // A sync pushes only Prism's own writes, so the hand write is taken in as this machine's change first.
+  await takeHandChanges(clone, ["roadmap.json"]);
   assert.equal((await syncRecordStoreNow(clone)).state, "ok");
   assert.equal(git(store.bare, "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
   assert.equal(git(store.bare, "rev-list", "--count", "refs/heads/main"), "2");

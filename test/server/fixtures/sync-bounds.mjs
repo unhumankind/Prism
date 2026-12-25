@@ -9,7 +9,7 @@ import { closeServers, isolateGit } from "./workspace-artifacts.mjs";
 /** Isolate Git and dynamically import record-store-sync for store bounds test suites. */
 export async function setupSyncBounds() {
   const environment = await isolateGit();
-  const { cancelRecordSyncs, configureRecordSync, markManagedStore, readSavedConflict, syncRecordStoreNow } = await import("../../../dist/server/workflow/record-store-sync.mjs");
+  const { cancelRecordSyncs, configureRecordSync, markManagedStore, readSavedConflict, syncRecordStoreNow, takeHandChanges } = await import("../../../dist/server/workflow/record-store-sync.mjs");
   configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
   test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -26,6 +26,12 @@ export async function setupSyncBounds() {
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, contents);
     }
+  }
+
+  // This machine's change of store files, written and then taken in, as a change made by hand reaches the store.
+  async function change(root, files) {
+    await put(root, files);
+    await takeHandChanges(root, Object.keys(files));
   }
 
   function push(root, message) {
@@ -74,5 +80,5 @@ export async function setupSyncBounds() {
   // Comment file names in the form Prism writes, one per millisecond of one second's thousand.
   const commentName = (index) => `2026-11-09T10-00-00-${String(index).padStart(3, "0")}Z-${index.toString(16).padStart(8, "0")}.json`;
 
-  return { git, MiB, SLICE, rec, put, push, stores, largestObject, savedFiles, commentName, markManagedStore, readSavedConflict, syncRecordStoreNow };
+  return { git, MiB, SLICE, rec, put, change, push, stores, largestObject, savedFiles, commentName, markManagedStore, readSavedConflict, syncRecordStoreNow, takeHandChanges };
 }

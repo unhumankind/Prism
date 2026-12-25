@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setupSyncTreeBound } from "./fixtures/sync-tree-bound.mjs";
 
-const { git, put, push, remove, remoteFiles, SLICE, stateOf, stopAt, STORE_TREE_FILES_MAX, stores, syncRecordStoreNow, wideCommit, withTreeBound } = await setupSyncTreeBound();
+const { change, git, put, push, remove, remoteFiles, SLICE, stateOf, stopAt, STORE_TREE_FILES_MAX, stores, syncRecordStoreNow, wideCommit, withTreeBound } = await setupSyncTreeBound();
 
 // Its first sync checks out the whole bound of files, which took 100 to 225 s on a Windows runner (31 to 44 s on Linux), so it has more time than the others.
 test(`a store's tree takes at most ${STORE_TREE_FILES_MAX} files: an upstream of exactly that many syncs, and one of one more is refused with the count and the bound`, { timeout: 600000 }, async (context) => {
@@ -15,7 +15,7 @@ test(`a store's tree takes at most ${STORE_TREE_FILES_MAX} files: an upstream of
   git(a, ["reset", "-q", "--hard", at]);
   const past = wideCommit(a, STORE_TREE_FILES_MAX - 1);
   git(a, ["push", "-q", "-f", "origin", `${past}:refs/heads/main`]);
-  await put(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
+  await change(b, { [SLICE]: "# Foo\n\nChanged on b.\n" });
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.match(status.message, new RegExp(`^The upstream holds a tree of more than ${STORE_TREE_FILES_MAX} files, the most files that a store's tree may hold, .* Remove files from the remote's branch until it holds at most ${STORE_TREE_FILES_MAX}\\.$`), status.message);
@@ -26,7 +26,7 @@ test("a sync whose own changes would take the tree past its bound commits, merge
   const { remote, a, b } = await stores(context);
   await withTreeBound(10, async () => {
     const added = Array.from({ length: 12 }, (_, n) => `artifacts/plans/foo/n${String(n).padStart(2, "0")}.md`);
-    await put(b, { ...Object.fromEntries(added.map((file) => [file, "# N\n"])), [SLICE]: "# Foo\n\nChanged on b.\n" });
+    await change(b, { ...Object.fromEntries(added.map((file) => [file, "# N\n"])), [SLICE]: "# Foo\n\nChanged on b.\n" });
     await put(a, { "README.md": "Prism store, edited on a\n" });
     push(a, "from a");
     const tip = git(remote, ["rev-parse", "main"]);

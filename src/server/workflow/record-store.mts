@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { registerOwnWriteStore, removeOwnFiles } from "./own-writes.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { gitTooOld, listSavedConflicts, listSavedCopies, onStoreFilesChanged, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
@@ -429,6 +430,14 @@ export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: 
 type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; missing: Set<string>; tables: Map<string, FolderTable> };
 type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
 
+/**
+ * Where a project's records live, as recordStoreOf names it, without the check of the checkout's repository name, which may register the checkout and run a sync:
+ * a command that takes changes made by hand reads the store's files as they are before any sync settles them.
+ */
+export async function locateRecordStore(projectRootPath: string): Promise<RecordStore> {
+  return resolveStore(projectRootPath);
+}
+
 // An external store's files are read and written through its read layer, which this makes known by the store's folder.
 function withLayer(store: RecordStore): RecordStore {
   storeReads(store.base);
@@ -450,6 +459,13 @@ async function previewCheckoutlessRefusal(checkoutless: { base: string; label: s
 }
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
+  const store = await locateStore(projectRootPath);
+  // Every write of Prism to an external store's shared files is recorded first, also while its sync is off, so a later sync commits only those.
+  if (store.external) registerOwnWriteStore(store.base);
+  return store;
+}
+
+async function locateStore(projectRootPath: string): Promise<RecordStore> {
   const root = await projectRoot(projectRootPath);
   // A preview whose channel.json cannot be read knows no pull request, so it has no preview branch to sync and uses no store at all.
   const channel = pluginChannel();
@@ -1400,7 +1416,7 @@ export async function removeRecord(projectRootPath: string, key: any) {
   if (!(await regularFile(located.target))) return false;
   // A removal is a write: a store of an older format records this process's format first, as every other write does.
   await ensureHousekeeping(store);
-  try { await rm(located.target, { force: true }); }
+  try { await removeOwnFiles(located.target, { force: true }); }
   finally { storePathsWritten([located.target]); }
   await rmdir(path.dirname(located.target)).catch(() => {});
   if (store.sync) scheduleRecordSync(store.base);
@@ -1552,13 +1568,13 @@ export async function removeInitiativeRecords(projectRootPath: string, initiativ
 }
 
 async function removeInitiativeFiles(store: RecordStore, target: string, initiative: string) {
-  for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
-  await rm(path.join(target, CLAIMS), { recursive: true, force: true });
-  await rm(path.join(target, ASKERS), { recursive: true, force: true });
-  await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
+  for (const kind of ["initiative", "state"]) await removeOwnFiles(physical(store, recordPath({ kind, initiative })), { force: true });
+  await removeOwnFiles(path.join(target, CLAIMS), { recursive: true, force: true });
+  await removeOwnFiles(path.join(target, ASKERS), { recursive: true, force: true });
+  await removeOwnFiles(path.join(target, CONTINUATIONS), { recursive: true, force: true });
   for (const slice of await directoryNames(store, path.join(target, "slices"), { write: true })) {
     const folder = path.join(target, "slices", slice);
-    for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
+    for (const entry of await readdir(folder)) if (entry !== "runs") await removeOwnFiles(path.join(folder, entry), { recursive: true, force: true });
     await rmdir(folder).catch(() => {});
   }
   // Only folders left empty go, so a slice that still holds runs keeps its path.

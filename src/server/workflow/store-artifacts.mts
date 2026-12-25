@@ -6,6 +6,7 @@ import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolde
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
 import { answerNotesOn, answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange, type DeliveryRoute } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
+import { removeOwnFiles } from "./own-writes.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
@@ -1315,7 +1316,7 @@ async function applyChecked(seenStore: any, checked: any, { held = null, noteWri
   for (const [, stray] of clearing) await resolveAgain(seen, stray);
   for (const [, stray] of clearing) {
     if ((await lstat(stray).catch(() => null))?.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    await rm(stray, { recursive: true, force: true });
+    await removeOwnFiles(stray, { recursive: true, force: true });
     await pruneArtifactFolders(baseFor(seen, stray), stray);
   }
   const writes = writeChecks();
@@ -1328,7 +1329,7 @@ async function applyChecked(seenStore: any, checked: any, { held = null, noteWri
     if (noteWrites) noteToolCallWrite(target, record.version);
   }
   for (const [target] of changed.filter(([, record]) => record === null)) {
-    await rm(target, { force: true });
+    await removeOwnFiles(target, { force: true });
     await pruneArtifactFolders(baseFor(seen, target), target);
   }
   // A change syncs as a record write does, so it is committed and pushed without a further call; the sync stages artifacts only once this update releases the artifact lock.

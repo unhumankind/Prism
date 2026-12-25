@@ -8,7 +8,7 @@ import { checkout, closeServers, isolateGit, notes, server } from "./fixtures/wo
 
 // A record that this machine removed while another machine edited it comes back with the other machine's edit, and the next tool result names that undone removal once, as it names an artifact's.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -63,6 +63,7 @@ test("a removal of a record that gives way to another machine's edit is named on
   await put(a, { [STATE]: "{\"v\":\"a\"}\n" });
   push(a, "an edit on a");
   await rm(path.join(b, STATE));
+  await takeHandChanges(b, [STATE]);
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   assert.equal(status.message, "Concurrent changes to records were resolved; this machine's removal of a file gave way to the upstream's change, so the store holds the upstream's version there again.");
@@ -80,6 +81,7 @@ test("removals of several records that give way are named together, each once", 
   push(a, "edits on a");
   await rm(path.join(b, STATE));
   await rm(path.join(b, ROADMAP));
+  await takeHandChanges(b, [STATE, ROADMAP]);
   const status = await syncRecordStoreNow(b);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   assert.equal(await readFile(path.join(b, ROADMAP), "utf8"), "{\"v\":\"a\"}\n");

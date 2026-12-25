@@ -15,7 +15,7 @@ export async function setupSyncMachines() {
     GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
   });
   delete process.env.CLAUDE_PLUGIN_DATA;
-  const { cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeSavedConflicts } = await import("../../../dist/server/workflow/record-store-sync.mjs");
+  const { cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeHandChanges, takeSavedConflicts } = await import("../../../dist/server/workflow/record-store-sync.mjs");
   const { canonicalJson, MergeConflict, nestedDeeperThan, parseVersions } = await import("../../../dist/server/workflow/record-merge.mjs");
   const { forgetMigrations, listInitiatives, readRecord, writeRecord } = await import("../../../dist/server/workflow/record-store.mjs");
   const { getInitiative, updateInitiative } = await import("../../../dist/server/workflow/initiative.mjs");
@@ -77,7 +77,7 @@ export async function setupSyncMachines() {
   const remoteFile = (remote, file) => git(remote, "show", `main:${file}`);
 
   return {
-    cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeSavedConflicts,
+    cancelRecordSyncs, configureRecordSync, confirmSavedConflicts, listSavedConflicts, readSavedConflict, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeHandChanges, takeSavedConflicts,
     canonicalJson, MergeConflict, nestedDeeperThan, parseVersions,
     forgetMigrations, listInitiatives, readRecord, writeRecord,
     getInitiative, updateInitiative, getRoadmap, updateRoadmap, startReviewServer, withFileLock,

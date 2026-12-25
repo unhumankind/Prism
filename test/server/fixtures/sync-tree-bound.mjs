@@ -9,14 +9,13 @@ import { closeServers, isolateGit } from "./workspace-artifacts.mjs";
 /** Isolate Git and dynamically import record-store sync modules before any test runs. */
 export async function setupSyncTreeBound() {
   const environment = await isolateGit();
-  const { cancelRecordSyncs, configureRecordSync, markManagedStore, syncRecordStoreNow } = await import("../../../dist/server/workflow/record-store-sync.mjs");
+  const { cancelRecordSyncs, configureRecordSync, markManagedStore, syncRecordStoreNow, takeHandChanges } = await import("../../../dist/server/workflow/record-store-sync.mjs");
   const { STORE_TREE_FILES_MAX } = await import("../../../dist/server/workflow/record-store.mjs");
   configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
   test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
   const git = (cwd, args, input) => execFileSync("git", ["-C", cwd, ...args], { input, stdio: ["pipe", "pipe", "pipe"], maxBuffer: 1 << 28 }).toString().trim();
   const SLICE = "artifacts/plans/foo/slice.md";
-  const takeOffCommand = (message) => message.match(/run (git (?:reset --soft [0-9a-f]{40,64}|update-ref -d HEAD)) in the store/)?.[1] ?? null;
 
   async function put(root, files) {
     for (const [file, contents] of Object.entries(files)) {
@@ -24,6 +23,11 @@ export async function setupSyncTreeBound() {
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, contents);
     }
+  }
+
+  async function change(root, files) {
+    await put(root, files);
+    await takeHandChanges(root, Object.keys(files));
   }
 
   function push(root, message) {
@@ -72,14 +76,16 @@ export async function setupSyncTreeBound() {
   }
 
   // The message of a sync that stopped at the bound on a store tree's files, with the count of the tree it would push, the bound, and the fix.
-  const stopAt = (files, max) => new RegExp(`^The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, the most files that a store's tree may hold, so the sync committed, merged, and pushed nothing, and every file stays on disk as it is\\. Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change\\.$`);
+  const stopAt = (files, max) => new RegExp(`^The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, the most files that a store's tree may hold, so the sync committed, merged, and pushed nothing, and every file stays on disk as it is\\. Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change\\. A file removed or changed by hand reaches the store only after prism take-hand-change with its path\\.$`);
   const remoteFiles = (remote) => git(remote, ["ls-tree", "-r", "--name-only", "main"]).split("\n");
 
   // Whether every commit of a branch's history holds at most max files, as no sync commits a tree past the bound.
   const historyWithin = (cwd, ref, max) => git(cwd, ["rev-list", ref]).split("\n").every((commit) => git(cwd, ["ls-tree", "-r", "--name-only", commit]).split("\n").length <= max);
 
-  function remove(root, files) {
-    return Promise.all(files.map((file) => rm(path.join(root, ...file.split("/")))));
+  // Remove files by hand: on this machine, b, each removal is then taken in as this machine's change, as the other machine's are committed by push.
+  async function remove(root, files) {
+    await Promise.all(files.map((file) => rm(path.join(root, ...file.split("/")))));
+    if (path.basename(root) === "b") await takeHandChanges(root, files);
   }
 
   // A commit on a's branch that adds a folder of count empty files, built from Git's objects alone, without a work tree.
@@ -92,5 +98,5 @@ export async function setupSyncTreeBound() {
     return git(a, ["commit-tree", root, "-p", "HEAD", "-m", "wide"]);
   }
 
-  return { cancelRecordSyncs, configureRecordSync, markManagedStore, syncRecordStoreNow, STORE_TREE_FILES_MAX, git, SLICE, takeOffCommand, put, push, stores, withTreeBound, stateOf, stopAt, remoteFiles, historyWithin, remove, wideCommit };
+  return { cancelRecordSyncs, configureRecordSync, markManagedStore, syncRecordStoreNow, takeHandChanges, STORE_TREE_FILES_MAX, git, SLICE, put, change, push, stores, withTreeBound, stateOf, stopAt, remoteFiles, historyWithin, remove, wideCommit };
 }
