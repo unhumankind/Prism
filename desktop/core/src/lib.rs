@@ -1,9 +1,11 @@
 //! The desktop shell's policy and behavior, which need no window and no process: the shell's own settings file, where a URL opens, the
 //! place a window shows, which waiting items notify, and in [`Shell`] what each platform event asks of the platform.
 
+mod links;
 mod quit;
 mod shell;
 
+pub use links::{link_place, Arguments, LINK_SCHEME};
 pub use quit::{PendingQuit, QuitAnswer};
 pub use shell::{Activity, Effect, Event, Launch, MenuItem, MenuState, Shell};
 

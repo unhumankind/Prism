@@ -223,6 +223,8 @@ export async function runDesktopEntry() {
     if (type === "attention") return sendAttention(await app.attention());
     if (type === "sessions") return send({ type: "sessions", running: await runningLaunches() });
     if (type === "open") return send({ type: "open", url: opened((message as Message).place) });
+    // Any web page or program can write a link, so its URL carries no write grant.
+    if (type === "link") return send({ type: "open", url: placeUrl(root, (message as Message).place) });
     if (type === "desktop") {
       const value = (message as Message).openAtLogin;
       if (typeof value !== "boolean") return send({ type: "error", message: "openAtLogin must be true or false" });

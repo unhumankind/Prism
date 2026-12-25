@@ -6,13 +6,14 @@ import { ComponentError, readComponents } from "../workflow/components.mjs";
 import { ReadFailed, byteCache } from "./byte-cache.mjs";
 import { byCodePoint, createBranchReader, tipsKeyOf } from "./code-branches.mjs";
 import { runGit, runGitLines } from "../workflow/record-store-sync.mjs";
-import { storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
+import { remoteLabel, storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
 import { portableRepositoryName } from "../workflow/repository-names.mjs";
 import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
 import { readRegistrations as readStoreRegistrations } from "./workspaces.mjs";
 import { gitReason } from "./workspace-sync.mjs";
 import { closeGitReaders } from "../git.mjs";
+import { log } from "../log.mjs";
 
 // Code content: a bare blobless clone of each code repository that a listed workspace's store registers, which Prism keeps in the app folder's code/ without anyone asking,
 // holding every branch of the remote as its own branch, so the app shows the files and component declarations of every pushed branch.
@@ -56,6 +57,13 @@ function sshUser(remote: string) {
   return /^([^@/\\\s]+)@/.exec(remote)?.[1] ?? "";
 }
 
+// An SSH remote that names no user, spelled with the shared git user, or null for any other remote.
+// A checkout's registration drops the user of its origin, so git@github.com:acme/lib.git is registered as github.com:acme/lib.git, for which SSH signs in with this computer's own login name, which a forge refuses.
+function withSharedUser(remote: string) {
+  if (/^ssh:\/\//i.test(remote)) return sshUser(remote) ? null : remote.replace(/^ssh:\/\//i, (scheme) => `${scheme}${SHARED_SSH_USER}@`);
+  return remote.includes("://") || sshUser(remote) ? null : `${SHARED_SSH_USER}@${remote}`;
+}
+
 /**
  * The key of a remote's code clone: its store identity, with the port when a network URL names one other than its scheme's default,
  * since two ports of one host can serve two repositories, and with the user of an SSH remote other than the shared git user,
@@ -80,7 +88,16 @@ const exists = (target: string) => stat(target).then(() => true, () => false);
 
 // Git's reason without any URL in it, so no answer of a code route names a Git host.
 const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, "the repository's remote").replace(/\b[^\s@'"/]+@[A-Za-z0-9.-]+:[^\s'"]+/g, "the repository's remote");
-const reasonOf = (result: any) => withoutUrls(gitReason(result.stderr || `git exited with code ${result.code}`));
+// SSH says why it refused a sign-in on a line of its own, before Git's fatal: line, which then says only that it could not read from the remote.
+const SSH_REFUSAL = /^(?:.*: )?((?:Permission denied|Too many authentication failures|Host key verification failed)\b.*)$/im;
+const sshRefusal = (result: any) => SSH_REFUSAL.exec(String(result.stderr ?? "").replaceAll("\r", ""))?.[1].trim() ?? null;
+// Git's own reason, with SSH's when SSH refused, naming the remote without any credential, as a settings save, an add, and the log give it.
+function fullReason(result: any) {
+  const reason = withoutCredentials(gitReason(result.stderr || `git exited with code ${result.code}`));
+  const refusal = sshRefusal(result);
+  return refusal && !reason.includes(refusal) ? `${reason} SSH said: ${refusal}` : reason;
+}
+const reasonOf = (result: any) => withoutUrls(fullReason(result));
 
 // A folder below the repository's root as a code route names it, or null when it climbs out or is no plain relative path; "" is the root.
 export function codeFolder(value: any) {
@@ -497,9 +514,17 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     const temporary = path.join(codeDirectory, `.${entry.clone}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     try {
       const transports = await readTransports(codeDirectory);
-      const cloned = await git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", entry.remote, temporary], { transports });
+      const cloneFrom = (remote: string) => git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", remote, temporary], { transports });
+      let cloned = await cloneFrom(entry.remote);
+      // The remote is tried as it is registered first, so a User of the person's SSH configuration for the host decides, and with the shared git user only when that sign-in is refused.
+      // The clone keeps the remote that worked as its origin, so every later fetch, file read, and push uses it.
+      const shared = withSharedUser(entry.remote);
+      if (!cloned.ok && shared && /permission denied|authentication/i.test(cloned.stderr ?? "")) {
+        await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        cloned = await cloneFrom(shared);
+      }
       // An add shows Git's own reason, naming the remote without any credential, as a settings save does.
-      if (!cloned.ok) return { ok: false, message: reasonOf(cloned), reason: withoutCredentials(gitReason(cloned.stderr || `git exited with code ${cloned.code}`)) };
+      if (!cloned.ok) return { ok: false, message: reasonOf(cloned), reason: fullReason(cloned) };
       for (const setting of [["remote.origin.fetch", `+${BRANCHES}*:${BRANCHES}*`], ["remote.origin.tagOpt", "--no-tags"], ["gc.auto", "0"]]) {
         const set = await git(temporary, ["config", ...setting]);
         if (!set.ok) return { ok: false, message: reasonOf(set) };
@@ -517,7 +542,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     const transports = await readTransports(folder);
     const fetched = await git(folder, ["-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--prune", "--no-tags", "origin"], { transports });
     // A settings save shows Git's own reason, naming the remote without any credential, where the Code place names no remote at all.
-    if (!fetched.ok) return { ok: false, message: reasonOf(fetched), reason: withoutCredentials(gitReason(fetched.stderr || `git exited with code ${fetched.code}`)) };
+    if (!fetched.ok) return { ok: false, message: reasonOf(fetched), reason: fullReason(fetched) };
     const head = await git(folder, ["ls-remote", "--symref", "origin", "HEAD"], { transports });
     const named = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(head.ok ? head.text : "")?.[1];
     // HEAD is written only when the remote's HEAD moved, so a fetch never rewrites the file that a concurrent read of the clone opens, which Windows can refuse.
@@ -535,6 +560,16 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
     return tipsKeyOf(head.ok ? head.text.trim() : "", await branchesOf(folder));
   }
 
+  // Log a clone or fetch that failed, once until its reason changes or one succeeds, since a remote that stays out of reach fails at every fetch.
+  const loggedFailures = new WeakMap<any, string>();
+  function logOutcome(entry: any, command: "clone" | "fetch", outcome: { ok: boolean; message?: string; reason?: string }, ms: number) {
+    if (outcome.ok) { loggedFailures.delete(entry); return; }
+    const reason = outcome.reason ?? outcome.message ?? "";
+    if (loggedFailures.get(entry) === `${command} ${reason}`) return;
+    loggedFailures.set(entry, `${command} ${reason}`);
+    log.warn("code_fetch_failed", { repository: entry.repository, command, remote: remoteLabel(entry.remote), reason, ms });
+  }
+
   // Bring one repository's clone up to date, cloning it when it is not there yet, and record whether its remote could be reached,
   // answering whether the fetch changed the clone's branch tips or default branch.
   function refresh(entry: any): Promise<boolean> {
@@ -548,7 +583,11 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       const cloned = await exists(folderOf(entry));
       const before = await tipsOf(folderOf(entry));
       // A clone or fetch waits for its turn, and one whose turn comes after the app closed or its entry left runs no Git command against the remote.
-      const outcome = await inTurn(async () => (closed || !entries.includes(entry) ? null : cloned ? await fetchInto(entry) : await cloneInto(entry)));
+      let startedAt = 0;
+      const outcome = await inTurn(async () => {
+        startedAt = Date.now();
+        return closed || !entries.includes(entry) ? null : cloned ? await fetchInto(entry) : await cloneInto(entry);
+      });
       if (!outcome) return false;
       if (!cloned) {
         if (outcome.ok) failedClones.delete(entry);
@@ -558,6 +597,7 @@ export async function createCodeClones({ directory, onTipsMoved = () => {} }: { 
       after = await tipsOf(folderOf(entry));
       moved = after !== before;
       if (!entries.includes(entry)) return moved;
+      logOutcome(entry, cloned ? "fetch" : "clone", outcome, Date.now() - startedAt);
       if (outcome.ok) Object.assign(entry, { state: "on", message: null, reason: null, fetchedAt: new Date().toISOString() });
       else Object.assign(entry, { state: "unreachable", reason: (outcome as any).reason ?? null, message: cloned
         ? `Prism could not fetch the code of ${entry.repository}, so it shows what it fetched last: ${outcome.message}`

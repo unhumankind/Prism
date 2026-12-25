@@ -216,6 +216,9 @@ It starts cloning a repository as soon as the workspace is listed, or at the wor
 Prism runs at most four clones and fetches of code at once, and the others wait their turn, so a store that registers many repositories never starts many Git processes at once.
 Prism clones the first network remote that the store's registration of the repository lists, with this machine's credential helpers and SSH keys and without asking for a password on a terminal, into `code/` of its state directory, one clone per remote.
 A network remote is a URL `<scheme>://[<user>[:<password>]@]<host>[:<port>]/<path>` whose scheme is `https`, `http`, `ssh`, or `git` in lower case, such as `https://github.com/acme/lib.git` or `ssh://git@github.com/acme/lib.git`, or the scp form `[<user>@]<host>:<path>` such as `git@github.com:acme/lib.git`.
+Prism registers a checkout's SSH remote without its user, so `git@github.com:acme/lib.git` is registered as `github.com:acme/lib.git`.
+Prism clones such a remote as it is registered first, so a `User` that your SSH configuration sets for the host is used, and when that sign-in is refused it clones it as the user `git`, which GitHub, GitLab, and Bitbucket expect.
+The clone keeps the spelling that worked, so its later fetches use it too.
 A `git` URL has no user part, because Git looks up a `git` URL's whole authority as its host.
 A user or password holds only letters, digits, and `.`, `_`, `~`, `+`, and `-`, as in `https://x-access-token:<token>@github.com/acme/lib.git`, a host holds letters, digits, dots, and hyphens and starts with a letter or digit, a port holds digits, and a path holds those characters of a user and `/`, with no `.` or `..` segment between slashes.
 Any other remote, such as a path, a `file://` URL, a URL of another scheme or of an upper-case scheme, or a `<transport>::<address>` remote, counts as no network remote.
