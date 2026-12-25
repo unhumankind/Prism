@@ -41,6 +41,16 @@ Below them it lists the copies that syncs set aside, newest first with when each
 An entry leaves the list once taken, the store syncs soon after, and only a tab that Prism opened can take one, as `prism take-hand-change` does from a terminal, which [Shared records](shared-records.md#take-a-change-made-by-hand) describes.
 `GET ./api/store/hand-changes` answers `{ differences: [{ path, change }], setAside: [{ path, savedAs, at }] }`, and `POST ./api/store/hand-changes` with `{ files: [path, ...] }` or `{ savedAs }` and the tab's write session answers `{ taken }`; it answers 403 `write_forbidden` without a write session, 400 `not_a_store_file` or `saved_copy_unknown` with the path, and 409 `store_format_newer`, each changing nothing.
 
+### Older Prism writers
+
+With a record store outside the checkout, the store's details also hold a section **Older Prism writers**.
+It lists the name, email, and last write time of each Git author who last wrote the store with a Prism release that does not record its own writes.
+While the store is not raised, **Stop older releases from writing…** asks `Raise the store format?` and says `Prism releases that do not record their own writes can no longer write this store. Sessions that still run such a release keep reading it but can no longer change it.`
+**Raise the store format** raises the store to format 2 for the list that the question shows, and **Cancel** changes nothing.
+When the list changed in the meantime, the question shows the new list and waits for you to confirm again.
+Once raised, the section says `Format 2: only Prism releases that record their own writes change this store.`
+Only a tab that Prism opened can raise the format, and [Shared records](shared-records.md#stop-older-releases-from-writing) describes what the raise changes.
+
 ## Layout
 
 The browser follows the operating system's light or dark setting and changes with it while the page is open.

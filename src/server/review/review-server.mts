@@ -10,7 +10,8 @@ import { conservationStore } from "../conservation/conservation-store.mjs";
 import { listComponents } from "../workflow/components.mjs";
 import { artifactKinds, parseWorkflowConfig, readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { RECORD_DIRECTORY, artifactPathTest, artifactsInCheckout, describeRecordStore, inArtifactStore, isStoreWithoutCheckout, outsideToolCall, keyOfPath, recordStoreOf, listRecordEntries, listRecordStoreConflicts, listRecordStoreOtherCopies, listStoreArtifacts, readRecordStoreConflict, recordPath, recordsUnavailable, recordSyncStatus, resolveRecordFile, storeFormatOf, withRecordReads } from "../workflow/record-store.mjs";
-import { storeFormatMessage } from "../workflow/store-format.mjs";
+import { raiseStoreFormat, storeFormatMessage } from "../workflow/store-format.mjs";
+import { listStoreWriters } from "../workflow/store-writers.mjs";
 import { ANSWERED_APPROVAL_KEPT_MS, answeredApprovalGates, artifactStoreLocation, pendingApprovalGates, readStoreArtifact, readStoreArtifactAt, reviewStoreArtifact, reviewStoreArtifactAt, storeArtifactLocation, workspaceArtifacts } from "../workflow/store-artifacts.mjs";
 import { proposedFile } from "../workflow/proposed-files.mjs";
 import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
@@ -1181,6 +1182,51 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
     }
   }
 
+  // Lists the authors whose older Prism releases wrote the store, which reading needs no write session for,
+  // or raises the store's format once the person confirmed the listing they saw, behind the page-origin and write-session checks; a refusal changes nothing.
+  async function storeWritersRoute(response: any) {
+    const store = await recordStoreOf(projectRoot).catch(() => null);
+    if (!store?.external) {
+      sendJson(response, 200, { storeFormat: null, raised: false, writers: [], scanned: 0, complete: true, revision: "" });
+      return;
+    }
+    sendJson(response, 200, await listStoreWriters(store.base));
+  }
+
+  async function storeFormatRoute(request: any, response: any) {
+    if (!fromPage(request)) {
+      sendJson(response, 403, { code: "origin_refused", message: "A change must come from the review page as JSON." });
+      return;
+    }
+    if (!writableRequest(request)) {
+      sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
+      return;
+    }
+    let body;
+    try { body = await readJson(request); } catch (error) {
+      sendJson(response, 400, { code: "invalid_request", message: error.message });
+      return;
+    }
+    if (typeof body?.revision !== "string" || !body.revision) {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of revision, the revision of the older writers' listing that was shown." });
+      return;
+    }
+    const store = await recordStoreOf(projectRoot).catch(() => null);
+    if (!store?.external) {
+      sendJson(response, 409, { code: "store_not_configured", message: "This project names no record store, so no format was raised." });
+      return;
+    }
+    try {
+      const raised = await raiseStoreFormat(store.base, body.revision);
+      if (store.sync) scheduleRecordSync(store.base);
+      sendJson(response, 200, raised);
+    } catch (error) {
+      if (error?.code === "writers_changed") sendJson(response, 409, { code: error.code, message: error.message, writers: error.writers });
+      else if (error?.code === "already_raised" || error?.code === "store_format_newer") sendJson(response, 409, { code: error.code, message: error.message });
+      else throw error;
+    }
+  }
+
   // Archives one ended launched session, or every ended one the page lists, or unarchives one: behind the same page-origin and
   // write-session checks as an applied action, before anything is read or written. The mark stays on this machine and records no history.
   async function archiveRoute(request: any, response: any, archiving: boolean) {
@@ -2077,6 +2123,10 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       send(response, 200, JSON.stringify({ conflicts: await listRecordStoreConflicts(projectRoot).catch(() => []), others: await listRecordStoreOtherCopies(projectRoot).catch(() => []) }), "application/json; charset=utf-8");
     } else if (route === "/api/store/hand-changes" && (request.method === "GET" || request.method === "POST")) {
       await handChangesRoute(request, response);
+    } else if (route === "/api/store/writers" && request.method === "GET") {
+      await storeWritersRoute(response);
+    } else if (route === "/api/store/format" && request.method === "POST") {
+      await storeFormatRoute(request, response);
     } else if (route === "/api/store/conflict" && request.method === "GET") {
       const conflict = await readRecordStoreConflict(projectRoot, url.searchParams.get("savedAs")).catch(() => null);
       if (conflict) send(response, 200, JSON.stringify(conflict), "application/json; charset=utf-8");

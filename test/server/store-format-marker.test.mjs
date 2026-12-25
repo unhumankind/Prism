@@ -7,7 +7,8 @@ import { snapshot } from "./fixtures/repository-checkouts.mjs";
 import { checkout, commitFiles, eventually, exists, git, isolateGit, notes, ok, refused, remoteFile, server, syncedWorkspace, workspace, writeArtifact } from "./fixtures/workspace-artifacts.mjs";
 
 // A store records one store format in store-format.json at its root, and a Prism that understands an older format changes nothing in it while every read keeps working.
-// PRISM_STORE_FORMAT=0 makes a process of this release understand only the stores from before store formats, so it plays the older release against this release's format 1.
+// PRISM_STORE_FORMAT=0 makes a process of this release understand only the stores from before store formats, so it plays the older release against the format 1 that this release's writes record.
+// This release understands format 2 too, which only a person's confirmed raise records, so format 3 plays a newer release's store.
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 const RELEASE = JSON.parse(await readFile(new URL("../../.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
@@ -71,22 +72,22 @@ test("§7 §8 §9 a process that understands an older format refuses each writin
 test("§8 a store-format.json without a release names a newer Prism, and one that cannot be read names a format this Prism cannot read", async (context) => {
   const machine = await workspace(context);
   const prism = await server(context, machine, await checkout(machine, "api"));
-  await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: 2 })}\n`);
-  refusedFormat(await create(prism, "reports"), { storeFormat: 2, format: 1, release: null });
+  await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: 3 })}\n`);
+  refusedFormat(await create(prism, "reports"), { storeFormat: 3, format: 2, release: null });
   await writeFile(path.join(machine.store, MARKER), "{ not json");
-  refusedFormat(await create(prism, "reports"), { storeFormat: null, format: 1, release: null });
+  refusedFormat(await create(prism, "reports"), { storeFormat: null, format: 2, release: null });
   await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: "2", release: "9.0.0" })}\n`);
-  refusedFormat(await create(prism, "reports"), { storeFormat: null, format: 1, release: "9.0.0" });
+  refusedFormat(await create(prism, "reports"), { storeFormat: null, format: 2, release: "9.0.0" });
   assert.equal(await exists(path.join(machine.store, "initiatives")), false);
 });
 
 test("§4 PRISM_STORE_FORMAT never raises the format a process understands", async (context) => {
   const machine = await workspace(context);
   const root = await checkout(machine, "api");
-  await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: 2, release: "9.0.0" })}\n`);
-  for (const value of ["2", "7", "1", "-1", "one", ""]) {
+  await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: 3, release: "9.0.0" })}\n`);
+  for (const value of ["3", "7", "2", "-1", "one", ""]) {
     const prism = await server(context, machine, root, { env: { PRISM_STORE_FORMAT: value } });
-    refusedFormat(await create(prism, "reports"), { storeFormat: 2, format: 1, release: "9.0.0" });
+    refusedFormat(await create(prism, "reports"), { storeFormat: 3, format: 2, release: "9.0.0" });
   }
 });
 
@@ -94,10 +95,10 @@ test("§5 a store's format is read from the tip of its branch when the disk hold
   const machine = await workspace(context);
   const root = await checkout(machine, "api", { sync: "off" });
   git(machine.store, "init", "-q", "-b", "main");
-  await commitFiles(machine.store, { [MARKER]: `${JSON.stringify({ schemaVersion: 1, format: 2, release: "9.0.0" })}\n` }, "newer format");
+  await commitFiles(machine.store, { [MARKER]: `${JSON.stringify({ schemaVersion: 1, format: 3, release: "9.0.0" })}\n` }, "newer format");
   await rm(path.join(machine.store, MARKER));
   const prism = await server(context, machine, root);
-  refusedFormat(await create(prism, "reports"), { storeFormat: 2, format: 1, release: "9.0.0" });
+  refusedFormat(await create(prism, "reports"), { storeFormat: 3, format: 2, release: "9.0.0" });
 });
 
 test("§2 a sync shares store-format.json, and of two versions of one format the merge keeps the upstream's", async (context) => {
@@ -122,7 +123,7 @@ test("§10 a process that refuses writes moves no checkout file into the store a
   const newer = await server(context, machine, root, { env: { PRISM_CLAIM_RENEW_MS: "200" } });
   const created = ok(await create(newer, "reports"));
   ok(await newer.call("update_initiative", { initiative: "reports", expectedRevision: created.revision, operations: [{ op: "claim", slug: "reports" }] }));
-  await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: 2, release: "9.0.0" })}\n`);
+  await writeFile(path.join(machine.store, MARKER), `${JSON.stringify({ schemaVersion: 1, format: 3, release: "9.0.0" })}\n`);
   await commitFiles(root, { "docs/plans/foo/slice.md": "# Foo\n" }, "a plan file in the checkout");
   const before = await shared(machine.store);
   await pause(1500, "claim renewals run every 200 ms here, and the check is that none of them writes the claim");

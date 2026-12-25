@@ -158,9 +158,30 @@ function handChangesHtml({ differences = [], setAside = [] }: { differences?: an
   return `${listed}${saved}`;
 }
 
+/** What the store details say once the store's format is raised, so releases that record no own writes no longer write it. */
+export const RAISED_TEXT = "Format 2: only Prism releases that record their own writes change this store.";
+/** What the confirmation of the raise says it does. */
+export const RAISE_CONFIRM_TEXT = "Prism releases that do not record their own writes can no longer write this store. Sessions that still run such a release keep reading it but can no longer change it.";
+
+// The authors whose older Prism releases wrote the store, with their email and last write, or a sentence when none did.
+function olderWritersTableHtml(listed: any) {
+  const writers = Array.isArray(listed?.writers) ? listed.writers : [];
+  const partial = listed?.complete === false ? `<p class="muted">Only the newest ${escapeHtml(String(listed.scanned))} commits were read, so older writers may be missing.</p>` : "";
+  if (!writers.length) return `<p class="muted">No Prism release that does not record its own writes wrote this store.</p>${partial}`;
+  const rows = writers.map((writer: any) => `<tr data-older-writer><th scope="row">${escapeHtml(writer.author?.name ?? "")}</th><td data-label="Email">${escapeHtml(writer.author?.email ?? "")}</td><td data-label="Last write">${escapeHtml(formatTime(writer.lastWrote))}</td></tr>`).join("");
+  return `<prism-table><table aria-label="Older Prism writers"><thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Last write</th></tr></thead><tbody>${rows}</tbody></table></prism-table>${partial}`;
+}
+
+function olderWritersHtml(listed: any) {
+  if (listed?.raised) return `<p class="muted" data-format-raised>${escapeHtml(RAISED_TEXT)}</p>`;
+  return `<p class="muted">These authors last wrote this store with a Prism release that does not record its own writes.</p>
+    ${olderWritersTableHtml(listed)}
+    <p><prism-button size="sm" data-raise-format>Stop older releases from writing…</prism-button></p>`;
+}
+
 // One status bar button names the store and, beside it, its sync state; both open the same details, so they are one control.
 // Its tone is the sync state's, and its tip says where the records live, then the sync message.
-export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syncLabel, dialog, fetchJson, takeHandChange = null, openRecord, hasArtifact, describe = (path: any) => ({ label: path, kind: "Record" }) }: { storeButton: any; storeLabel: any; syncPart: any; syncLabel: any; dialog: any; fetchJson: any; takeHandChange?: any; openRecord: any; hasArtifact: any; describe?: any }) {
+export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syncLabel, dialog, fetchJson, takeHandChange = null, raiseFormat = null, openRecord, hasArtifact, describe = (path: any) => ({ label: path, kind: "Record" }) }: { storeButton: any; storeLabel: any; syncPart: any; syncLabel: any; dialog: any; fetchJson: any; takeHandChange?: any; raiseFormat?: any; openRecord: any; hasArtifact: any; describe?: any }) {
   let store: any = null;
   let status: any = null;
   let workspace: any = null;
@@ -220,12 +241,15 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
         ${store.kind === "project" ? "" : `<section class="store-conflicts" data-hand-changes><h3>Changes made outside Prism</h3>
           <p class="muted">The next sync gives these files the branch's version unless you keep them.</p>
           <div data-hand-change-list><p class="muted">Loading…</p></div></section>`}
+        ${store.kind === "project" ? "" : `<section class="store-conflicts" data-older-writers><h3>Older Prism writers</h3>
+          <div data-older-writer-list><p class="muted">Loading…</p></div></section>`}
         ${store.kind === "project" ? "" : `<section class="store-conflicts"><h3>Saved conflicts</h3>
           <p class="muted">When two checkouts change the same record, the sync keeps the upstream version and saves the local one. Compare them to redo a lost change through an agent.</p>
           ${unsavedHtml(status, describe)}<div data-conflicts><p class="muted">Loading…</p></div></section>`}
       </div>`;
     if (!dialog.isOpen) dialog.show();
     void loadHandChanges();
+    void loadOlderWriters();
     const holder = content.querySelector("[data-conflicts]");
     if (!holder) return;
     let conflicts = [];
@@ -257,6 +281,69 @@ export function createRecordStoreStatus({ storeButton, storeLabel, syncPart, syn
         }
       });
     }
+  }
+
+  async function loadOlderWriters() {
+    const holder = content.querySelector("[data-older-writer-list]");
+    if (!holder) return;
+    let listed;
+    try { listed = await fetchJson("./api/store/writers"); } catch { holder.innerHTML = '<p class="error">The older Prism writers could not be listed.</p>'; return; }
+    holder.innerHTML = olderWritersHtml(listed);
+    holder.querySelector("[data-raise-format]")?.addEventListener("click", () => askToRaise(listed, holder));
+  }
+
+  // The question before the store's format is raised, an alert dialog whose Cancel has the focus; confirming posts the revision of the list it shows,
+  // and a list that changed meanwhile takes the place of the shown one in the same question, to be confirmed again.
+  function askToRaise(listed: any, holder: any) {
+    if (!raiseFormat) return;
+    let shown = listed;
+    const question: any = document.createElement("prism-dialog");
+    question.setAttribute("alert", "");
+    question.setAttribute("size", "sm");
+    question.setAttribute("heading", "Raise the store format?");
+    question.setAttribute("data-raise-confirm", "");
+    const sentence = document.createElement("p");
+    sentence.textContent = RAISE_CONFIRM_TEXT;
+    const changed = document.createElement("div");
+    const cancel: any = document.createElement("prism-button");
+    cancel.slot = "footer";
+    cancel.setAttribute("variant", "primary");
+    cancel.setAttribute("autofocus", "");
+    cancel.textContent = "Cancel";
+    const raise: any = document.createElement("prism-button");
+    raise.slot = "footer";
+    raise.setAttribute("variant", "danger");
+    raise.setAttribute("data-confirm-raise", "");
+    raise.textContent = "Raise the store format";
+    question.append(sentence, changed, cancel, raise);
+    let busy = false;
+    raise.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      raise.setAttribute("disabled", "");
+      const answer = await raiseFormat({ revision: shown.revision }).catch(() => null);
+      busy = false;
+      raise.removeAttribute("disabled");
+      if (answer?.ok) {
+        question.close();
+        holder.innerHTML = olderWritersHtml({ raised: true });
+        return;
+      }
+      if (answer?.body?.code === "writers_changed" && answer.body.writers) {
+        shown = answer.body.writers;
+        changed.innerHTML = `<p class="store-message is-warn">The older Prism writers changed since this list was shown. Check the new list and confirm again.</p>${olderWritersTableHtml(shown)}`;
+        return;
+      }
+      changed.innerHTML = `<p class="error">${escapeHtml(answer?.body?.message ?? "The store format could not be raised.")}</p>`;
+      if (answer?.body?.code === "already_raised") void loadOlderWriters();
+    });
+    cancel.addEventListener("click", () => question.close());
+    question.addEventListener("prism-close", (event: any) => {
+      if (event.target !== question) return;
+      queueMicrotask(() => question.remove());
+    });
+    document.body.append(question);
+    question.show();
   }
 
   async function loadConflict(details: any) {

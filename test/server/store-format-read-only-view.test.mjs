@@ -73,8 +73,8 @@ test("§19 the status bar names a read-only store and the release it needs, and 
   const details = page.locator("#store-dialog");
   assert.equal(await settled(() => details.innerText().then((text) => text.includes(MESSAGE)), true), true, "the details give the refusal message");
   assert.match(await details.innerText(), /No local changes held/);
-  // A store-format.json without a release names a newer Prism.
-  await writeFile(path.join(machine.store, "store-format.json"), `${JSON.stringify({ schemaVersion: 1, format: 2 })}\n`);
+  // A store-format.json without a release, of a format above the 2 that this release understands, names a newer Prism.
+  await writeFile(path.join(machine.store, "store-format.json"), `${JSON.stringify({ schemaVersion: 1, format: 3 })}\n`);
   delete process.env.PRISM_STORE_FORMAT;
   await page.reload();
   await waitForView(page);

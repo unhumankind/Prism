@@ -1,8 +1,8 @@
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
-import { renameWhenFree } from "./artifact-store.mjs";
-import { recordOwnWrite, withOwnWriteLock } from "./own-writes.mjs";
+import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { recordOwnWrite, withOwnWriteLock, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
 import { constants } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { pluginVersion } from "../plugin-root.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -14,7 +14,13 @@ import { parseStoreJson } from "./store-json.mjs";
  */
 export const STORE_FORMAT_FILE = "store-format.json";
 /** The store format of this release. */
-export const STORE_FORMAT = 1;
+export const STORE_FORMAT = 2;
+/**
+ * The most format that a write records by itself: format 2 shuts out the releases that record no own writes, so only a person's confirmed raise records it.
+ */
+export const MARKER_FORMAT_MAX = 1;
+/** The format that a confirmed raise records. */
+export const RAISED_FORMAT = 2;
 /** The most bytes that store-format.json holds, far above the object it records. */
 export const STORE_FORMAT_BYTES_MAX = 64 * 1024;
 /** The release that this process is, the version that both plugin manifests carry. */
@@ -246,10 +252,12 @@ export const storeFormatErrorData = (error: StoreFormatError) => ({ code: error.
 const pendingMarkers = new Map<string, { format: number; writing: Promise<void> | null }>();
 
 /** Note what a check of a store found, so a write that follows an older format's check records this process's format first, and one that follows any other check writes no marker. */
+// The marker records at most MARKER_FORMAT_MAX, so a store of that format or above takes no marker from a write.
 export function noteStoreFormat(base: string, check: FormatCheck) {
-  if (!check.lower) { pendingMarkers.delete(base); return; }
+  const format = Math.min(check.format, MARKER_FORMAT_MAX);
+  if (!check.lower || check.storeFormat === null || check.storeFormat >= format) { pendingMarkers.delete(base); return; }
   const pending = pendingMarkers.get(base);
-  if (!pending || pending.format !== check.format) pendingMarkers.set(base, { format: check.format, writing: null });
+  if (!pending || pending.format !== format) pendingMarkers.set(base, { format, writing: null });
 }
 
 /** The bytes of the store-format.json that records a format with this release. */
@@ -283,4 +291,26 @@ export async function beforeStoreWrite(base: string, { renameFile }: { renameFil
     } finally { await rm(temporary, { force: true }).catch(() => {}); }
   })().finally(() => { if (pendingMarkers.get(base) === pending) pendingMarkers.delete(base); });
   await pending.writing;
+}
+
+/**
+ * Raise the store at base to format 2 once the person confirmed the list of older writers whose revision they saw: store-format.json records format 2 with this release, as an own write,
+ * and the caller schedules the sync that shares it. It refuses, changing nothing, with store_format_newer while the store's format is one this process does not understand,
+ * already_raised while it is 2 or more, and writers_changed, carrying the current listing, while that listing's revision is not the one the person saw.
+ */
+export async function raiseStoreFormat(base: string, revision: unknown) {
+  const check = await checkStoreFormat(base);
+  if (check.refused) throw new StoreFormatError(check);
+  if (check.storeFormat! >= RAISED_FORMAT) throw Object.assign(new Error(`This record store is already of format ${check.storeFormat}, so only Prism releases that record their own writes change it.`), { code: "already_raised" });
+  const { listStoreWriters } = await import("./store-writers.mjs");
+  const marker = path.join(base, STORE_FORMAT_FILE);
+  const bytes = storeFormatText(RAISED_FORMAT);
+  await withFileLock(marker, async () => {
+    const writers = await listStoreWriters(base);
+    if (writers.revision !== revision) throw Object.assign(new Error("The older Prism writers changed since the list was shown, so the store format was not raised. Check the new list and confirm again."), { code: "writers_changed", writers });
+    pendingMarkers.delete(base);
+    await writeOwnWriteRecord(base, [{ path: STORE_FORMAT_FILE, sha256: createHash("sha256").update(bytes, "utf8").digest("hex") }]);
+    await withoutOwnWrites(() => writeAtomically(marker, bytes));
+  }, undefined, { reentrant: true });
+  return { storeFormat: RAISED_FORMAT, release: RELEASE };
 }
