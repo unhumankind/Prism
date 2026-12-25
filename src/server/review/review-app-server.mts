@@ -1081,9 +1081,10 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   // On a desktop server the app shows the window itself, with a grant of its own, and answers shown true. A presenting process that declared
   // acceptsGrant, as every plugin release of this protocol does, opens a browser only when open is true, so it is answered open false too,
   // and none of them opens a browser beside the window, also one of a release that does not know shown.
-  function withGrant(answer: any, acceptsGrant: any) {
+  // A session that starts asks only for a window to be there, so the shell is told, and leaves a window that is open at its page.
+  function withGrant(answer: any, acceptsGrant: any, { sessionStart = false } = {}) {
     if (answer.open && typeof show === "function") {
-      show(withWriteGrant(answer.url, writeSessions.issueGrant()));
+      show(withWriteGrant(answer.url, writeSessions.issueGrant()), { sessionStart });
       return { ...answer, ...(acceptsGrant ? { open: false } : {}), shown: true };
     }
     return answer.open && acceptsGrant ? { ...answer, writeGrant: writeSessions.issueGrant() } : answer;
@@ -1129,7 +1130,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
       // A session start asks only whether to open a window, and leaves tabs and other projects' notices alone.
       if (body.open === true && body.start === true) {
         await touch(project);
-        return withGrant({ url: review.reviewUrl([]), open: grantOpen(acceptsGrant), session: review.getSession() }, acceptsGrant);
+        return withGrant({ url: review.reviewUrl([]), open: grantOpen(acceptsGrant), session: review.getSession() }, acceptsGrant, { sessionStart: true });
       }
       if (body.open === true) {
         const tabs = normalizeTabs(body.tabs);

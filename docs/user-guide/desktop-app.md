@@ -162,11 +162,8 @@ Prism shows its start page for a link of any other form.
 A workspace that uses a record store has the same link on every machine that lists it, while the link of a workspace without a store works only on the machine that you made it on.
 When this machine does not list the workspace, the workspace used most recently opens with a notice that says so.
 
-A link only opens a page.
-It answers no question, changes nothing, and brings no permission to make changes, because any web page can hold one.
-So a window that opens for a link can only read: it shows the banner `This tab can only read.`, whose button **Open a tab that can make changes** gives this window the permission when you choose it.
-A window that you opened yourself, and that can make changes, still can after it shows a link's page.
-[Which tabs can make changes](review-app/settings-and-harnesses.md#which-tabs-can-make-changes) explains the permission.
+A link only opens a page: any web page can hold one, so it answers no question and changes nothing.
+The app's window can make changes on every page, also on one that a link opened, while a browser tab needs a [permission](review-app/settings-and-harnesses.md#which-tabs-can-make-changes).
 
 Installing the app registers the `prism` links for it, and removing the app removes the registration:
 
