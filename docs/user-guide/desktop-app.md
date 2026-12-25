@@ -40,6 +40,7 @@ A build that cannot finish says why on a line that starts with `desktop build:`.
 4. Open **Prism** from **Applications**.
 5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the menu bar item, and install the new `.dmg` over the old app.
 6. To remove it, turn off **Start at login** in Settings under **Desktop app**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and move **Prism** from **Applications** to the Trash.
+   macOS forgets that Prism opens [its links](#open-a-link-in-the-app) once the app is gone.
 
 The app needs macOS 13.5 or later.
 
@@ -63,7 +64,8 @@ The app needs macOS 13.5 or later.
 4. Open **Prism** from the Start menu.
 5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the tray item, and run the new installer.
 6. To remove it, turn off **Start at login** in Settings under **Desktop app**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and uninstall **Prism** under **Settings**, **Apps**, **Installed apps**.
-   The uninstaller's choice to delete the app's data removes only the app's own settings and web view data, which [What stays on disk](#what-stays-on-disk) names.
+   The uninstaller also removes the registration of [Prism's links](#open-a-link-in-the-app).
+   Its choice to delete the app's data removes only the app's own settings and web view data, which [What stays on disk](#what-stays-on-disk) names.
 
 ## Linux
 
@@ -91,6 +93,7 @@ The app needs macOS 13.5 or later.
 5. To replace it with a newer build, run `git pull`, repeat the commands of step 2 from the first `npm ci`, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism** in the tray item, and run `sudo apt-get install --reinstall ./dist/desktop/Prism-<version>-linux-x64.deb`.
    `--reinstall` matters, because a newer build often has the same version, and `apt-get` then keeps the old one without it.
 6. To remove it, turn off **Start at login** in Settings under **Desktop app**, [let your launched sessions end](#before-you-replace-or-remove-the-app), choose **Quit Prism**, and run `sudo apt-get remove prism`.
+   That also removes the registration of [Prism's links](#open-a-link-in-the-app).
 
 On GNOME, the tray item shows only with an extension such as [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/), which Ubuntu includes.
 Without the tray item, open the window by starting Prism again, and quit with **Quit Prism…** in Settings under **Desktop app**.
@@ -133,8 +136,47 @@ When Prism opens a page of its own that a browser would show in a new tab, such 
 When you log out of macOS, restart, or shut down, macOS waits until Prism has quit.
 If a launched session runs, Prism calls the log-out off and shows the same dialog, so choose **Quit Prism** there and log out again.
 
-On Linux, `prism-desktop --check` prints the app's version, the versions and paths of what it carries, and the path of its settings file, without opening a window.
+On Linux, `prism-desktop --check` prints the app's version, the versions and paths of what it carries, the path of its settings file, and the scheme of its links as `linkScheme`, without opening a window.
 On macOS, run `/Applications/Prism.app/Contents/MacOS/prism-desktop --check`.
+
+## Open a link in the app
+
+A link that starts with `prism://open/` opens its page in the app's window, wherever you choose it, such as in a chat, an email, or a terminal.
+The app starts when it does not run.
+When Prism's server has stopped by itself, the link waits until you choose **Start Prism's server**.
+
+| Link | Page |
+|---|---|
+| `prism://open/` | Prism's start page, in the workspace used most recently |
+| `prism://open/w/0123456789abcdef/` | A workspace |
+| `prism://open/w/0123456789abcdef/?artifact=roadmap` | A page of the workspace, here its roadmap |
+| `prism://open/w/0123456789abcdef/?artifact=attention&item=<item>` | One item of the workspace's Attention |
+
+Prism writes no such link itself yet, so you make one from the address that the page has in a browser, such as `http://127.0.0.1:52100/session/<key>/w/0123456789abcdef/?artifact=roadmap`:
+
+1. Replace everything before `w/` with `prism://open/`.
+2. After the `?`, keep only `artifact=…` and, in a link to an Attention item, `item=…`, each as the address writes it, and remove every other parameter, such as `scopes=…`.
+3. Remove a `#` and what follows it.
+
+Prism shows its start page for a link of any other form.
+A workspace that uses a record store has the same link on every machine that lists it, while the link of a workspace without a store works only on the machine that you made it on.
+When this machine does not list the workspace, the workspace used most recently opens with a notice that says so.
+
+A link only opens a page.
+It answers no question, changes nothing, and brings no permission to make changes, because any web page can hold one.
+So a window that opens for a link can only read: it shows the banner `This tab can only read.`, whose button **Open a tab that can make changes** gives this window the permission when you choose it.
+A window that you opened yourself, and that can make changes, still can after it shows a link's page.
+[Which tabs can make changes](review-app/settings-and-harnesses.md#which-tabs-can-make-changes) explains the permission.
+
+Installing the app registers the `prism` links for it, and removing the app removes the registration:
+
+| Platform | What registers the links | What removes the registration |
+|---|---|---|
+| macOS | The app itself, which names them in its `Info.plist` | Moving the app to the Trash and emptying it |
+| Windows | The installer, for your user only, in the registry under `HKEY_CURRENT_USER\Software\Classes\prism` | The uninstaller, unless another app has taken the links over |
+| Linux | The package, in `/usr/share/applications/Prism.desktop` | Removing the package |
+
+When another app registers the same links, your system decides which of the two opens them.
 
 ## What stays on disk
 
@@ -153,3 +195,5 @@ You can delete these folders after you remove the app; they hold no record.
 
 When you remove the app with **Start at login** still on, its login entry stays too on macOS and Linux and starts nothing: `~/Library/LaunchAgents/Prism.plist` on macOS and `~/.config/autostart/Prism.desktop` on Linux.
 On Windows, the uninstaller removes it.
+
+The registration of [Prism's links](#open-a-link-in-the-app) goes with the app on every platform.
