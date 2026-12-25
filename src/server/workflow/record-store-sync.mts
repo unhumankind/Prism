@@ -813,6 +813,7 @@ async function writeStatus(base: string, status: any) {
  * Commit the store's record changes, merge its upstream, and push, holding the store-wide sync lock.
  * A process that finds the lock held skips and schedules another sync, so a change made after the holder committed is not left behind.
  * options.commit, { message, files }, first commits only those store-relative files under that message, as a commit of its own, before the sync commits this machine's other changes.
+ * options.takeBranch, the full ref of a branch on origin, only moves a clone that holds no commit onto that branch, as takeRemoteBranch does, and commits and pushes nothing.
  * Options let tests act between steps: beforeApply runs while the working-tree marker is held, beforePush before each push;
  * whileLocked(status) runs after the sync, while the lock is still held, and must not throw.
  */
@@ -1960,8 +1961,15 @@ async function alignWithUpstream(base: string, author: any, head: any, theirs: a
   await moveBranch(base, commit, head, "prism: sync records");
 }
 
+// The name of the branch that a store is on, or "" when it is on none. It is read from the branch's full ref,
+// since Git shortens it to heads/<name> where a tag has the same name, which would then name another branch.
+async function branchOf(base: string) {
+  const ref = (await git(base, ["symbolic-ref", "--quiet", "HEAD"])).text;
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
+}
+
 async function upstreamOf(base: string) {
-  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  const branch = await branchOf(base);
   if (!branch) return null;
   const remote = (await git(base, ["config", `branch.${branch}.remote`])).text;
   const merge = (await git(base, ["config", `branch.${branch}.merge`])).text;
@@ -2255,7 +2263,7 @@ async function previewBranchRefusal(base: string) {
   const form = previewBranchForm(channel.pullRequest);
   const refuse = (found: string) => ({ state: "preview_branch_required", message: `This Prism is a preview, which syncs a store clone only on its branch ${form}, and ${found}, so nothing was committed, fetched, merged, or pushed; the records written stay on disk.` });
   if (channel.pullRequest === null) return refuse(`its ${CHANNEL_FILE} cannot be read`);
-  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  const branch = await branchOf(base);
   if (!branch) return refuse("the clone is on no branch");
   if (!previewBranchPattern(channel.pullRequest).test(branch)) return refuse(`the clone is on the branch ${branch}`);
   // The branch syncs to itself alone, so a clone that tracks another branch would merge or push the stable branch.
@@ -2280,6 +2288,10 @@ async function sync(base: string, options: any) {
   // The files that adopting the clone wrote back before any write of this process are named by this sync, the first since.
   if (adoptionRestored.has(base)) { run.restored = adoptionRestored.get(base); adoptionRestored.delete(base); }
   const report = (status: any) => writeStatus(base, restoredIn(withheldIn({ ...status, conflicts: [...conflicts, ...(status.conflicts ?? [])] }, run.withheld), run.restored, run.unapplied));
+  if (options.takeBranch !== undefined) {
+    const taken = await takeRemoteBranch(base, options.takeBranch, options, run, conflicts);
+    return report({ ...taken, conflicts: [] });
+  }
   const checked = await checkedTip(base);
   const started = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   // A sync stopped at the bound on a store tree's files takes off the commits it made of this machine's changes, if any, so the branch, the index,
@@ -2549,13 +2561,78 @@ function withheldIn(status: any, withheld: any) {
   return { ...value, withheld: [...withheld].map(([file, reason]) => ({ path: file, reason })), message: [value.message, note].filter(Boolean).join(" ") };
 }
 
+/** Whether a clone has any branch of its own, or null when Git cannot tell; a clone whose HEAD names no commit can still hold commits on another branch. */
+export async function holdsLocalBranch(base: string) {
+  const branches = await git(base, ["for-each-ref", "--count=1", "--format=%(refname)", "refs/heads"]);
+  return branches.ok ? Boolean(branches.text) : null;
+}
+
+/**
+ * Move a clone that holds no commit onto origin's branch ref, such as refs/heads/main, as a clone made now would hold it, and commit nothing:
+ * each store file on disk that differs from the branch's is saved as a conflict's local version is, and the clone ends at the branch's tip with the branch's files.
+ * A store format newer than this process understands is taken too, as a clone made now takes it, since nothing of this machine merges with it.
+ * It answers the status to report. In any state other than ok or conflicts the clone holds no commit still, on the branch it was on.
+ */
+async function takeRemoteBranch(base: string, ref: string, options: any, run: any, conflicts: any[]): Promise<any> {
+  if (!ref.startsWith("refs/heads/")) return { state: "merge_failed", message: "The store's clone is on no branch, so it was left as it was." };
+  const name = ref.slice("refs/heads/".length);
+  if (await headOf(base) !== null || await holdsLocalBranch(base) !== false) return { state: "merge_failed", message: "The store's clone holds commits of its own, so it was left as it was." };
+  const fetched = await fetchRemote(base, "origin");
+  if (!fetched.ok) return { state: "fetch_failed", message: fetched.stderr };
+  lastFetch.set(base, Date.now());
+  const theirs = await git(base, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${name}`]);
+  if (!theirs.ok) return { state: "merge_failed", message: `The remote holds no branch ${name}, so the store was left as it was.` };
+  await refuseUnsafeTree(base, theirs.text);
+  const upstream = (await partition(await treeFiles(base, theirs.text))).shared;
+  const own = (await required(base, ["symbolic-ref", "HEAD"])).text;
+  for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
+    const local = await filesToReplace(base, run);
+    if (!local) continue;
+    const copies = [...local].filter(([file, entry]) => upstream.get(file)?.object !== entry.object);
+    let applied = false;
+    // The replacement moves the branch that HEAD names, so HEAD names the remote's branch meanwhile, and its own again where nothing moved.
+    await required(base, ["symbolic-ref", "HEAD", ref]);
+    try {
+      const replaced = await replaceFiles(base, run, { from: null, diskTree: local, to: theirs.text, copies }, options);
+      conflicts.push(...replaced.conflicts);
+      applied = replaced.applied;
+    } finally {
+      if (!applied) await required(base, ["symbolic-ref", "HEAD", own]);
+    }
+    if (!applied) continue;
+    await required(base, ["config", "--replace-all", `branch.${name}.remote`, "origin"]);
+    await required(base, ["config", "--replace-all", `branch.${name}.merge`, ref]);
+    return settled(conflicts);
+  }
+  return { state: "merge_failed", message: "Its files changed or stayed locked while the remote's branch was applied." };
+}
+
+// The store files on disk of a clone that holds no commit, as Map(path, entry), or null while an update holds the artifact lock.
+// A file above its kind's bound is never read: run.heldBack names it by the file it is on disk, so replacing it moves it into the saved copies.
+async function filesToReplace(base: string, run: any): Promise<Map<string, any> | null> {
+  run.withheld = new Map();
+  run.heldBack = new Map();
+  const oversized = new Map();
+  const files: any = await withFileLock(path.join(base, ARTIFACTS), () => localFiles(base, new Map(), run.withheld, oversized), undefined, { timeoutMs: SETTINGS.applyLockMs })
+    .catch((error) => { if (error.code !== "lock_timeout") throw error; return null; });
+  if (!files) return null;
+  for (const file of oversized.keys()) {
+    const disk = await lstat(path.join(base, ...file.split("/")), { bigint: true }).catch(() => null);
+    if (!disk?.isFile()) continue;
+    const entry = { mode: "100644", object: null, disk: diskIdentity(disk) };
+    run.heldBack.set(file, entry);
+    files.set(file, entry);
+  }
+  return files;
+}
+
 /**
  * Give a managed clone's branch its upstream on origin: adopt the branch another machine pushed first, or push this one with its upstream set.
  * A clone of an empty remote has no upstream until then, so its first sync publishes it instead of reporting no_upstream.
  * Returns { upstream } to continue the sync, or { status } to report.
  */
 async function publishBranch(base: string, author: any, options: any, run: any, conflicts: any) {
-  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  const branch = await branchOf(base);
   if (!branch || !(await git(base, ["config", "--local", "--get", "remote.origin.url"])).ok) return { upstream: null };
   const fetched = await fetchRemote(base, "origin");
   if (!fetched.ok) return { status: { state: "fetch_failed", message: fetched.stderr } };
