@@ -214,6 +214,7 @@ PRISM_REQUIRE_BROWSER=1 npm test
 Agents follow the [`ci-workflows`](.agents/skills/ci-workflows/SKILL.md) skill before renaming or changing workflows under `.github/workflows/`, and people follow the same conventions.
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
+That limit counts files, so a test file never checks pages in several browsers at once; split a long check into files instead, as the layout check is.
 `scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, desktop, static-check, and smoke job passed.
 CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest `CI` run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.

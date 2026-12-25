@@ -467,7 +467,7 @@ async function startDemo(parent) {
   const { startStandaloneReview } = await import(pathToFileURL(path.join(ROOT, "dist/server/review/review-server-pool.mjs")).href);
   const env = { ...process.env, PRISM_REVIEW_APP_DIR: appDirectory, PLUGIN_DATA: dataDir };
   delete env.PRISM_REVIEW_APP;
-  const review = await startStandaloneReview({ projectRoot, env, openBrowser: async () => false });
+  const review = await startStandaloneReview({ projectRoot, env, openBrowser: async () => false, app: { startTimeoutMs: 30000 } });
   const url = new URL(review.url);
   url.search = "";
   return {

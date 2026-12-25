@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
-import { contrastFailures, demoProject, launch, movingElements, openPage, reviewUrl, ROOT, serveProject, settle, skip, stateFileNames, useAppDirectory, waitForView, writeClaim } from "./fixtures/kit-browser.mjs";
-import { removeLast } from "./fixtures/teardown.mjs";
+import { contrastFailures, demoProject, launch, movingElements, openPage, reviewUrl, serveProject, settle, skip, stateFileNames, useAppDirectory, waitForView, writeClaim } from "./fixtures/kit-browser.mjs";
+import { LAYOUT_CHECK_MS, layoutCheckPart } from "./fixtures/layout-check.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/review-app-ui-kit.md §5, §8, §11, §13.
@@ -14,38 +9,15 @@ import { repainted, settled } from "./fixtures/wait.mjs";
 // Feature: docs/Features/F-review-app-ui-kit.feature.
 // The whole review page, on the kit, passes the layout check and follows density and reduced motion.
 
-const run = promisify(execFile);
 const choose = (base, body) => fetch(`${base}/api/preferences`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-// The check runs in two parts side by side, each over half of the pages, since a lone check spends much of its time waiting for pages to settle.
-// More parts finish sooner but load the runner enough to slow the browser tests that run beside them past their own bounds.
-// Together they take about three minutes on a Linux runner and up to twice that on Windows.
-// The dark theme changes only colors, which the tokens test holds, so the light theme's layout is the dark theme's too, and the contrast tests check the dark colors.
-const LAYOUT_CHECK_PARTS = 2;
-const LAYOUT_CHECK_MS = process.platform === "win32" ? 890000 : 590000;
-// The status bar shows the index item, which the check opens as the index panel, only on a platform with a published native runtime.
-// The check's review servers read a manifest that publishes one for this platform whose bundle nothing can download, so the item shows
-// "Not indexed" as on a supported machine without an index, and no build or download starts.
-async function publishedManifest(context) {
-  const folder = await mkdtemp(path.join(os.tmpdir(), "prism-layout-manifest-"));
-  removeLast(context, folder);
-  const manifest = JSON.parse(await readFile(path.join(ROOT, "test/server/fixtures/native-manifest-unavailable.json"), "utf8"));
-  manifest.bundles[`${process.platform}-${process.arch}`] = { url: "https://127.0.0.1:9/prism-native-unavailable.tar.gz", bytes: 1, sha256: "0".repeat(64), unpackedBytes: 1 };
-  const file = path.join(folder, "native-manifest.json");
-  await writeFile(file, JSON.stringify(manifest));
-  return file;
-}
-
-test("clause 62: the layout check passes every page, overlay, and the catalog at a phone and a laptop width in the light theme", { skip, timeout: LAYOUT_CHECK_MS + 10000 }, async (context) => {
-  const env = { ...process.env, PRISM_NATIVE_ASSET_MANIFEST: await publishedManifest(context) };
-  const parts = await Promise.all(Array.from({ length: LAYOUT_CHECK_PARTS }, (_, index) => run(process.execPath, [path.join(ROOT, "scripts/review-demo/layout-check.mjs"), "--viewports", "phone,laptop", "--themes", "light", "--part", `${index + 1}/${LAYOUT_CHECK_PARTS}`], { env, maxBuffer: 16 * 1024 * 1024, timeout: LAYOUT_CHECK_MS }).catch((error) => error)));
-  for (const [index, result] of parts.entries()) {
-    const part = `part ${index + 1} of ${LAYOUT_CHECK_PARTS}`;
-    assert.equal(result.signal ?? null, null, `the layout check's ${part} finished within ${LAYOUT_CHECK_MS} ms`);
-    assert.equal(result.code ?? 0, 0, `the layout check's ${part} reports:\n${result.stdout}`);
-    assert.match(result.stdout, /^[1-9]\d* page checks, \d+ catalog checks, 0 distinct findings/m, `the layout check's ${part} checked pages and found nothing`);
+// The first half of the layout check's pages, with the catalog; review-layout-pages-browser.test.mjs checks the other half in a file of its own.
+test("clause 62: the layout check passes every page, overlay, and the catalog at a phone and a laptop width in the light theme", { skip, timeout: LAYOUT_CHECK_MS }, async (context) => {
+  for (const { viewport, signal, code, stdout } of await layoutCheckPart(context, 1)) {
+    assert.equal(signal, null, `the layout check at the ${viewport} width finished in time`);
+    assert.equal(code, 0, `the layout check at the ${viewport} width reports:\n${stdout}`);
+    assert.match(stdout, /^[1-9]\d* page checks, 1 catalog checks, 0 distinct findings/m, `the layout check checked pages and the catalog at the ${viewport} width and found nothing`);
   }
-  assert.match(parts[0].stdout, /, 2 catalog checks,/, "the first part checks the catalog at each viewport");
 });
 
 const PAGES = ["attention", "roadmap", "initiative:retry-hardening", "slice:retry-hardening/timeout-retries", "requirements", "decisions", "glossary", "docs/retry.md", "src/retry/strategy.ts", "config/retry.json", "docs/plans/retry-hardening/timeout-retries/timeout-retries.puml"];
@@ -158,7 +130,8 @@ test("clauses 9, 21, 24: comfortable density makes every kit control of the page
     await choose(base, { density });
     const page = await openPage(browser, reviewUrl(base, "slice:retry-hardening/timeout-retries"));
     await waitForView(page);
-    // A control that a later load adds, such as a sidebar row, is counted only once two readings a repaint apart list the same controls.
+    // A control that a later load adds, such as a sidebar row, is counted only once two readings a repaint apart list the same controls,
+    // and only once the Inbox tab shows its count, which the page reads by a request of its own after it has drawn the tabs.
     const measure = () => page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
       const sizes = ["--prism-control-height", "--prism-control-height-sm", "--prism-row-height", "--prism-subtab-height"].map((name) => Math.round(parseFloat(root.getPropertyValue(name))));
@@ -175,7 +148,7 @@ test("clauses 9, 21, 24: comfortable density makes every kit control of the page
       const before = await measure();
       await repainted(page);
       return [before, await measure()];
-    }, ([before, after]) => tags(before) === tags(after)))[1];
+    }, ([before, after]) => tags(before) === tags(after) && after.some((item) => /^Inbox \d+$/.test(item.label))))[1];
     await page.context().close();
   }
   assert.ok(heights.compact.length >= 3, "the page shows kit controls");

@@ -103,7 +103,7 @@ try {
   for (const project of projects) {
     const env = { ...process.env, PRISM_REVIEW_APP_DIR: appDirectory, PLUGIN_DATA: project.data };
     delete env.PRISM_REVIEW_APP;
-    const review = await startStandaloneReview({ projectRoot: project.root, env, openBrowser: async () => false });
+    const review = await startStandaloneReview({ projectRoot: project.root, env, openBrowser: async () => false, app: { startTimeoutMs: 30000 } });
     held.push(review.held);
     project.url = new URL(review.url);
     project.url.search = "";
