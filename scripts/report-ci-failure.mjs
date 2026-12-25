@@ -40,7 +40,7 @@ export function failureReport({ run, jobs }) {
   const sections = reported.filter(({ lines }) => lines.length).map(({ job, lines }) => `### [${job.name}](${job.html_url})\n\n\`\`\`\n${lines.join("\n")}\n\`\`\``);
   const silent = reported.filter(({ lines }) => !lines.length).map(({ job }) => `[${job.name}](${job.html_url})`);
   return [
-    `CI failed on main at ${run.head_sha.slice(0, 7)} (${run.head_commit?.message?.split("\n")[0] ?? "no message"}), run [${run.run_number}](${run.html_url}), attempt ${run.run_attempt}.`,
+    `${run.name} failed on main at ${run.head_sha.slice(0, 7)} (${run.head_commit?.message?.split("\n")[0] ?? "no message"}), run [${run.run_number}](${run.html_url}), attempt ${run.run_attempt}.`,
     ...sections,
     ...(silent.length ? [`Also failed, with no failed test or error line in the log: ${silent.join(", ")}.`] : [])
   ].join("\n\n");
