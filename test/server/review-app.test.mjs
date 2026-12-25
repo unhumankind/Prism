@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
-import { pause } from "./fixtures/wait.mjs";
+import { presentReview } from "./fixtures/shared-review.mjs";
+import { pause, settled } from "./fixtures/wait.mjs";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { chmod, chown, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
@@ -666,9 +667,13 @@ test("an MCP server lists its project in the app from start until it exits", asy
   // No initialize request and no tool call: registration rides on the host naming the project at start.
   // Two process starts under a loaded test run can take a while, so the bounds are generous; a pass returns as soon as the state holds.
   await eventually(async () => (await listed())?.live === true, 30000);
-  const discovery = await readDiscovery(directory);
-  const page = JSON.parse((await request(`http://127.0.0.1:${discovery.port}/session/${discovery.viewerToken}/api/workspaces`)).body);
-  assert.equal(page.workspaces.find((entry) => entry.checkouts.includes(root))?.live, true, "the review page lists the project's workspace before any tool call");
+  // The app lists a project as registered from its lease on, and places it in a workspace a moment later, once it has read which one.
+  const onPage = async () => {
+    const discovery = await readDiscovery(directory);
+    const page = JSON.parse((await request(`http://127.0.0.1:${discovery.port}/session/${discovery.viewerToken}/api/workspaces`)).body);
+    return page.workspaces.find((entry) => entry.checkouts.includes(root))?.live;
+  };
+  assert.equal(await settled(onPage, true), true, "the review page lists the project's workspace before any tool call");
   child.stdin.end();
   await new Promise((resolve) => child.once("exit", resolve));
   await eventually(async () => (await listed())?.live === false, 30000);
@@ -1024,18 +1029,11 @@ test("a session on the shared app is not marked private", async (context) => {
   assert.equal(index.privateServer, undefined);
 });
 
-// A standalone review whose held server, if any, closes with the test.
-async function standalone(context, options) {
-  const result = await startStandaloneReview(options);
-  defer(context, () => result.held?.close());
-  return result;
-}
-
 test("prism review presents through the shared app, opens the browser, and holds no server", async (context) => {
   const directory = await appDirectory(context);
   const root = await project(context, "command");
   const opened = [];
-  const result = await standalone(context, { projectRoot: root, artifactPath: "docs/command.md", env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } });
+  const result = await presentReview(context, { projectRoot: root, artifactPath: "docs/command.md", env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } });
   assert.equal(result.held, null, "the command returns instead of serving the review");
   assert.equal(result.opened, true);
   assert.deepEqual(opened.map(withoutGrant), [result.url]);
@@ -1053,10 +1051,10 @@ test("prism review opens no browser while a review tab is connected", async (con
   const other = await project(context, "other");
   const opened = [];
   const options = { env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } };
-  const first = await standalone(context, { ...options, projectRoot: shown });
+  const first = await presentReview(context, { ...options, projectRoot: shown });
   const events = await viewerEvents(context, first.url, await writeToken(opened[0]));
   await eventually(() => events.some((event) => event.name === "session"));
-  const second = await standalone(context, { ...options, projectRoot: other });
+  const second = await presentReview(context, { ...options, projectRoot: other });
   assert.equal(second.opened, false);
   assert.equal(second.held, null);
   assert.equal(opened.length, 1, "only the first command opened a browser");
@@ -1084,7 +1082,7 @@ test("prism review serves the review itself when the app is off or cannot start"
   removeLast(context, path.dirname(blocked));
   const root = await project(context, "standalone");
   for (const env of [{ PRISM_REVIEW_APP: "off", PRISM_REVIEW_APP_DIR: directory }, { PRISM_REVIEW_APP_DIR: blocked }]) {
-    const result = await standalone(context, { projectRoot: root, env, openBrowser: () => true });
+    const result = await presentReview(context, { projectRoot: root, env, openBrowser: () => true });
     assert.ok(result.held, "the command keeps its own server running");
     const url = new URL(result.url);
     assert.ok(!url.pathname.includes("/w/"), "the review comes from a single-project session server");
@@ -1131,9 +1129,9 @@ test("the app serves each project's evidence from the store its sessions report,
   const review = await pool(context, { app: { directory, evidenceDirectory: storeDirectory } }).get(root, "task");
   assert.equal(await evidenceAt(await review.reviewUrl([])), root, "the page reads the session's store, not the app's own");
   const options = { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: () => true };
-  assert.equal(await evidenceAt((await standalone(context, options)).url), root, "a command without host data keeps the reported store");
+  assert.equal(await evidenceAt((await presentReview(context, options)).url), root, "a command without host data keeps the reported store");
   await shutdownApp(directory);
-  assert.equal(await evidenceAt((await standalone(context, options)).url), root, "a restarted app keeps the reported store");
+  assert.equal(await evidenceAt((await presentReview(context, options)).url), root, "a restarted app keeps the reported store");
   const discovery = await readDiscovery(directory);
   const lease = randomBytes(8).toString("hex");
   assert.equal((await control(discovery, `projects/${lease}`, { method: "PUT", body: { projectRoot: root, evidenceDirectory: "relative/store" } })).status, 400);
@@ -1156,7 +1154,7 @@ test("the app shows a build that a session reports from its own index storage, a
   const listing = JSON.parse((await request(new URL("api/projects", url))).body);
   assert.equal(listing.projects.find((entry) => entry.projectRoot === root).indexing, "preparing");
   await shutdownApp(directory);
-  const restarted = (await standalone(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: () => true })).url;
+  const restarted = (await presentReview(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: () => true })).url;
   assert.equal((await indexing(restarted)).state, "preparing", "a restarted app keeps the reported index storage");
   const discovery = await readDiscovery(directory);
   const lease = randomBytes(8).toString("hex");
@@ -1174,7 +1172,7 @@ test("the app reads a project's evidence from every store that sessions of diffe
     evidence.push({ storeDirectory, id, host });
   }
   for (const { storeDirectory } of evidence) await pool(context, { app: { directory, evidenceDirectory: storeDirectory } }).get(root, "task");
-  const url = (await standalone(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: () => true })).url;
+  const url = (await presentReview(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: () => true })).url;
   for (const { id, host } of evidence) {
     const response = await request(new URL(`api/evidence?id=${id}`, url));
     assert.equal(response.status, 200, `the ${host} session's evidence stays readable`);
@@ -1194,7 +1192,7 @@ test("a gate answer from the app writes the state record without touching any ev
     stores.push(storeDirectory);
   }
   const opened = [];
-  const url = (await standalone(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (address) => { opened.push(address); return true; } })).url;
+  const url = (await presentReview(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (address) => { opened.push(address); return true; } })).url;
   const write = { "X-Prism-Write": await writeToken(opened[0]) };
   const target = "gate:work/gate-00000000";
   const listed = await request(new URL(`api/actions?target=${encodeURIComponent(target)}`, url));

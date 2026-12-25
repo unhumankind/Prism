@@ -7,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { startReviewApp } from "../../dist/server/review/review-app-server.mjs";
-import { startStandaloneReview } from "../../dist/server/review/review-server-pool.mjs";
 import { actionOf, apply, listing, writeHeaders } from "./fixtures/review-actions.mjs";
+import { presentReview } from "./fixtures/shared-review.mjs";
 import { checkout, git, isolateGit, ok, requirementFile, server, version, workspace } from "./fixtures/workspace-artifacts.mjs";
 
 // An applied note reaches the open tabs of every other checkout that sees its artifact, and no checkout reads the comments of the store's other artifacts to deliver it,
@@ -71,9 +71,9 @@ test("one note with another checkout's tab open opens no comment of another arti
   const opened = [];
   const openBrowser = (url) => { opened.push(url); return true; };
   const baseOf = (url) => /^(.*\/[pw]\/[0-9a-f]{16})/.exec(new URL(url).href)[1];
-  const apiBase = baseOf((await startStandaloneReview({ projectRoot: api, env, openBrowser })).url);
+  const apiBase = baseOf((await presentReview(context, { projectRoot: api, env, openBrowser })).url);
   const headers = await writeHeaders(apiBase, opened.at(-1));
-  const webBase = baseOf((await startStandaloneReview({ projectRoot: web, env, openBrowser })).url);
+  const webBase = baseOf((await presentReview(context, { projectRoot: web, env, openBrowser })).url);
   const onWeb = viewerEvents(context, `${webBase}/api/events`, "action");
   await new Promise((resolve) => setTimeout(resolve, 300));
   const target = `artifact:workspace:docs/${location(0)}`;

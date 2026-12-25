@@ -58,6 +58,7 @@ export const UI_SWEEP_FILES = Object.freeze([
   "desktop-mockup-compare.test.mjs",
   "review-kit-everywhere-browser.test.mjs",
   "review-layout-check.test.mjs",
+  "review-layout-pages-browser.test.mjs",
   "review-places-compare-marks.test.mjs",
   "review-places-compare.test.mjs"
 ]);

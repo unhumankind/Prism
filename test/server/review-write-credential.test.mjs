@@ -10,11 +10,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isolatedEnv } from "./fixtures/isolated-env.mjs";
 import { INITIATIVE, actionOf, actionProject, apply, listing, post, startActionReview, writeHeaders } from "./fixtures/review-actions.mjs";
+import { presentReview } from "./fixtures/shared-review.mjs";
 
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-write-data-")));
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
-const { createReviewServerPool, startStandaloneReview } = await import("../../dist/server/review/review-server-pool.mjs");
+const { createReviewServerPool } = await import("../../dist/server/review/review-server-pool.mjs");
 const { readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
@@ -157,8 +158,7 @@ test("the shared app grants a write session through the presenting process and r
   const directory = await appDirectory(context);
   const { root } = await actionProject(context);
   const opened = [];
-  const result = await startStandaloneReview({ projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } });
-  context.after(() => result.held?.close());
+  const result = await presentReview(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } });
   assert.equal(result.held, null, "the shared app serves the review");
   assert.equal(grantOf(result.url), null, "prism review prints no grant");
   const grant = grantOf(opened.at(-1));
@@ -188,9 +188,9 @@ test("a write session of the shared app works on the page of every checkout it s
   const { root: other } = await actionProject(context);
   const opened = [];
   const openBrowser = (url) => { opened.push(url); return true; };
-  const first = await startStandaloneReview({ projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser });
+  const first = await presentReview(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser });
   const headers = await writeHeaders(projectBase(first.url), opened.at(-1));
-  const second = await startStandaloneReview({ projectRoot: other, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser });
+  const second = await presentReview(context, { projectRoot: other, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser });
   const otherBase = projectBase(second.url);
   assert.notEqual(otherBase, projectBase(first.url));
   const listed = await listing(otherBase, target, headers);
@@ -203,7 +203,7 @@ test("a write session survives a handoff of the shared app and ends with a cold 
   const directory = await appDirectory(context);
   const { root } = await actionProject(context);
   const opened = [];
-  const result = await startStandaloneReview({ projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } });
+  const result = await presentReview(context, { projectRoot: root, env: { PRISM_REVIEW_APP_DIR: directory }, openBrowser: (url) => { opened.push(url); return true; } });
   const base = projectBase(result.url);
   const headers = await writeHeaders(base, opened.at(-1));
   assert.equal((await continuation(base, headers)).status, 200);
