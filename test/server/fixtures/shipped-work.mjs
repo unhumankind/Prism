@@ -78,26 +78,36 @@ export async function writeClaim(root, initiative, slug, activity = "implementat
 export async function mcp(context, root) {
   const data = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-shipped-data-")));
   const child = spawn(process.execPath, [SERVER], { cwd: root, env: isolatedEnv({ PRISM_REVIEW_APP: "off", PRISM_NATIVE_ASSET_MANIFEST: MANIFEST, PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: root }), stdio: ["pipe", "pipe", "pipe"] });
-  child.stderr.resume();
+  let errors = "";
+  child.stderr.on("data", (chunk) => { errors = `${errors}${chunk}`.slice(-4000); });
   const waiting = new Map();
   let next = 0;
   readline.createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
     if (message.id !== undefined && waiting.has(message.id)) {
-      waiting.get(message.id)(message);
+      waiting.get(message.id).resolve(message);
       waiting.delete(message.id);
     }
   });
+  // A server that ended answers nothing more, so the calls that still wait fail with what it wrote rather than hold the test until its file times out.
+  let ended = null;
+  child.once("close", (code, signal) => {
+    ended = new Error(`The Prism server exited ${signal ? `on ${signal}` : `with code ${code}`}:\n${errors}`);
+    for (const { reject } of waiting.values()) reject(ended);
+    waiting.clear();
+  });
+  child.stdin.on("error", () => {});
   defer(context, async () => {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       child.stdin.end();
       await new Promise((resolve) => child.once("exit", resolve));
     }
     await rm(data, { recursive: true, force: true });
   });
-  const rpc = (method, params) => new Promise((resolve) => {
+  const rpc = (method, params) => new Promise((resolve, reject) => {
+    if (ended) { reject(ended); return; }
     const id = ++next;
-    waiting.set(id, resolve);
+    waiting.set(id, { resolve, reject });
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   });
   await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "shipped-work-test", version: "1" } });

@@ -180,15 +180,20 @@ test("FIFO tickets dequeue strictly oldest-first under concurrency and prune exp
     now: baseNow + 5
   });
 
-  // Concurrent claims for identical args must each get a distinct ticket once.
-  const [firstClaim, secondClaim, thirdClaim] = await Promise.all([
-    claimAntigravityCallTicket({ toolName: "get_initiative", args: { a: 1, b: 2 }, callDirectory: calls, now: baseNow + 100 }),
-    claimAntigravityCallTicket({ toolName: "get_initiative", args: { a: 1, b: 2 }, callDirectory: calls, now: baseNow + 100 }),
-    claimAntigravityCallTicket({ toolName: "get_initiative", args: { a: 1, b: 2 }, callDirectory: calls, now: baseNow + 100 })
-  ]);
-  const claimedIds = [firstClaim?.conversationId, secondClaim?.conversationId].filter(Boolean).sort();
-  assert.deepEqual(claimedIds, ["conv-first", "conv-second"]);
+  // Concurrent claims for identical args take the tickets in the order they were made, each ticket once, and a claim past the last gets none.
+  const claim = () => claimAntigravityCallTicket({ toolName: "get_initiative", args: { a: 1, b: 2 }, callDirectory: calls, now: baseNow + 100 });
+  const [firstClaim, secondClaim, thirdClaim] = await Promise.all([claim(), claim(), claim()]);
+  assert.equal(firstClaim?.conversationId, "conv-first");
+  assert.equal(secondClaim?.conversationId, "conv-second");
   assert.equal(thirdClaim, null);
+
+  // Many claims at once, so claims that race each other for the files show up here on any machine.
+  const many = Array.from({ length: 30 }, (_, index) => `conv-${index}`);
+  for (const [index, conversationId] of many.entries()) {
+    await issueAntigravityCallTicket({ conversationId, toolName: "get_initiative", args: { a: 1, b: 2 }, callDirectory: calls, linkDirectory: links, now: baseNow + index });
+  }
+  const claims = await Promise.all([...many, null].map(claim));
+  assert.deepEqual(claims.map((ticket) => ticket?.conversationId ?? null), [...many, null]);
 
   // Sequential FIFO check: oldest first.
   await issueAntigravityCallTicket({ conversationId: "oldest", toolName: "ping", args: {}, callDirectory: calls, linkDirectory: links, now: baseNow + 1000 });

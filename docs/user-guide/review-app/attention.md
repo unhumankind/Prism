@@ -37,6 +37,7 @@ See [Answering in the browser and tool timeouts](../reference/upgrading.md#answe
 
 While a question waits, the tab title starts with the number of waiting questions and the tab icon shows a dot, so a background tab shows it too.
 Choose "Notify me about new questions" under Settings › Appearance › Notifications to also get a desktop notification when a question arrives while the page is in the background.
+On a server that the Prism desktop app started, that row offers no button, because the desktop app notifies you when a question waits while no Prism window is in front.
 The browser keeps that permission per review app address, and a restarted review app uses a new address, so it can ask again.
 In Claude Code a waiting agent resumes on its own shortly after your answer.
 When you resume a session with open questions, Prism lists the ones that session asked for the agent with your first message, and the agent waits on them again, so later browser answers still resume it on its own.
@@ -134,16 +135,14 @@ A teammate's question offers no **Goes to**: your answer is only recorded, the c
 ## Taken answers, earlier questions, and teammate answers
 
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
-A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
+A question you answer stays at the same place in the Attention inbox with a loading spinner until a session takes the answer, unless its continuation fails, which keeps it in **Needs your answer** with **Try again**.
 
-Once a session takes your answer, Prism closes the question and records which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a read of the answer by the session that a continuation woke, resumed, or started.
-A continuation alone takes nothing, so an answer that woke, resumed, or started a session keeps its spinner under **Answered** until that session reads it, and its **Taken by** group then says, for example, `Prism resumed the session that asked, and it read the answer.`
-Its row under **Answered** then reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
+Once a session takes your answer, Prism closes the question, removes it from the Open Attention inbox, and moves it to **Answered & closed** in the sidebar with which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a read of the answer by the session that a continuation woke, resumed, or started.
+Its row under **Answered in the last 7 days** reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
 An agent that tries to close such a question again changes nothing, and a session that later waits on it gets your answer at once.
-An answer stays under **Answered** for 7 days.
-An answer older than 7 days that no session is known to have taken moves to **Not taken**, after **Answered**, with a warning on its card, unless its continuation failed, which keeps it in **Needs you**, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
+An answer older than 7 days that no session is known to have taken moves to **Not taken** inside **Answered & closed**, with a warning on its card, unless its continuation failed, which keeps it in **Needs your answer**, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
 Withdrawing it closes the question and keeps your answer, starts no session, and a session that later waits on it learns that you withdrew it.
-A taken answer older than 7 days moves to **Earlier questions**.
+Closed questions older than 7 days live in the collapsed **Earlier closed** disclosure inside **Answered & closed**, and unanswered questions left behind on shipped initiatives live in the collapsed **Shipped** disclosure there.
 
 The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
 When the target's way does not apply there, the continuation fails with why and nothing else starts, whichever computer sent the answer.
@@ -159,14 +158,24 @@ A target on this computer continues the work here, after the same claim, and a t
 **Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, with `A session already took this answer.` once a session took the answer, once the work continued, while another computer continues it, and when no target is available, each with why.
 
 A teammate's answer starts nothing by itself on any computer.
-When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
+When a teammate answers your question, the answer waits under **Needs your answer** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question stays in place until a session takes it.
 Which computer continued an answer, how, and how far it got is a shared record beside the question that names the answer's history entry and holds no session id, launch, choice, or note, and each continuation that starts, sends, or fails is in the initiative's history as `gate.continue`.
-An answered requirement or ADR approval whose asking session Prism recorded, or whose answer continued its work, stays under Answered, or under **Needs you** while its continuation failed, with its answer, so you can continue its work, until a newer approval of the same file is asked or for 7 days.
+An answered requirement or ADR approval whose asking session Prism recorded, or whose answer continued its work, stays in place until taken or for 7 days, or under **Needs your answer** while its continuation failed, until a newer approval of the same file is asked.
 
-## Filtering Attention and format findings
+## Grouping Attention, team addressing, and format findings
 
-Under **Needs you**, after the permission requests, the questions, each group of a format migration run that asks you, and each group of a failed or partly applied format migration run list together, newest first by when each was asked or failed, and the problems and notes without a time follow them.
-Attention also lists blocked slices, open findings, failed verifications, and active work.
+The main Attention inbox shows only open items that need attention, while active workers and slice claims live on **Agents**.
+Use the **Group by** control at the top of the list to switch between **Actionability** (default: **Needs your answer**, **Problems & blockers**, and **Ready & FYI**), **Work** (by initiative, plus **Workspace**), **Kind** (**Permissions**, **Approvals**, **Decisions & reviews**, **Action needed**, **Blockers & failures**, **Review findings**, and **Problems & formats**), **Person** (**For you**, **Anyone**, and one group per teammate), and **Newest first** (flat chronological list).
+Prism remembers your grouping choice in your preferences.
+Each initiative and slice page also opens the same inbox filtered to that work item in its **Inbox** tab, the first tab in the strip, with an accent count badge when questions or permissions wait on you or **Anyone**.
+A parent slice's **Inbox** tab includes items from its descendant slices and adds a **Slice** grouping option, and emerging, envisioned, closed, or invalid initiative pages offer **Inbox** beside **Overview**.
+An **Open** / **Answered & closed** switch inside the tab shows resolved history for that work item alongside its open items.
+
+Each question records who started the asking session from Git config (`user.name` and `user.email`) alongside the session metadata, without modifying older gate records inside `state.json`.
+An agent may also pass an optional `addressedTo` value (`anyone`, a person's name, or `Name <email>`) when asking a question or approval; when omitted, operational and slice questions default to the session starter, while requirement and ADR approvals default to **Anyone**.
+On a question card you can reassign **For** to **Anyone**, yourself, or another teammate seen in the workspace.
+When more than one person is present in the workspace, a **Mine** / **Everyone** switch appears beside **Group by**, and the rail badge, tab title, and desktop notifications count only questions addressed to you or **Anyone**.
+
 In a window as narrow as a phone, Attention opens on its list, and picking an item shows its card in place of the list, with **All items** to go back.
 A slice that is not done is a failed verification while its latest verification run failed, with the reason in words, such as `The tests failed, 2 tests failed`, until a later run passes or the slice is done.
 Choosing a kind or an initiative in the sidebar opens Attention filtered to it, at an address such as `attention:failed` or `attention:work/<initiative>`, which shows only those items, says above them the filter and its count, such as `Failed verifications · 1 of 14 items`, and offers **Show everything**.
@@ -178,22 +187,21 @@ The page `attention:formats`, which an agent can also open with `present_review`
 A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, and one whose migration asks you offers **Answer**, which opens the file's own page.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
 
-## How a question ended and Recent changes
+## Answered & closed and Activity log
 
-**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each once with its initiative and slice and your answer, with `Taken by <harness> on <computer>` for an answer a session took, or the reason the agent closed it.
-Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
+Under **Resolved & activity** in the sidebar, **Answered & closed** (`attention:answered`) opens a split-pane view containing **Answered in the last 7 days** (taken answers and questions closed or withdrawn in the last 7 days, newest first, with no spinner), **Not taken** (answers older than 7 days that no session took), and collapsed disclosures for **Earlier closed** and **Shipped**.
 The card of an answered or closed question shows, under the answer, **How it ended**: who ended it, on what evidence, and, as a muted note, how far that is proven.
 Who ended it reads `<name> answered in the review app on <machine>.`, `<name> withdrew this question in the review app on <machine> without an answer.`, `An agent on <machine> recorded the person's answer from the conversation.`, `<Value> autonomy settled this without asking.`, or `An agent on <machine> closed this without an answer.`, naming the machine that recorded it, also when that machine is another one that shares the records.
 The evidence is whether the review app's history keeps the answer, the quoted words, as `Quote: “Keep it, the two scripts still need it.”`, who set the autonomy that settled it, or the agent's reason.
 The note reads `Not proven: this rests on the word of the review app on <machine>.` or `Not proven: this rests on the word of the agent on <machine>.`, because Prism has no sign-in yet that proves who answered.
 A question that an agent closed with your answer quoted from the conversation shows the option it recorded, beside the reason.
 
-Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
+**Activity log** (`attention:activity`) shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
 A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a note action in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
-A note action is read from the note's own files, so it stays under Recent changes after the page reloads, and every checkout that sees the file lists it, on another machine once the record store has synced; it names the host the person wrote from where another change names its checkout.
-An answered approval stays under Recent changes after it leaves Needs you.
-A change that a record store sync brings from another machine appears the next time Attention loads.
+A note action is read from the note's own files, so it stays in the Activity log after the page reloads, and every checkout that sees the file lists it, on another machine once the record store has synced; it names the host the person wrote from where another change names its checkout.
+An answered approval stays in the Activity log after it leaves the Open inbox.
+A change that a record store sync brings from another machine appears the next time the Activity log loads.
 
 ## Format migration runs on Attention
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { INITIATIVE, actionOf, actionProject, apply, authorOf, get, listing, pageSession, startActionReview, writeHeaders } from "./fixtures/review-actions.mjs";
 import { repository, storeFolder } from "./fixtures/repository-checkouts.mjs";
+import { presentReview } from "./fixtures/shared-review.mjs";
 
 // Git runs with a private home and configuration, so the checkouts of a workspace test have their own identity.
 const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-controls-data-")));
@@ -16,7 +17,6 @@ Object.assign(process.env, {
 });
 delete process.env.CLAUDE_PLUGIN_DATA;
 const { actionFormState } = await import("../../dist/server/review/public/views/actions.js");
-const { startStandaloneReview } = await import("../../dist/server/review/review-server-pool.mjs");
 const { updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
@@ -141,15 +141,10 @@ test("an applied action reaches the tabs of every checkout of the workspace", as
   const opened = [];
   const env = { ...process.env, PRISM_REVIEW_APP_DIR: directory };
   const openBrowser = (url) => { opened.push(url); return true; };
-  // A loaded Windows runner can take longer than the app's usual 5 s to start it, and a session that cannot reach the app serves from its own
-  // server, which has no workspace page; so the app gets as long as review-app.test.mjs gives it, and any session server is closed at the end.
-  const app = { startTimeoutMs: 30000 };
-  const first = await startStandaloneReview({ projectRoot: billing, env, openBrowser, app });
-  context.after(() => first.held?.close?.());
+  const first = await presentReview(context, { projectRoot: billing, env, openBrowser });
   const billingBase = projectBase(first.url);
   const headers = await writeHeaders(billingBase, opened.at(-1));
-  const second = await startStandaloneReview({ projectRoot: portal, env, openBrowser, app });
-  context.after(() => second.held?.close?.());
+  const second = await presentReview(context, { projectRoot: portal, env, openBrowser });
   const portalBase = projectBase(second.url);
   assert.equal(portalBase, billingBase, "both checkouts of the workspace open its one page");
   assert.equal((await listing(portalBase, target)).status, 200, "the workspace's page lists the shared initiative's actions");

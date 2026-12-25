@@ -1,0 +1,67 @@
+name: Verify release on Macs
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: The release tag, whose scripts run the checks
+        required: true
+        type: string
+      package_ref:
+        description: The package tag
+        required: true
+        type: string
+      package_sha:
+        description: The package commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-mac:
+    name: Verify (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            label: macOS arm64
+          - os: macos-26-intel
+            label: macOS x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - name: Check out the package
+        run: |
+          git fetch --no-tags origin "refs/tags/${{ inputs.package_ref }}:refs/tags/${{ inputs.package_ref }}"
+          [ "$(git rev-parse "${{ inputs.package_ref }}^{commit}")" = "${{ inputs.package_sha }}" ] || { echo "::error::${{ inputs.package_ref }} does not name ${{ inputs.package_sha }}"; exit 1; }
+          git worktree add --detach "$RUNNER_TEMP/package" "${{ inputs.package_sha }}"
+
+      # The oldest supported Codex, as in validation, installs the package through a catalog pinned to it on GitHub.
+      # The checkout has no built runtime yet, so this calls only what the hosts installed.
+      - name: Install Claude Code and Codex
+        run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
+      - name: Install the package from GitHub and call Prism through both hosts
+        run: |
+          catalog=$(node scripts/release-package.mjs catalog "$RUNNER_TEMP/catalog" "$GITHUB_REPOSITORY" "${{ inputs.package_ref }}" "${{ inputs.package_sha }}")
+          node scripts/host-smoke.mjs --marketplace "$catalog" claude codex
+
+      - name: Wait for the public assets
+        run: node scripts/wait-public-assets.mjs "$RUNNER_TEMP/package/vendor/native-runtime/manifest.json"
+      # The package's own manifest names the public assets, so this is the runtime a user downloads.
+      - name: Verify default discovery and managed addition readiness from the public assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/package/scripts/native-build"
+          cp scripts/native-build/mcp-smoke.mjs "$RUNNER_TEMP/package/scripts/native-build/"
+          node "$RUNNER_TEMP/package/scripts/native-build/mcp-smoke.mjs" --default
+
+      - uses: ./.github/actions/test-native-runtime

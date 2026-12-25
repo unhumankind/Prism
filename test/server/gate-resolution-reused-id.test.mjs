@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { DECISION_ASK, INITIATIVE, answer, arrive, ask, askedAtOf, change, coordination, earlierResolutionPath, readJson, refusal, resolutionPath, resolutionProject, result } from "./fixtures/gate-resolutions.mjs";
+import { DECISION_ASK, INITIATIVE, answer, arrive, ask, askedAtOf, card, change, coordination, earlierResolutionPath, readJson, refusal, resolutionPath, resolutionProject, result } from "./fixtures/gate-resolutions.mjs";
+import { settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/gate-resolution.md §5, §9, §26.
 // An agent's tool calls must not produce a review app resolution for a question the person never answered:
@@ -10,6 +11,17 @@ import { DECISION_ASK, INITIATIVE, answer, arrive, ask, askedAtOf, change, coord
 
 const posixOnly = process.platform === "win32" ? "the stub hosts are POSIX scripts" : false;
 const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
+
+// Closes a gate with the withdrawal reason as an agent of an earlier release could, before Prism refused that reason in an agent's resolve.
+async function closedByEarlierRelease(server, root, id) {
+  const own = "No longer applies.";
+  result(await change(server, { gateOperations: [{ op: "resolve", id, reason: own }] }));
+  for (const file of [path.join(root, ".prism", "initiatives", INITIATIVE, "state.json"), resolutionPath(root, id)]) {
+    const text = readFileSync(file, "utf8");
+    assert.ok(text.includes(own), `${file} holds the agent's reason`);
+    writeFileSync(file, text.replaceAll(own, WITHDRAWN_REASON));
+  }
+}
 
 test("a pending list that re-adds a gate under an answered gate's id is refused and changes no record", { skip: posixOnly }, async (t) => {
   const { server, review, root } = await resolutionProject(t);
@@ -98,11 +110,32 @@ test("a gate id that only a record without an asking names, as an earlier build 
   assert.deepEqual(readJson(earlierResolutionPath(root, id)), earlier, "the record stays as it was");
 });
 
-test("an agent's resolve with the withdrawal reason reads as the agent's closing, also without its record", { skip: posixOnly }, async (t) => {
+test("an agent's resolve or decide with the withdrawal reason is refused, for an answered gate and an unanswered one", { skip: posixOnly }, async (t) => {
+  const { server, review, root } = await resolutionProject(t);
+  const answered = await ask(server);
+  assert.equal((await answer(review, answered, "drop")).status, 200);
+  const unanswered = await ask(server, { ...DECISION_ASK, question: "Drop the old import path?" });
+  const before = await coordination(server);
+  const { op: _, ...decision } = DECISION_ASK;
+  const operations = [answered, unanswered].flatMap((id) => [WITHDRAWN_REASON, `  ${WITHDRAWN_REASON} `].map((reason) => ({ op: "resolve", id, reason })));
+  for (const operation of operations) {
+    const refused = refusal(await change(server, { gateOperations: [operation] }));
+    assert.equal(refused.code, "invalid_changes", refused.message);
+    assert.match(refused.message, /the reason Prism records when the person withdraws a question/);
+  }
+  const { updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
+  const full = result(await change(server, { settings: { autonomy: "full" } }));
+  await assert.rejects(updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: full.revision, changes: { gateOperations: [{ op: "decide", ...decision, choice: "drop", reason: WITHDRAWN_REASON }] } }),
+    (error) => error.code === "invalid_changes" && /when the person withdraws a question/.test(error.message));
+  const after = await coordination(server);
+  assert.deepEqual(after.state.pending, before.state.pending, "both gates stay pending as they were");
+  assert.deepEqual(after.state.closed ?? [], before.state.closed ?? [], "nothing closed");
+});
+
+test("an earlier release's agent closing with the withdrawal reason reads as the agent's closing, also without its record", { skip: posixOnly }, async (t) => {
   const { server, root } = await resolutionProject(t, { page: false });
   const id = await ask(server);
-  const closed = result(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN_REASON }] }));
-  assert.equal(closed.resolutions[id]?.resolver, "agent");
+  await closedByEarlierRelease(server, root, id);
   assert.equal((await coordination(server)).resolutions[id]?.resolver, "agent");
   // Without its record, the closing reads derived, and with no gate.withdraw history entry behind it, it reads as an agent's.
   rmSync(resolutionPath(root, id));
@@ -119,7 +152,7 @@ test("an agent's closing whose resolution cannot be recorded fails the update an
   const folder = path.dirname(resolutionPath(root, id));
   mkdirSync(path.dirname(folder), { recursive: true });
   writeFileSync(folder, "");
-  const refused = refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN_REASON }] }));
+  const refused = refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
   assert.equal(refused.code, "resolution_not_recorded", refused.message);
   const after = await coordination(server);
   assert.equal(after.revision, before.revision, "the state stays as it was");
@@ -127,11 +160,15 @@ test("an agent's closing whose resolution cannot be recorded fails the update an
   assert.equal(after.resolutions[id], undefined);
 });
 
-test("a wait on a gate that an agent closed with the withdrawal reason does not report the person's withdrawal", { skip: posixOnly }, async (t) => {
-  const { server } = await resolutionProject(t, { page: false });
+test("a wait on a gate that an earlier release's agent closed with the withdrawal reason does not report the person's withdrawal", { skip: posixOnly }, async (t) => {
+  const { server, review, root } = await resolutionProject(t);
   const id = await ask(server);
   const waiting = server.call("wait_for_user_gate", { initiative: INITIATIVE, gateId: id, maxWaitMinutes: 1 });
-  result(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN_REASON }] }));
+  await settled(async () => (await card(review, id))?.asker?.state, "waiting");
+  // The closing arrives in one write while the wait holds the gate, as a store sync would bring it.
+  const file = path.join(root, ".prism", "initiatives", INITIATIVE, "state.json");
+  const { pending: [gate], ...rest } = readJson(file);
+  await arrive(file, { ...rest, pending: [], closed: [{ ...gate, closedAt: new Date().toISOString(), reason: WITHDRAWN_REASON }] });
   const waited = await waiting;
   const value = result(waited);
   assert.equal(value.status, "resolved", JSON.stringify(value));

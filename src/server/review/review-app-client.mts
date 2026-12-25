@@ -10,7 +10,7 @@ import { pluginPath } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { handedOffEntry } from "./successor.mjs";
-import { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
+import { serverEnvironment } from "../machine-environment.mjs";
 
 const REQUEST_TIMEOUT_MS = 2000;
 // A running app that misses the usual deadline is busy, not gone, so a request to it waits this much longer before the session gives up on it.
@@ -90,12 +90,6 @@ export function controlRequest(discovery: any, method: string, route: string, bo
   });
 }
 
-// The app answers every session's calls and hooks and launches runs, so it starts from no session's environment: it keeps the machine's
-// variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
-// of the starting session, whatever its name, reaches it or a run it launches.
-// Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS|PRISM_LAUNCH_\w+)$/i;
-
 /**
  * The coding agents' settings that a run's host reads and that are a session's own, never a credential: the agents' config folders and
  * Claude Code's provider switches. The app keeps none of them from the session that started it; a session context sends the ones its own
@@ -109,15 +103,13 @@ export function agentHostSettings(env: NodeJS.ProcessEnv = process.env) {
   return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name] as string]] : []));
 }
 
+// The app answers every session's calls and hooks and launches runs, so it starts from no session's environment: it keeps the machine's
+// variables, Prism's own settings, the plugin's data folder, and Git's settings for its own store syncs, and nothing else, so no credential
+// of the starting session, whatever its name, reaches it or a run it launches.
+// Who started the server is the starter's own claim, so an app that a session starts, also one launched by a desktop-started server, never inherits it.
 /** The environment the app starts with: only the machine's variables, Git's settings, the plugin's data folder, and Prism's settings of this session's, naming the app's folder. */
 export function appEnvironment(directory: string, base: NodeJS.ProcessEnv = process.env) {
-  const environment: Record<string, string> = {};
-  for (const [name, value] of Object.entries(base)) {
-    if (value === undefined || NOT_PASSED.test(name) || CREDENTIAL_VARIABLE.test(name)) continue;
-    if (MACHINE_VARIABLE.test(name) || GIT_SETTING.test(name) || PLUGIN_DATA_VARIABLE.test(name) || /^PRISM_\w+$/.test(name)) environment[name] = value;
-  }
-  environment.PRISM_REVIEW_APP_DIR = directory;
-  return environment;
+  return { ...serverEnvironment(base), PRISM_REVIEW_APP_DIR: directory };
 }
 
 // Windows gives a started process every inheritable handle of the process that starts it, not only the standard streams it names, and

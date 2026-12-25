@@ -16,11 +16,14 @@ import {
   type ToolDefinition
 } from "./cli-tools.mjs";
 import { runCliBatch, runCliTool } from "./cli-client.mjs";
+import { CHANNEL_USAGE, runChannel } from "./channel-switch.mjs";
 
 const USAGE =
   "Usage: prism review [artifact-path]\n" +
   "       prism review --workspaces\n" +
   "       prism restart-server\n" +
+  "       prism channel pr <number>\n" +
+  "       prism channel stable\n" +
   "       prism tools [filter]\n" +
   "       prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]\n" +
   "       prism batch [--input <file|->] [--json '<calls>'] [--stop-on-error]\n" +
@@ -29,6 +32,7 @@ const USAGE =
   "Without an artifact path, the browser opens on Attention.\n" +
   "With --workspaces, it opens the review app's list of workspaces from any folder.\n" +
   "restart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\n" +
+  "channel pr <number> moves Claude Code and Codex onto the preview of a pull request, and channel stable moves them back; new sessions use it.\n" +
   "tools lists every Prism CLI tool; help <tool> shows parameters and examples for one tool.\n" +
   "batch executes multiple Prism tool calls in one command; any Prism tool can also be called directly as a subcommand.\n";
 
@@ -154,7 +158,9 @@ const [command = "review", artifactPath, ...extra] = rawArgs;
 // A review that this command serves keeps it running, so the command names itself like Prism's other processes.
 if (command === "review" || command === "restart-server") nameProcess(command);
 
-if (
+if (command === "channel") {
+  await flushAndExit(await runChannel(rawArgs.slice(1)));
+} else if (
   command === "-h" ||
   command === "--help" ||
   (command === "help" && artifactPath === undefined) ||
@@ -171,14 +177,15 @@ if (
       parsed.target === "tools" ||
       parsed.target === "list" ||
       parsed.target === "review" ||
-      parsed.target === "restart-server"
+      parsed.target === "restart-server" ||
+      parsed.target === "channel"
     ) {
       if (parsed.field !== undefined || parsed.op !== undefined || parsed.schemaOnly) {
         throw new CliUsageError(
           `Options --field, --op, and --schema only apply to workflow tools, not "${parsed.target}".`
         );
       }
-      process.stdout.write(parsed.target === "batch" ? formatBatchHelp() : USAGE);
+      process.stdout.write(parsed.target === "batch" ? formatBatchHelp() : parsed.target === "channel" ? CHANNEL_USAGE : USAGE);
     } else {
       const tool = resolveTool(parsed.target);
       if (!tool) {

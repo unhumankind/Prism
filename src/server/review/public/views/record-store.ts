@@ -15,7 +15,10 @@ function storeName(label: string) {
 /** Where the records live: { label, short, title, tone }, where the status bar shows short and its tip title. */
 export function storeItem(store: any) {
   if (!store) return null;
-  if (store.kind === "project") return { label: "Records in project", short: "Records in project", title: `Records live in this checkout's ${store.label} folder.`, tone: "muted" };
+  if (store.kind === "project") {
+    if (store.unavailable) return { label: "Records unavailable", short: "Records unavailable", title: store.unavailable, tone: "danger" };
+    return { label: "Records in project", short: "Records in project", title: `Records live in this checkout's ${store.label} folder.`, tone: "muted" };
+  }
   const noun = store.kind === "remote" ? "Remote store" : "Store";
   if (store.unavailable) return { label: `${noun} unavailable`, short: "Shared store unavailable", title: store.unavailable, tone: "danger" };
   const title = [`Records live in the ${store.kind === "remote" ? "store named by its remote" : "store folder"} ${store.label}.`, store.location ? `Folder: ${store.location}` : ""].filter(Boolean).join("\n");

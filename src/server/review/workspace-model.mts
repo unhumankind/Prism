@@ -1023,8 +1023,17 @@ export async function loadAttention(projectRoot: string) {
   const items = formats.filter((entry: any) => entry.count > 0).map((entry: any) => ({ type: "format-findings", artifactType: entry.type, label: entry.label, count: entry.count, earlier: entry.earlier, artifacts: entry.artifacts }));
   // A run's question waits on the person as a gate does, so it counts among the questions that the rail and a background tab's notification count.
   const questions = runs.needsYou.filter((item: any) => item.type === "migration-question").length;
+  const { readGitPerson } = await import("../workflow/gate-askers.mjs");
+  const { thisMachine } = await import("../workflow/gate-continuations.mjs");
+  const { thisClaudeAccount } = await import("../session/claude-account.mjs");
+  const [gitPerson, ownMachine, account] = await Promise.all([
+    readGitPerson(projectRoot).catch(() => null),
+    thisMachine().then((own) => own.id, () => null),
+    thisClaudeAccount().catch(() => null)
+  ]);
+  const viewer = { name: gitPerson?.name ?? null, email: gitPerson?.email ?? null, machineId: ownMachine, account };
   // Who asked each gate, and in what state that session is, is read again at each request, since a hold lapses and a session opens or ends at any time.
-  const [launched, listed, older] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou)), withAskers(projectRoot, attention.answered), withAskers(projectRoot, attention.olderAnswered ?? [])]);
+  const [launched, listed, older] = await Promise.all([withLaunchQuestions(projectRoot, attention.needsYou).then((needsYou) => withAskers(projectRoot, needsYou, viewer)), withAskers(projectRoot, attention.answered, viewer), withAskers(projectRoot, attention.olderAnswered ?? [], viewer)]);
   // The answers that this computer's target names and one of the person's computers sent are continued here, apart from the listing.
   continueTargetedInBackground(projectRoot, [...listed, ...older]);
   // An answered gate whose continuation failed waits on the person again, so it lists in Needs you with why, ahead of the other questions,
@@ -1038,7 +1047,10 @@ export async function loadAttention(projectRoot: string) {
     .sort((left: any, right: any) => newestFirst(left.answer.answeredAt, right.answer.answeredAt));
   const answered = listed.filter((item: any) => !failed.includes(item) && !notTaken.includes(item) && !(item?.type === "gate" && stale(item)));
   const answeredThisWeek = await withTakes(projectRoot, attention.answeredThisWeek, [...listed, ...older]);
-  return { ...attention, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, notTaken, answeredThisWeek, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: attention.gateCount + failed.length + questions + permissions.length };
+  const people = collectPeople(viewer, [...launched, ...listed, ...older], attention.claims, attention.changes);
+  const openForMe = launched.filter((item: any) => item?.type === "gate" && item.forMe !== false).length;
+  const failedForMe = failed.filter((item: any) => item?.type === "gate" && item.forMe !== false).length;
+  return { ...attention, viewer, people, needsYou: [...runs.needsYou, ...failed, ...launched, ...items], answered, notTaken, answeredThisWeek, watch: [...attention.watch, ...runs.watch], formats, permissions, gateCount: openForMe + failedForMe + questions + permissions.length };
 }
 
 // The questions answered or closed in the last 7 days, each with who took its answer: as its listed item names it, or read from its asker record.
@@ -1121,19 +1133,83 @@ async function withLaunchQuestions(projectRoot: string, needsYou: any[]) {
  * and deliver: { own: false, note } for a teammate's gate that no wait holds and whose asker is neither open nor launched, whose answer
  * is only recorded for the person whose session asked, and { own: true, note: null } for every other gate.
  */
-async function withAskers(projectRoot: string, items: any[]) {
+/** Resolve who a gate is addressed to and whether it targets the viewer ("me", "anyone", or "other"). */
+function resolveAddressed(item: any, read: any, viewer: { name: string | null; email: string | null; machineId: string | null; account: string | null }, thisMachine: boolean) {
+  if (read.addressedTo) {
+    if (read.addressedTo.kind === "anyone") {
+      return { kind: "anyone", name: null, email: null, label: "Anyone", audience: "anyone", explicit: true, key: "anyone" };
+    }
+    const name: string = read.addressedTo.name;
+    const email: string | null = read.addressedTo.email ?? null;
+    const matchesEmail = Boolean(email && viewer.email && email.toLowerCase() === viewer.email.toLowerCase());
+    const matchesName = Boolean(!(email && viewer.email) && viewer.name && name.toLowerCase() === viewer.name.toLowerCase());
+    const audience = matchesEmail || matchesName ? "me" : "other";
+    return { kind: "person", name, email, label: name, audience, explicit: true, key: (email || name).toLowerCase() };
+  }
+  // Shared requirement/ADR approvals default to Anyone when no explicit recipient was named.
+  if (item.kind === "approval") {
+    return { kind: "anyone", name: null, email: null, label: "Anyone", audience: "anyone", explicit: false, key: "anyone" };
+  }
+  if (read.known) {
+    let audience: "me" | "other";
+    if (thisMachine || (viewer.machineId && read.machineId && read.machineId === viewer.machineId)) audience = "me";
+    else if (viewer.account && read.account) audience = read.account === viewer.account ? "me" : "other";
+    else if (read.startedBy?.email && viewer.email) audience = read.startedBy.email.toLowerCase() === viewer.email.toLowerCase() ? "me" : "other";
+    else if (read.startedBy?.name && viewer.name) audience = read.startedBy.name.toLowerCase() === viewer.name.toLowerCase() ? "me" : "other";
+    else audience = "me";
+    const label = read.startedBy?.name || read.startedBy?.email || (audience === "me" ? (viewer.name || "You") : (read.machine ? `Teammate on ${read.machine}` : "Teammate"));
+    const key = (read.startedBy?.email || read.startedBy?.name || read.account || read.machineId || label).toLowerCase();
+    return { kind: "person", name: read.startedBy?.name ?? null, email: read.startedBy?.email ?? null, label, audience, explicit: false, key };
+  }
+  return { kind: "anyone", name: null, email: null, label: "Anyone", audience: "anyone", explicit: false, key: "anyone" };
+}
+
+/** Collect deduplicated workspace people seen across viewer, gates, claims, and recent changes. */
+function collectPeople(viewer: { name: string | null; email: string | null }, gates: any[], claims: any[], changes: any[]) {
+  const byKey = new Map<string, { key: string; name: string; email: string | null; isMe: boolean }>();
+  const add = (name: string | null | undefined, email: string | null | undefined, isMe = false) => {
+    const cleanName = typeof name === "string" && name.trim() ? name.trim() : null;
+    const cleanEmail = typeof email === "string" && email.trim() ? email.trim() : null;
+    const label = cleanName || cleanEmail;
+    if (!label) return;
+    const key = (cleanEmail || cleanName!).toLowerCase();
+    const existing = byKey.get(key);
+    if (existing) {
+      if (isMe) existing.isMe = true;
+      if (!existing.email && cleanEmail) existing.email = cleanEmail;
+      return;
+    }
+    byKey.set(key, { key, name: label, email: cleanEmail, isMe });
+  };
+  if (viewer?.name || viewer?.email) add(viewer.name, viewer.email, true);
+  for (const item of gates) {
+    if (item?.type !== "gate") continue;
+    if (item.asker?.startedBy) add(item.asker.startedBy.name, item.asker.startedBy.email, false);
+    if (item.addressed?.kind === "person" && item.addressed.name) add(item.addressed.name, item.addressed.email, item.addressed.audience === "me");
+  }
+  for (const claim of claims ?? []) {
+    const label = typeof claim?.label === "string" ? claim.label : "";
+    const match = /^(.+?)\s+on\s+\S+$/.exec(label);
+    if (match?.[1]) add(match[1], null, false);
+  }
+  for (const entry of changes ?? []) {
+    if (entry?.by?.name || entry?.by?.email) add(entry.by.name, entry.by.email, false);
+  }
+  return [...byKey.values()].sort((left, right) => Number(right.isMe) - Number(left.isMe) || left.name.localeCompare(right.name));
+}
+
+async function withAskers(projectRoot: string, items: any[], viewer: { name: string | null; email: string | null; machineId: string | null; account: string | null }) {
   if (!items.some((item) => item?.type === "gate")) return items;
   const { readGateAsker } = await import("../workflow/gate-askers.mjs");
   const { askerReach, askerState, readAskerSessions } = await import("../session/asker-sessions.mjs");
   const { readGateWakes } = await import("../session/cloud-wakes.mjs");
-  const { continuationView, readContinuation, thisMachine } = await import("../workflow/gate-continuations.mjs");
+  const { continuationView, readContinuation } = await import("../workflow/gate-continuations.mjs");
   const { gateOwner, TEAMMATE_NOTE } = await import("../workflow/answer-targets.mjs");
-  const { thisClaudeAccount } = await import("../session/claude-account.mjs");
   const { sessionLinkView } = await import("../session/session-links.mjs");
   const { takenView } = await import("../workflow/gate-takes.mjs");
   const kept = await readAskerSessions().catch(() => ({} as Record<string, any>));
-  const machine = await thisMachine().then((own) => own.id, () => null);
-  const account = await thisClaudeAccount().catch(() => null);
+  const machine = viewer.machineId;
+  const account = viewer.account;
   // The latest wake that this machine sent for each gate, which only this machine's review app folder holds.
   const wakes = await readGateWakes().catch(() => ({} as Record<string, any>));
   return Promise.all(items.map(async (item) => {
@@ -1141,7 +1217,12 @@ async function withAskers(projectRoot: string, items: any[]) {
     // A question at a block keeps its asker and continuation as an approval gate does, under its own note-gate target.
     const question = typeof item.target === "string" && item.target.startsWith("note-gate:");
     const key = question ? { gate: item.id, target: item.target } : item.kind === "approval" ? { gate: item.id } : typeof item.initiative?.id === "string" ? { initiative: item.initiative.id, gate: item.id } : null;
-    if (!key) return { ...item, continuation: null, deliver: { own: true, note: null }, taken: null };
+    if (!key) {
+      const fallback = item.kind === "approval"
+        ? { kind: "anyone", name: null, email: null, label: "Anyone", audience: "anyone", explicit: false, key: "anyone" }
+        : { kind: "anyone", name: null, email: null, label: "Anyone", audience: "anyone", explicit: false, key: "anyone" };
+      return { ...item, continuation: null, deliver: { own: true, note: null }, taken: null, addressed: fallback, forMe: true };
+    }
     const target = question ? item.target : key.initiative === undefined ? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
     const read = await readGateAsker(projectRoot, key as any);
     const own = Object.hasOwn(kept, target) ? kept[target] : null;
@@ -1153,13 +1234,15 @@ async function withAskers(projectRoot: string, items: any[]) {
     const taken = takenView(read.taken, item.reason === TAKEN_REASON ? { closedAt: item.closedAt, reason: item.reason } : null);
     // A session that took the answer already has it, so the card tells the person no way to reach it.
     const reach = taken === null ? askerReach(state, read) : null;
-    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach, wake: Object.hasOwn(wakes, target) ? wakes[target] : null, ...details };
+    const asker = { known: read.known, harness: read.harness, machine: read.machine, checkout: read.checkout, cloud: read.cloud, launched: read.launched, thisMachine, state, reason, reach, wake: Object.hasOwn(wakes, target) ? wakes[target] : null, startedBy: read.startedBy, ...details };
     const view = continuationView(await readContinuation(projectRoot, key as any), { machineId: machine, account });
     // The answer's author is named by its history entry, which the answer on the gate repeats.
     const continuation = view ? { ...view, by: { name: typeof item.answer?.by?.name === "string" ? item.answer.by.name : null } } : null;
-    // Whose question it is is told by the machine id and Claude account of its asker, never by a Git name or email.
+    // Whose question it is for continuation safety is told by the machine id and Claude account of its asker, never by a Git name or email.
     const teammate = !["waiting", "open"].includes(state) && !read.launched && gateOwner(read, { machineId: machine, account }) === "teammate";
-    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null }, taken };
+    // Who the gate is addressed to on Attention (for filtering, grouping, attribution, and gateCount).
+    const addressed = resolveAddressed(item, read, viewer, thisMachine);
+    return { ...item, asker, continuation, deliver: teammate ? { own: false, note: TEAMMATE_NOTE } : { own: true, note: null }, taken, addressed, forMe: addressed.audience !== "other" };
   }));
 }
 
@@ -1288,6 +1371,156 @@ export async function loadAttentionView(projectRoot: string) {
   return { ...attention, recentChanges };
 }
 
+const GLOBAL_ATTENTION_TYPES = new Set([
+  "roadmap-problem",
+  "roadmap-missing",
+  "open-question",
+  "config",
+  "format-findings",
+  "migration-question",
+  "migration-failed",
+  "migration-waiting"
+]);
+
+function allDescendants(children: Record<string, string[]> | undefined, slug: string): string[] {
+  const out: string[] = [];
+  const visit = (current: string) => {
+    for (const child of children?.[current] ?? []) {
+      out.push(child);
+      visit(child);
+    }
+  };
+  visit(slug);
+  return out;
+}
+
+/**
+ * Attention scoped to a single initiative or slice (where a parent slice includes all descendants).
+ * Uses the cached loadAttention output and reads this initiative's own closed gates directly so busy
+ * sibling initiatives never evict them from the resolved list.
+ */
+export async function loadWorkItemAttention(projectRoot: string, { initiative, slice = null }: { initiative: string; slice?: string | null }) {
+  if (!SLUG_PATTERN.test(initiative ?? "")) throw new Error("The initiative identifier is invalid.");
+  if (slice !== null && !SLUG_PATTERN.test(slice)) throw new Error("The slice identifier is invalid.");
+  const [attention, config, loadedRead] = await Promise.all([
+    loadAttention(projectRoot),
+    readWorkflowConfig(projectRoot),
+    readInitiative(projectRoot, initiative).catch(() => ({ loaded: { exists: false, valid: false, record: null, analysis: null } }))
+  ]);
+  const loaded = loadedRead.loaded;
+  const slices = loaded?.record?.slices ?? {};
+  const plansDir = (initiativeDirectory(config, initiative) ?? "").replace(/\/+$/, "");
+  let sliceSlugs: Set<string> | null = null;
+  let hasChildren = Object.keys(slices).length > 1;
+  let folderEntries: { slug: string; folder: string }[] = [];
+  if (slice !== null) {
+    if (!loaded?.record || !Object.hasOwn(slices, slice)) throw new Error(`The initiative ${initiative} has no slice ${slice}.`);
+    const children = loaded.analysis?.children ?? {};
+    const descendants = allDescendants(children, slice);
+    sliceSlugs = new Set([slice, ...descendants]);
+    hasChildren = (children[slice] ?? []).length > 0;
+    const isRoot = slice === loaded.analysis?.root;
+    folderEntries = plansDir ? Object.keys(slices)
+      .map((slug) => ({ slug, folder: sliceFolder(plansDir, slices, slug).replace(/\/+$/, "") }))
+      .filter(({ slug, folder }) => isRoot || slug === loaded.analysis?.root ? slug === slice && isRoot : folder !== plansDir)
+      .sort((left, right) => right.folder.length - left.folder.length) : [];
+  } else {
+    folderEntries = plansDir ? Object.keys(slices)
+      .map((slug) => ({ slug, folder: sliceFolder(plansDir, slices, slug).replace(/\/+$/, "") }))
+      .filter(({ folder }) => folder !== plansDir)
+      .sort((left, right) => right.folder.length - left.folder.length) : [];
+  }
+
+  const inferSliceFromPath = (artifactPath: string | null | undefined) => {
+    if (!plansDir || typeof artifactPath !== "string" || !artifactPath.startsWith(`${plansDir}/`)) return null;
+    for (const entry of folderEntries) {
+      if (artifactPath === entry.folder || artifactPath.startsWith(`${entry.folder}/`)) return entry.slug;
+    }
+    return null;
+  };
+
+  const matches = (item: any) => {
+    if (!item || GLOBAL_ATTENTION_TYPES.has(item.type)) return false;
+    let initId: string | null = item.initiative?.id ?? item.workItem?.initiative?.id ?? null;
+    let itemSlice: string | null = item.slice?.slug ?? item.workItem?.slice?.slug ?? null;
+    const isBlockOrApproval = (typeof item.target === "string" && item.target.startsWith("note-gate:")) || item.kind === "approval";
+    const artifactPath = item.artifact?.path;
+    if (plansDir && isBlockOrApproval && typeof artifactPath === "string" && artifactPath.startsWith(`${plansDir}/`)) {
+      initId ??= initiative;
+      itemSlice ??= inferSliceFromPath(artifactPath);
+    }
+    if (initId !== initiative) return false;
+    if (sliceSlugs === null) return true;
+    return itemSlice !== null && sliceSlugs.has(itemSlice);
+  };
+
+  // Read this initiative's own closed gates so global truncation (.slice(0, 20)) never hides its history.
+  let initiativeEarlier: any[] | null = null;
+  try {
+    const state = await readCoordinationState({ projectRoot, initiative });
+    if (state?.valid) {
+      const roadmap = await loadRoadmapView(projectRoot).catch(() => ({ items: [] }));
+      const roadmapItem = (roadmap.items ?? []).find((entry: any) => entry.id === initiative);
+      const title = roadmapItem?.title ?? slices[loaded?.analysis?.root]?.title ?? initiative;
+      const initSummary = { id: initiative, title };
+      const sliceTitle = (slug: string) => (slug && Object.hasOwn(slices, slug) ? slices[slug].title : slug ?? null);
+      const closed = state.state?.closed ?? [];
+      const resolutions: Record<string, any> = closed.length ? await resolutionsOf(projectRoot, initiative, closed, state.state).catch(() => ({})) : {};
+      const now = Date.now();
+      initiativeEarlier = [];
+      for (const entry of closed) {
+        if (entry?.reason === TAKEN_REASON && entry.answer && now - (Date.parse(entry.answer.answeredAt ?? "") || 0) <= WEEK_MS) continue;
+        initiativeEarlier.push({
+          type: "closed-gate",
+          id: entry.id,
+          kind: entry.kind,
+          question: entry.question,
+          context: entry.context ?? null,
+          options: entry.options ?? null,
+          recommended: entry.recommended ?? null,
+          askedAt: entry.askedAt,
+          closedAt: entry.closedAt,
+          answer: entry.answer ?? null,
+          reason: entry.reason ?? null,
+          initiative: initSummary,
+          slice: entry.slice ? { slug: entry.slice, title: sliceTitle(entry.slice) } : null,
+          resolution: resolutions[entry.id] ?? null
+        });
+      }
+      initiativeEarlier.sort((left, right) => newestFirst(left.closedAt, right.closedAt));
+    }
+  } catch {
+    initiativeEarlier = null;
+  }
+
+  const needsYou = attention.needsYou.filter(matches);
+  const permissions = (attention.permissions ?? []).filter(matches);
+  const answered = (attention.answered ?? []).filter(matches);
+  const notTaken = (attention.notTaken ?? []).filter(matches);
+  const answeredThisWeek = (attention.answeredThisWeek ?? []).filter(matches);
+  const shippedGates = (attention.shippedGates ?? []).filter(matches);
+  const earlier = (initiativeEarlier ?? attention.earlier ?? []).filter(matches).slice(0, 50);
+  const watch = (attention.watch ?? []).filter(matches);
+  const gateCount = needsYou.filter((item: any) => item?.type === "gate" && item.forMe !== false).length + permissions.length;
+
+  return {
+    initiative,
+    slice,
+    hasChildren,
+    viewer: attention.viewer,
+    people: attention.people,
+    needsYou,
+    permissions,
+    answered,
+    notTaken,
+    answeredThisWeek,
+    shippedGates,
+    earlier,
+    watch,
+    gateCount
+  };
+}
+
 async function computeAttention(projectRoot: string) {
   const config = await readWorkflowConfig(projectRoot);
   const roadmap = await loadRoadmapView(projectRoot);
@@ -1375,7 +1608,7 @@ async function computeAttention(projectRoot: string) {
         const summary = reviewSummary(parseStoreJson(source));
         if (summary.unresolved || summary.blocking) watch.push({ type: "findings", initiative, slice: { slug, title: slices[slug].title }, unresolved: summary.unresolved, blocking: summary.blocking, path: ledger });
       } catch {
-        watch.push({ type: "record-problem", initiative, path: ledger, message: "The review ledger is not valid JSON." });
+        watch.push({ type: "record-problem", initiative, slice: { slug, title: slices[slug].title }, path: ledger, message: "The review ledger is not valid JSON." });
       }
     }
     for (const entry of state?.state?.active ?? []) {
@@ -1544,7 +1777,7 @@ function recentlyAnswered(answered: any, closed: any) {
     seen.add(key);
     return true;
   });
-  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}) }));
+  return once.map(({ gate, at }) => ({ id: gate.id ?? null, kind: gate.kind ?? null, question: gate.question, options: gate.options ?? null, initiative: gate.initiative, slice: gate.slice ?? null, answer: gate.answer ?? null, reason: gate.reason ?? null, resolution: gate.resolution ?? null, at, ...(typeof gate.target === "string" ? { target: gate.target } : {}), ...(gate.closedAt ? { closedAt: gate.closedAt } : {}), ...(gate.workItem ? { workItem: gate.workItem } : {}), ...(gate.artifact ? { artifact: gate.artifact } : {}) }));
 }
 
 // Attention's kinds in the sidebar's order, each item of the page under one kind; a claim, an agent at work, and an answered question are none of them.
@@ -1579,10 +1812,27 @@ function attentionPlace(attention: any) {
   return { everything: items.length, questions: attention.gateCount, kinds, work: ordered, shown: ATTENTION_WORK_SHOWN, answered: attention.answeredThisWeek.length };
 }
 
-// A filtered page of Attention: the items of one kind, of one initiative, or the roadmap's open questions, with the filter's name and the total it is part of.
+// A filtered page of Attention: the items of one kind, of one initiative, the roadmap's open questions, answered & closed, or the activity log.
 async function attentionPage(projectRoot: string, page: any) {
+  if (page === "activity") {
+    const view = await loadAttentionView(projectRoot);
+    const questions = Object.fromEntries(
+      [...view.needsYou, ...(view.shippedGates ?? []), ...view.answered, ...(view.notTaken ?? []), ...view.earlier]
+        .filter((item: any) => item?.type === "gate" && item.initiative?.id)
+        .map((item: any) => [`gate:${item.initiative.id}/${item.id}`, item.question])
+    );
+    return { recentChanges: view.recentChanges, questions };
+  }
   const attention = await loadAttention(projectRoot);
-  if (page === "answered") return { answered: attention.answeredThisWeek };
+  if (page === "answered") {
+    return {
+      answered: attention.answeredThisWeek,
+      taken: attention.answered.filter((item: any) => Boolean(item.taken)),
+      notTaken: attention.notTaken,
+      earlier: attention.earlier,
+      shippedGates: attention.shippedGates
+    };
+  }
   const items = attentionItems(attention);
   const work = /^work\/(.+)$/.exec(page);
   // The roadmap's open questions are problems of the roadmap, which the Roadmap page's header counts and leads here.
@@ -2039,7 +2289,7 @@ async function libraryScope(projectRoot: string, section: string) {
 const PLACE_LABELS: Readonly<Record<string, any>> = Object.freeze({ attention: "Attention", work: "Work", roadmap: "Roadmap", knowledge: "Knowledge", code: "Code", history: "History" });
 // The pages of Attention's and Knowledge's own addresses, by the part after their place's prefix.
 const PLACE_PAGE_LABELS: Readonly<Record<string, any>> = Object.freeze({
-  attention: { questions: "Questions", findings: "Review findings", failed: "Failed verifications", blocked: "Blocked work", ready: "Ready to ship", problems: "Problems", formats: "Format findings", answered: "Answered in the last 7 days", "roadmap-questions": "Roadmap questions" },
+  attention: { questions: "Questions", findings: "Review findings", failed: "Failed verifications", blocked: "Blocked work", ready: "Ready to ship", problems: "Problems", formats: "Format findings", answered: "Answered & closed", activity: "Activity log", "roadmap-questions": "Roadmap questions" },
   knowledge: { touched: "Touched by my work", changed: "Changed this week", diagrams: "Diagrams" }
 });
 
@@ -2183,8 +2433,8 @@ export function parseEntityRef(ref: any): any {
   // The Agents page with one Show choice made.
   const group = /^agents:([a-z-]+)$/.exec(ref ?? "");
   if (group && AGENT_GROUP_PAGES.includes(group[1])) return { kind: "agents", page: group[1] };
-  // Attention's filtered pages: one kind, one initiative's items, the roadmap's open questions, or the questions answered this week.
-  let match = /^attention:(questions|findings|failed|blocked|ready|problems|formats|answered|roadmap-questions|work\/[A-Za-z0-9_-]+)$/.exec(ref ?? "");
+  // Attention's filtered pages: one kind, one initiative's items, the roadmap's open questions, answered & closed, or the activity log.
+  let match = /^attention:(questions|findings|failed|blocked|ready|problems|formats|answered|activity|roadmap-questions|work\/[A-Za-z0-9_-]+)$/.exec(ref ?? "");
   if (match) return { kind: "attention", page: match[1] };
   // Knowledge's own pages: the diagrams, the records behind the open slice, and this week's record changes.
   match = /^knowledge:(diagrams|touched|changed)$/.exec(ref ?? "");

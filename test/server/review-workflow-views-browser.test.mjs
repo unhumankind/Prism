@@ -77,7 +77,7 @@ test("clause 81: a gate is answered from the keyboard alone", { skip }, async (c
   const browser = await launch(context);
   const page = await openPage(browser, opened.at(-1));
   await waitForView(page);
-  const choice = page.locator("#artifact").getByRole("radiogroup").first();
+  const choice = page.locator("#artifact").getByRole("radiogroup", { name: "Your answer" });
   await choice.getByRole("radio").first().focus();
   await page.keyboard.press("Space");
   let sent = false;
@@ -126,9 +126,11 @@ test("clauses 66, 67: the roadmap, the slice page, the gate, and Attention show 
   await waitForView(attention);
   const view = attention.locator("#artifact");
   assert.match(await view.innerText(), /Claude on build-2 is waiting on your answer/, "the gate names whose work resumes");
-  const watch = view.getByRole("region", { name: /Watch/ }).or(view.locator("section, prism-panel").filter({ has: attention.getByRole("heading", { name: /Watch/ }) })).first();
-  assert.match(await watch.innerText(), /Codex on ci[\s\S]*Expired 4 min ago/, "the Watch group lists the expired claim");
-  for (const page of [roadmap, slice, attention]) {
+  assert.equal(await view.locator(".attention-group-watch").count(), 0, "claims no longer clutter the Attention Open inbox");
+  const agents = await openPage(browser, reviewUrl(base, "agents:expired"));
+  await waitForView(agents);
+  assert.match(await agents.locator("#artifact").innerText(), /Codex on ci[\s\S]*expired 4 min ago/i, "the Agents page lists the expired claim");
+  for (const page of [roadmap, slice, attention, agents]) {
     const offered = await page.evaluate(() => {
       const deep = (root) => [...root.querySelectorAll("*")].flatMap((node) => node.shadowRoot ? [node, ...deep(node.shadowRoot)] : [node]);
       return deep(document.querySelector("#artifact")).filter((node) => ["button", "link", "menuitem"].includes(node.getAttribute("role")) || ["BUTTON", "A", "PRISM-BUTTON", "PRISM-MENU-ITEM"].includes(node.tagName)).map((node) => { const named = node.getRootNode().host ?? node; return (node.getAttribute("aria-label") ?? named.getAttribute("aria-label") ?? named.textContent ?? "").trim(); }).filter((name) => /^(take|release|renew|remind|follow|claim)\b/i.test(name));
@@ -151,7 +153,7 @@ test("clauses 77, 79: the slice page shows its lifecycle, claim, and sub-tabs, a
   assert.match(steps[0], /done/i, "requirements are done");
   const tabs = view.getByRole("tablist", { name: "Slice" });
   // A tab may end with its count, such as the review ledger's open findings or the slice folder's files.
-  assert.deepEqual((await tabs.getByRole("tab").allInnerTexts()).map((text) => text.trim().replace(/\s+\d+$/, "")), ["Requirements", "Design", "Views", "Verification", "Review", "Files"]);
+  assert.deepEqual((await tabs.getByRole("tab").allInnerTexts()).map((text) => text.trim().replace(/\s+\d+$/, "")), ["Inbox", "Requirements", "Design", "Views", "Verification", "Review", "Files"]);
   const bar = page.locator("#page-bar");
   assert.equal(await bar.getByRole("button", { name: "Copy link", exact: true }).count(), 1);
   const side = bar.getByRole("button", { name: "Side panel", exact: true });

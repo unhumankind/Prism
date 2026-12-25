@@ -1,33 +1,33 @@
 {
   "schemaVersion": 1,
-  "assetVersion": "v0.50.0",
+  "assetVersion": "v0.52.0",
   "bundles": {
     "darwin-arm64": {
-      "url": "https://github.com/unhumankind/Prism/releases/download/v0.50.0/prism-native-darwin-arm64.tar.gz",
+      "url": "https://github.com/unhumankind/Prism/releases/download/v0.52.0/prism-native-darwin-arm64.tar.gz",
       "bytes": 106961670,
       "sha256": "4f7b9ef1f3c178fa0f3dc9df5e724e08ffdfd9baee202c093677f04a47623f85",
       "unpackedBytes": 493816920
     },
     "darwin-x64": {
-      "url": "https://github.com/unhumankind/Prism/releases/download/v0.50.0/prism-native-darwin-x64.tar.gz",
+      "url": "https://github.com/unhumankind/Prism/releases/download/v0.52.0/prism-native-darwin-x64.tar.gz",
       "bytes": 108911669,
       "sha256": "f9c5ca6958561f078c1bd952a56aa77dd75ac44a79ef32e08f53215cfe823087",
       "unpackedBytes": 500045122
     },
     "linux-x64": {
-      "url": "https://github.com/unhumankind/Prism/releases/download/v0.50.0/prism-native-linux-x64.tar.gz",
+      "url": "https://github.com/unhumankind/Prism/releases/download/v0.52.0/prism-native-linux-x64.tar.gz",
       "bytes": 113995871,
       "sha256": "fb5e1a539a9e5e21b5663392bf307ed2b9fee6ce5af1f39e6455b3c174a738d8",
       "unpackedBytes": 494030469
     },
     "linux-arm64": {
-      "url": "https://github.com/unhumankind/Prism/releases/download/v0.50.0/prism-native-linux-arm64.tar.gz",
+      "url": "https://github.com/unhumankind/Prism/releases/download/v0.52.0/prism-native-linux-arm64.tar.gz",
       "bytes": 109151196,
       "sha256": "40b73a3675e5278d5ef85b9ad41f16de5bd5ab84bbde49fd2addb138a4fcd84e",
       "unpackedBytes": 478332759
     },
     "win32-x64": {
-      "url": "https://github.com/unhumankind/Prism/releases/download/v0.50.0/prism-native-win32-x64.tar.gz",
+      "url": "https://github.com/unhumankind/Prism/releases/download/v0.52.0/prism-native-win32-x64.tar.gz",
       "bytes": 118868679,
       "sha256": "ea71131629f167ed90013b833e33d8db5af064586cd74478c7826558ad8e0d5a",
       "unpackedBytes": 491044458
@@ -74,5 +74,5 @@
     ],
     "license": "MIT"
   },
-  "modelMirror": "https://github.com/unhumankind/Prism/releases/download/v0.50.0"
+  "modelMirror": "https://github.com/unhumankind/Prism/releases/download/v0.52.0"
 }

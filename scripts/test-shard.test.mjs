@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { browserFiles, collectDurations, DURATIONS, durationsFile, durationTable, parseKeep, parseShard, parseSkip, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES, UI_SWEEP_FILES, withoutSkipped } from "./test-shard.mjs";
+import { browserFiles, collectDurations, DESKTOP_FILES, DURATIONS, durationsFile, durationTable, parseKeep, parseShard, parseSkip, readDurations, shardedFiles, shardFiles, testFiles, TIMING_FILES, UI_SWEEP_FILES, withoutSkipped } from "./test-shard.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const run = promisify(execFile);
@@ -21,13 +21,25 @@ test("every server test file runs in exactly one shard, whatever the shard count
   }
 });
 
-test("every server test file runs once, in one shard or in the timing run, and each timing file is a test file", async () => {
+test("every server test file runs once, in one shard, the timing run, or the desktop run, and each timing or desktop file is a test file", async () => {
   const files = testFiles();
-  for (const file of TIMING_FILES) assert.ok(files.includes(file), `${file} is a server test file`);
+  for (const file of [...TIMING_FILES, ...DESKTOP_FILES]) assert.ok(files.includes(file), `${file} is a server test file`);
   const durations = JSON.parse(await readFile(path.join(ROOT, DURATIONS), "utf8"));
   const sharded = shardFiles(shardedFiles(), durations, 4).flatMap((shard) => shard.files);
   assert.ok(!sharded.some((file) => TIMING_FILES.includes(file)), "no shard runs a timing file");
-  assert.deepEqual([...sharded, ...TIMING_FILES].sort(), files);
+  assert.ok(!sharded.some((file) => DESKTOP_FILES.includes(file)), "no shard runs a desktop file");
+  assert.ok(!TIMING_FILES.some((file) => DESKTOP_FILES.includes(file)), "the timing run holds no desktop file");
+  assert.deepEqual([...sharded, ...TIMING_FILES, ...DESKTOP_FILES].sort(), files);
+});
+
+test("--desktop lists the desktop files, which --keep brings into no shard or timing run", async () => {
+  const list = async (...args) => (await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), ...args, "--list"])).stdout.split("\n").filter(Boolean);
+  assert.deepEqual(await list("--desktop"), [...DESKTOP_FILES]);
+  const keep = ["--skip", "browser,ui-sweep", "--keep", DESKTOP_FILES.join(",")];
+  for (const args of [["--shard", "1/1", ...keep], ["--timing", ...keep]]) {
+    const listed = await list(...args);
+    assert.ok(!listed.some((file) => DESKTOP_FILES.includes(file)), `${args[0]} lists no desktop file that a pull request edits`);
+  }
 });
 
 test("--timing lists the timing files and runs nothing else", async () => {
@@ -59,7 +71,7 @@ test("a shard is named k/n with 1 <= k <= n", async () => {
   assert.deepEqual(parseShard("2/3"), { part: 2, parts: 3 });
   for (const text of ["0/3", "4/3", "1/0", "3", "a/b", undefined]) assert.throws(() => parseShard(text), /--shard takes k\/n/);
   const listed = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "1/1", "--list"], { cwd: ROOT });
-  assert.deepEqual(listed.stdout.trim().split("\n").sort(), shardedFiles(), "one shard of one lists every file but the timing files");
+  assert.deepEqual(listed.stdout.trim().split("\n").sort(), shardedFiles(), "one shard of one lists every file but the timing and desktop files");
   const refused = await run(process.execPath, [path.join(ROOT, "scripts/test-shard.mjs"), "--shard", "5/4"], { cwd: ROOT }).then(() => null, (error) => error);
   assert.ok(refused, "an out-of-range shard fails");
 });

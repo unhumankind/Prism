@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
+import { stableFolder } from "../channel.mjs";
 import { errorFields, log } from "../log.mjs";
 import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
 import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
@@ -104,7 +105,8 @@ export function contextEnvironment(context: Hello["context"], directory: string,
   }
   if (context.projectDir !== null && environment.CLAUDE_PROJECT_DIR === undefined) environment.CLAUDE_PROJECT_DIR = context.projectDir;
   if (context.pluginData !== null && environment.CLAUDE_PLUGIN_DATA === undefined && environment.PLUGIN_DATA === undefined) environment.PLUGIN_DATA = context.pluginData;
-  environment.PRISM_REVIEW_APP_DIR = directory;
+  // The stable folder each plugin derives its own folder from, so a stable plugin that a preview server starts never reaches the preview server.
+  environment.PRISM_REVIEW_APP_DIR = stableFolder(directory);
   // A context and a hook know they run under the personal server, so a context asks the server to launch an agent run rather than launching one itself.
   environment[PERSONAL_CONTEXT_VARIABLE] = "1";
   // The store clones are this server's, so its own Git settings reach a context for the store's Git commands alone, in one variable that

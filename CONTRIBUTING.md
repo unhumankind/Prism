@@ -69,6 +69,11 @@ src/                 # editable server, native helper, and hook sources
     session/         # host adapters, session facts, capacity, and tracing
   native-runtime/    # native helper packaged into runtime archives
   hooks/             # session hook entry points
+desktop/             # the desktop app's Cargo workspace
+  core/              # the shell's policy and behavior, a crate with no window and no process
+  app/               # the Tauri app, glue around core that draws the window, tray item, and notifications
+  licenses/          # license texts of crates whose packages carry none
+  package.json       # the pinned Tauri CLI
 dist/                # generated runtime and browser assets, same layout as src/; built, not committed
 test/                # server and native helper tests
 docs/                # user guide, feature files, and the Skill Definition Markdown standard
@@ -145,6 +150,23 @@ agy plugin install path/to/prism
 
 Run `agy plugin install` again after changing `dist/`, `skills/`, `mcp_config.json`, or `hooks.json` so Antigravity picks up the updated copy.
 
+### The desktop app
+
+The desktop app is a Tauri shell in `desktop/` that runs the built server on the native runtime's Node.js, and [its user guide](docs/user-guide/desktop-app.md) lists what each platform needs to build it.
+Besides the packages above, install the pinned Tauri CLI, then build the download of the machine you are on into `dist/desktop/`, a `.dmg` on macOS, an installer on Windows, and the `.deb` alone on Linux:
+
+```bash
+npm ci --prefix desktop --ignore-scripts
+npm run build:desktop                       # or: npm run build:desktop -- --out <dir>
+```
+
+`scripts/build-desktop.mjs` checks the toolchain and that `dist/` is fresh, stages the release package's entries, Node.js, and the license texts under `desktop/app/resources/`, runs Tauri, and lists what it wrote in `downloads.json`.
+The app's version is the one in the plugin manifests, so nothing under `desktop/` carries a version of its own.
+The scheme of the app's links stands only in the constant `LINK_SCHEME` in `desktop/core/src/links.rs`, from which the build registers it, so a new name changes that line and the user guide's links.
+Keep every decision in `desktop/core`, where `cargo test` reaches it without a window system, and keep `desktop/app` to turning platform events into its events and its effects into Tauri calls.
+Start a test build with its own `HOME`, because the app asks the Prism server of your sessions to close and takes its place.
+A server with a harness on its `PATH` can also start a real session by itself, such as a format migration of a project it lists, so keep harnesses out of that `PATH`.
+
 ## Validation
 
 ```bash
@@ -195,7 +217,8 @@ PRISM_REQUIRE_BROWSER=1 npm test
 Agents follow the [`ci-workflows`](.agents/skills/ci-workflows/SKILL.md) skill before renaming or changing workflows under `.github/workflows/`, and people follow the same conventions.
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, static-check, and smoke job passed.
+That limit counts files, so a test file never checks pages in several browsers at once; split a long check into files instead, as the layout check is.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, desktop, static-check, and smoke job passed.
 CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest `CI` run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
@@ -208,7 +231,7 @@ A test file that the pull request adds or edits runs on both systems whatever is
 The model-turn smoke test on the latest Codex runs only in the nightly and release runs, since its failures come from Codex releases rather than from a pull request.
 A browser failure on Windows in a file the pull request did not touch, or a failed whole-app check, therefore can show first on `main` or in the nightly run, which `Report main failures` records like any failure on `main`.
 Leave out the same files locally with `--skip browser`, `--skip ui-sweep`, or both, and keep some of them with `--keep`, as in `node scripts/test-shard.mjs --shard 2/8 --skip browser,ui-sweep --keep my-page-browser.test.mjs --list`.
-When `CI` fails on `main`, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
+When `CI` or `Mac checks` fails on `main`, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
 Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a `CI` attempt during the last seven days on a commit that later passed `CI`, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
@@ -228,6 +251,32 @@ Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them loc
 ```bash
 PRISM_REQUIRE_BROWSER=1 node scripts/test-shard.mjs --timing -- --test-timeout=1200000
 ```
+
+A test file that needs the desktop app's toolchain runs in no shard either.
+CI's `Desktop tests (Linux)` job, `desktop-tests` in `validate.yml`, builds `dist/`, installs Playwright's WebKit, the Rust toolchain, the Tauri CLI, and the GTK and WebKitGTK development packages, and runs only those files, and `ci-gate` waits for it.
+One of them opens every place of the review app in WebKit, the web view that the desktop window uses on macOS and Linux, and another builds the `.deb` and checks the server inside.
+Name such a file in `DESKTOP_FILES` in `scripts/test-shard.mjs`, in the same change as the code it tests.
+The job sets `PRISM_REQUIRE_DESKTOP=1`, under which a missing browser or toolchain fails the run instead of skipping its tests.
+Run the desktop files locally the way CI does; on macOS and Windows leave out `--with-deps`:
+
+```bash
+npm install -g playwright@1.63.0
+npx playwright install --with-deps webkit
+npm ci --prefix desktop --ignore-scripts
+PRISM_REQUIRE_DESKTOP=1 node scripts/test-shard.mjs --desktop -- --test-timeout=2400000
+node scripts/test-shard.mjs --desktop --list
+```
+
+While you change the desktop shell's crate, `cargo test --manifest-path desktop/Cargo.toml` runs its own tests, which need only the Rust toolchain.
+
+### Checks on a real Mac
+
+Most of CI runs on Linux and Windows, because GitHub is often short of Apple silicon Macs and cancels a job that gets none within about 15 minutes.
+`Mac checks` (`mac-checks.yml`) tests the native runtime on a Mac, builds the desktop app there, opens it from its `.dmg`, reads the review app's first page in its window, and asks it to quit.
+It runs on an Intel Mac for a pull request that changes the desktop app or the native runtime, and on an Apple silicon Mac every night on `main`.
+Its `desktop-mac-screenshot` artifact shows that window.
+A release adds one Apple silicon and one Intel job, which [Cutting a release](#cutting-a-release) describes.
+No check clicks the app's menu bar item or its notifications, or logs out of the Mac, so try those by hand when you change them.
 
 The committed tables are the fallback, so refresh them now and then: record the durations with a full run on that system and commit the rewritten file.
 The run writes the table of the system it runs on: run the first command on Linux, and the second on Windows, with the concurrency that CI uses there.
@@ -410,6 +459,7 @@ node scripts/review-demo/mockup-compare.mjs --out /tmp/mockup-compare
 
 It puts the demo app into the state of each mockup scene (Attention with a gate and Settings open, a slice with its diagram beside it, the command palette, the navigation drawer, and, beside the approved pictures of their mockups, the closed phone top bar from `scripts/review-demo/mockups/agent-activity/`, from the archive pictures in `scripts/review-demo/mockups/agent-session-archive/`, the roadmap with the agents menu open and the Agents page showing Archived with one session's details open, and, from the agent-facts pictures in `scripts/review-demo/mockups/agent-facts/`, the Agents page that names each agent by its own name and links its work item) and writes one picture per scene, width, theme, and density, the mockup on the left and the app on the right, with an `index.html` that shows them in pairs.
 Its harness setup scenes, from `settings-harnesses` to `update-toast`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/harness-setup/` of the Harnesses section, the Settings button advising a change, Settings opened by that advice, and the update toast, and answer the page's harness routes in the browser, so no harness program runs and no harness changes.
+Its desktop app scenes, `desktop-settings`, `desktop-notify`, and `desktop-quit`, put the demo app beside the approved pictures in `scripts/review-demo/mockups/desktop-app/` of the Desktop app section of Settings, the Notifications row, and the quit dialog, and answer the routes of a server that the desktop app started in the browser, so no desktop app runs and nothing quits.
 `--scenes`, `--widths`, `--themes`, and `--densities` narrow the run.
 Read every pair: the layout check finds broken layouts, but only this comparison shows a screen that works and still looks nothing like the design.
 Differences that come from the demo's data, or from mockup content that is deliberately out of scope, are expected; name them in the pull request.
@@ -487,7 +537,8 @@ ONNX Runtime stays pinned to `1.22.0` because the `1.30.0` package omits the Int
 `src/native-runtime/.npmrc` sets `install-links=true`, so npm copies the stub into `node_modules` instead of linking it, and the runtime archive contains a real directory.
 The smoke tests run the packaged Node helper without external executables.
 The MCP smoke test also checks native estimates, offline reuse, responsive discovery, and source changes.
-The release workflow builds and tests all five target platforms for the release pull request, and publishes nothing then.
+Packing compiles nothing for a machine, so CI packs both macOS archives on Linux, from the packages that `npm ci --os=darwin --cpu=arm64` (or `x64`) installs, with `node scripts/build-native-runtime.mjs --platform darwin-arm64` (or `darwin-x64`).
+The release workflow packs all five target platforms for the release pull request, tests the Linux and Windows ones, and publishes nothing then.
 After the merge it rebuilds the bundles from the release tag and uploads them, with the pinned model files, as assets of that release.
 Each release's package carries a manifest that names those assets, and its `modelMirror` points the runtime at the model files before it falls back to Hugging Face.
 No separate runtime release, publication branch, or manual manifest copy is involved.
@@ -496,7 +547,7 @@ An empty bundle manifest leaves semantic preparation unavailable and preserves l
 Use a host-owned `PRISM_NATIVE_ASSET_MANIFEST` path for local archive tests.
 Project files cannot select that manifest.
 
-Before a release becomes stable, CI runs the package's default manifest on all five platforms against the public assets.
+Before a release becomes stable, CI runs the package's default manifest on all five platforms, two of them Macs, against the public assets.
 Those checks include semantic discovery, retained receipts, and managed-addition readiness without a manifest override.
 Run `node scripts/native-build/mcp-smoke.mjs --default` to verify the manifest on `main` locally.
 
@@ -518,11 +569,30 @@ A development-only dependency, used only by tests, build scripts, linters, or CI
 | No license, unknown, or custom terms | Not allowed until the maintainer approves it |
 
 A package with a choice of licenses, such as `(MIT OR GPL-3.0)`, is used under the allowed one.
-`npm run check:licenses` enforces this table on every package in the npm lockfiles, and CI runs it.
+`npm run check:licenses` enforces this table on every package in the npm lockfiles and every crate in the Cargo lockfiles, and CI runs it.
 It treats every package that is not development-only as shipped, including optional platform packages.
 [`scripts/dependency-licenses.json`](scripts/dependency-licenses.json) holds the exact lists the check uses, so change it together with this table.
-An exception the maintainer approves goes under `approved` in that file, keyed by package name with the reason as its value.
-Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build collects.
+Its `lockfiles` lists the npm lockfiles, and its `cargoLockfiles` lists the Cargo lockfiles, whose crates all count as shipped apart from the workspace's own.
+A Cargo lockfile names no licenses, so the check takes each crate's license from [`scripts/cargo-licenses.json`](scripts/cargo-licenses.json) and fails on a crate that the file does not name.
+After a change to a Cargo lockfile, record the licenses again, which needs `cargo`, and commit the file with the lockfile:
+
+```bash
+node scripts/check-dependency-licenses.mjs --record-cargo
+```
+
+An exception the maintainer approves goes under `approved` in `scripts/dependency-licenses.json`, keyed by package or crate name with the reason as its value.
+A license the maintainer approves for every crate goes under `approvedLicenses`, keyed by its SPDX identifier.
+Every shipped dependency keeps its license text and copyright notice in `THIRD_PARTY_NOTICES.md`, under `vendor/`, or in the license files the native runtime build or the desktop build collects.
+The desktop build takes each crate's text from the crate, and fails on a crate that carries none until `desktop/licenses/` holds the text from its repository, unless the crate offers Apache-2.0.
+
+### Approved exceptions
+
+The maintainer approved these exceptions for the desktop app on 2026-12-09:
+
+- The crates `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`, and `option-ext`, under MPL-2.0, which Tauri compiles into the app unmodified.
+- The license `Unicode-3.0`, a permissive data license, for any crate.
+- The GTK and WebKitGTK libraries, under LGPL, as separate, unmodified shared libraries that users can replace.
+  The maintainer approved this one for an AppImage, and no download uses it while Linux ships the `.deb` alone.
 
 ## Writing skills
 
@@ -611,7 +681,7 @@ A pull request that changes the native runtime also gets its bundles on a prerel
 The workflow installs the preview from GitHub in Claude Code and Codex, then sets the `Preview` commit status on the head to its version and commit.
 Closing the pull request deletes the branch and its prereleases.
 Pull requests from forks get no preview, because their token cannot write to this repository.
-Do not install a preview on a machine with real records until the channel switch, which keeps a preview's server and store apart from the stable plugin's, ships.
+Switch to a preview with `node <stable Prism>/dist/server/cli.mjs channel pr <number>` and back with `channel stable`, which keep a preview's server and store clones apart from the stable plugin's, rather than installing `prism@prism-preview` by hand.
 
 ## Cutting a release
 
@@ -626,7 +696,7 @@ Anything you want to appear there belongs in a commit subject.
 
 The `Release readiness` status checks the pull request and publishes nothing.
 It refuses a version that is already tagged and a branch that does not contain `main`'s tip.
-It builds and tests the runtime on all five platforms and runs package validation.
+It packs the runtime of all five platforms, tests it on Linux and Windows, and runs package validation.
 It builds the release package and installs it in Claude Code and Codex through a catalog pinned to it, served from a local repository in place of GitHub.
 Wait for `Release readiness` to pass before you merge the release pull request.
 Release-please computes the version from commit prefixes, so the proposed version needs a review.
@@ -640,10 +710,11 @@ Both catalog entries on `main` pin the package tag and its commit, so a push to 
 After the merge, the release workflow publishes in this order, and each step runs only when the steps before it passed:
 
 1. Release-please tags the merge commit `v<version>` and creates a draft GitHub Release.
-2. CI validates the tagged commit, rebuilds the runtime bundles from it on all five platforms, and uploads them and the model files to the draft.
+2. CI validates the tagged commit, rebuilds the runtime bundles of all five platforms from it, and uploads them and the model files to the draft.
 3. CI builds the package with a runtime manifest that names those assets, commits it to the `package` line, and tags it.
-4. On all five platforms, CI installs the package from GitHub in Claude Code and Codex through a catalog pinned to it and calls a Prism tool through each host.
+4. On Linux and Windows, CI installs the package from GitHub in Claude Code and Codex through a catalog pinned to it and calls a Prism tool through each host.
 5. CI makes the Release a prerelease, which makes its assets public without making it the latest Release, and runs the package's default runtime from them on all five platforms.
+   The two Macs, one with Apple silicon and one with Intel, also install the package in both hosts and test the runtime here, so a fault that only a Mac shows appears at this step.
 6. CI makes the Release stable and latest.
 7. CI commits `chore: install <version>` to `main`, which pins both catalog entries to the package and sets `main`'s runtime manifest to the release's.
 

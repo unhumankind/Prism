@@ -126,6 +126,26 @@ test("the button opens a new tab with a fresh link at the page this tab shows, a
   assert.ok(await settled(() => writable.evaluate(() => sessionStorage.getItem("prism-write-session")), (token) => Boolean(token)), "the new tab keeps a write session");
 });
 
+test("a link with a fresh grant that opens in the tab that asked, at the page it already shows, lets that tab make changes", { skip, timeout: 90000 }, async (context) => {
+  await useAppDirectory(context);
+  const opened = [];
+  const { base } = await serveProject(context, await project(context), { openBrowser: async (url) => { opened.push(url); return true; } });
+  const page = await openPage(await launch(context), `${base}/review?artifact=attention`);
+  assert.equal(await settled(() => personalNotice(page), notice("link")), notice("link"));
+  await bannerButton(page, OFFER).click();
+  await bannerButton(page, "Open another tab").waitFor();
+  assert.equal(opened[0].split("#")[0], page.url(), "the link differs from the page's address in its fragment alone");
+
+  // The desktop app has one window, which navigates to the link.
+  const exchanged = page.waitForResponse((response) => response.url().endsWith("/api/write-session"));
+  await page.evaluate((url) => location.assign(url), opened[0]);
+  assert.equal((await exchanged).status(), 200, "the tab takes the grant");
+  assert.ok(await settled(() => page.evaluate(() => sessionStorage.getItem("prism-write-session")), (token) => Boolean(token)), "the tab keeps a write session");
+  await page.locator("#read-only").waitFor({ state: "hidden" });
+  const addresses = await page.evaluate(() => [location.href, ...navigation.entries().map((entry) => entry.url)]);
+  assert.deepEqual(addresses.filter((address) => address.includes("write=")), [], "neither the address nor the tab's history keeps the grant");
+});
+
 test("a button press the browser cannot answer turns the banner to a warning that names prism review", { skip, timeout: 60000 }, async (context) => {
   await useAppDirectory(context);
   const { base } = await serveProject(context, await project(context));

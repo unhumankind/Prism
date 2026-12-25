@@ -57,7 +57,7 @@ test("clauses 31, 32: the card of an ended gate shows How it ended with its reso
   const { review, root, answered, quoted } = await endedGates(t);
   await settled(() => attention(review), (value) => value.earlier.some((item) => item.id === quoted));
   const browser = await launch(t);
-  const page = await openPage(browser, reviewUrl(review.base, "attention"), { viewport: { width: 1440, height: 900 } });
+  const page = await openPage(browser, reviewUrl(review.base, "attention:answered"), { viewport: { width: 1440, height: 900 } });
   await waitForView(page);
   const sheet = (key) => page.locator(`[data-detail="${key}"]`);
   const closedText = await settled(() => sheet(`closed:${quoted}`).textContent().catch(() => ""), (value) => value.includes("How it ended"));
@@ -65,8 +65,11 @@ test("clauses 31, 32: the card of an ended gate shows How it ended with its reso
   const positions = lines.map((line) => closedText.indexOf(line));
   assert.ok(positions.every((position) => position > closedText.indexOf("How it ended")), closedText);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the lines show in order");
-  const answeredText = await settled(() => sheet(`answered:${answered}`).textContent().catch(() => ""), (value) => value.includes("How it ended"));
+  assert.deepEqual(page.errors, []);
+  const openPageView = await openPage(browser, reviewUrl(review.base, "attention"), { viewport: { width: 1440, height: 900 } });
+  await waitForView(openPageView);
+  const answeredText = await settled(() => openPageView.locator(`[data-detail="gate:${answered}"]`).textContent().catch(() => ""), (value) => value.includes("How it ended"));
   assert.ok(answeredText.includes(`${authorOf(root).name} answered in the review app on ${MACHINE}.`), answeredText);
   assert.ok(answeredText.includes(`Not proven: this rests on the word of the review app on ${MACHINE}.`), answeredText);
-  assert.deepEqual(page.errors, []);
+  assert.deepEqual(openPageView.errors, []);
 });

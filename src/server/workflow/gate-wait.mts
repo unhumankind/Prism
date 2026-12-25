@@ -96,9 +96,6 @@ export function gateSource({ projectRoot, initiative, artifact, scope }: { proje
   return async () => (await readCoordinationState({ projectRoot, initiative })).state?.pending ?? [];
 }
 
-/** The reason a gate that the person withdrew in the review browser closes with, which marks it as withdrawn rather than resolved. */
-export const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
-
 /** The text of a wait that found gates the person withdrew. */
 export function withdrawnText(value: any) {
   return value.withdrawn.map((item: any) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.${resolvedBy(item)}`).join("\n");

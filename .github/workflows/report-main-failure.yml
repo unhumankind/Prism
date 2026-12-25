@@ -1,9 +1,9 @@
 name: Report main failures
 
-# A failed CI run on main, after a push or in the nightly run, adds a comment to the open ci-main-failure issue, so the failure is recorded where people and agents look, not only in the Actions tab.
+# A failed CI or Mac checks run on main, after a push or in the nightly run, adds a comment to the open ci-main-failure issue, so the failure is recorded where people and agents look, not only in the Actions tab.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Mac checks]
     types: [completed]
     branches: [main]
 

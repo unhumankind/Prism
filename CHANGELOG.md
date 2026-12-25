@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.52.0](https://github.com/unhumankind/Prism/compare/v0.51.0...v0.52.0) (2026-12-25)
+
+
+### Added
+
+* **desktop:** build the local alpha of the desktop app ([#757](https://github.com/unhumankind/Prism/issues/757)) ([296c97b](https://github.com/unhumankind/Prism/commit/296c97bfbe6509f97ae657b19c0fb7e31d61e3c7))
+* **desktop:** keep a closed app in the menu bar and open places without a reload ([#767](https://github.com/unhumankind/Prism/issues/767)) ([2b1fbe0](https://github.com/unhumankind/Prism/commit/2b1fbe0c334fa09ab8051827d8f80dba37f32cd3))
+* switch Claude Code and Codex to a pull request's preview and back ([#765](https://github.com/unhumankind/Prism/issues/765)) ([f8712e8](https://github.com/unhumankind/Prism/commit/f8712e8fc3ff4d83f912f2078f3db624af9d4543)), closes [#762](https://github.com/unhumankind/Prism/issues/762) [#764](https://github.com/unhumankind/Prism/issues/764)
+
+
+### Fixed
+
+* keep a settings save's push unsigned and its new branch new ([#771](https://github.com/unhumankind/Prism/issues/771)) ([abaf3d6](https://github.com/unhumankind/Prism/commit/abaf3d6482e0a6247f689bc2fdce9ccea7ae63c7)), closes [#561](https://github.com/unhumankind/Prism/issues/561) [#562](https://github.com/unhumankind/Prism/issues/562)
+* let a pause apply after a session's own read took its answer ([#772](https://github.com/unhumankind/Prism/issues/772)) ([de79fde](https://github.com/unhumankind/Prism/commit/de79fde9b1d3858c750fc71a045b16a6897ed6e4)), closes [#682](https://github.com/unhumankind/Prism/issues/682)
+* never register a repository without its remote when Git cannot read it ([#777](https://github.com/unhumankind/Prism/issues/777)) ([4a321d5](https://github.com/unhumankind/Prism/commit/4a321d5857d5c3062a5e9cd346bc9011dddb9584))
+* say why a preview reads no records in a project without a record store ([#775](https://github.com/unhumankind/Prism/issues/775)) ([034eebd](https://github.com/unhumankind/Prism/commit/034eebdd7b8185cea7dc1e475b694789ba7e814c)), closes [#762](https://github.com/unhumankind/Prism/issues/762)
+
+## [0.51.0](https://github.com/unhumankind/Prism/compare/v0.50.0...v0.51.0) (2026-12-24)
+
+
+### Added
+
+* add work-item Inbox tab to initiative and slice pages ([#758](https://github.com/unhumankind/Prism/issues/758)) ([6ccc07b](https://github.com/unhumankind/Prism/commit/6ccc07b5db8748e9485510d406d55b63f81c3e4a))
+* redesign Attention inbox grouping and add team addressing ([8f4cad9](https://github.com/unhumankind/Prism/commit/8f4cad9ae0149d7a3f14bceb6257f6bffc7b5a50))
+
+
+### Fixed
+
+* **antigravity:** match simultaneous identical calls to their conversations in order ([#759](https://github.com/unhumankind/Prism/issues/759)) ([225990d](https://github.com/unhumankind/Prism/commit/225990ddd72418a3e9674109355eb3b5f4acdc5a)), closes [#749](https://github.com/unhumankind/Prism/issues/749)
+* **notes:** store where a note goes together with the note ([#756](https://github.com/unhumankind/Prism/issues/756)) ([7d996f8](https://github.com/unhumankind/Prism/commit/7d996f86d8f6fcf18e9f2c4bcd0a380d9cd7045e)), closes [#755](https://github.com/unhumankind/Prism/issues/755)
+* **store-sync:** start a busy-lock retry as soon as the failed sync ends, and treat Windows lock refusals as busy ([#761](https://github.com/unhumankind/Prism/issues/761)) ([939d105](https://github.com/unhumankind/Prism/commit/939d105d61f89dadd01c800a46b1a7f3206de1bc))
+* **store-sync:** sync again when another Git process holds a lock file for a moment ([#760](https://github.com/unhumankind/Prism/issues/760)) ([9819288](https://github.com/unhumankind/Prism/commit/9819288757cab263391d87657b5dbfca88b890d3))
+
 ## [0.50.0](https://github.com/unhumankind/Prism/compare/v0.49.0...v0.50.0) (2026-12-21)
 
 

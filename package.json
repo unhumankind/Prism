@@ -10,6 +10,7 @@
     "test:store-sync": "node scripts/test-store-sync.mjs",
     "validate:sdm": "node scripts/validate-sdm.mjs",
     "render": "bun scripts/render-diagrams.ts",
+    "build:desktop": "node scripts/build-desktop.mjs",
     "stage:native": "node scripts/native-build/stage.mjs",
     "check:licenses": "node scripts/check-dependency-licenses.mjs",
     "check:test-waits": "node scripts/check-test-waits.mjs",

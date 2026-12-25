@@ -155,7 +155,7 @@ jobs:
             const ready = process.env.READY === 'true';
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha: process.env.PR_SHA, state: ready ? 'success' : 'failure', context: 'Release readiness',
-              description: ready ? 'The runtime on all five platforms, validation, and the package install passed.' : 'Release readiness failed. Check the workflow run.',
+              description: ready ? 'The runtime on Linux and Windows, the macOS packing, validation, and the package install passed.' : 'Release readiness failed. Check the workflow run.',
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
             });
 
@@ -307,10 +307,20 @@ jobs:
       package_sha: ${{ needs.release-package.outputs.sha }}
       phase: public
 
+  # The one time a release needs a Mac: both kinds test the runtime, install the package, and run the public download.
+  release-verify-mac:
+    name: "Release: verify on Macs"
+    needs: [release-please, release-package, release-prerelease]
+    uses: ./.github/workflows/verify-mac.yml
+    with:
+      source_ref: ${{ needs.release-please.outputs.tag }}
+      package_ref: ${{ needs.release-package.outputs.tag }}
+      package_sha: ${{ needs.release-package.outputs.sha }}
+
   # The Release becomes stable before the pin commit, because that commit starts release-please, which reads a prerelease as no release.
   release-publish:
     name: "Release: publish"
-    needs: [release-please, release-package, release-verify-public]
+    needs: [release-please, release-package, release-verify-public, release-verify-mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write

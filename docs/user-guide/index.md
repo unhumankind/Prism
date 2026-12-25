@@ -17,6 +17,7 @@ This guide is split into focused user guides for everyday workflows and dedicate
 | Answer questions, inspect designs and diffs, or launch sessions in the browser | [Review app](review-app/index.md) |
 | Share requirements, decisions, and work state across checkouts and machines | [Shared records](shared-records/index.md) |
 | Search codebases, configure indexing, run structural checks, or track run costs | [Code intelligence](code-intelligence/index.md) |
+| Build and run Prism as a desktop app, without a harness | [Desktop app](desktop-app.md) |
 | Look up environment variables, API details, Git sync rules, or upgrade notes | [Reference](reference/index.md) |
 
 ## Guide sections
@@ -47,6 +48,10 @@ This guide is split into focused user guides for everyday workflows and dedicate
 - [Settings and harness plugins](review-app/settings-and-harnesses.md): understand read-only vs. writable tabs, edit initiative and workspace settings, and align harness plugins.
 - [Launched sessions and the Agents page](review-app/launched-sessions.md): launch headless runs from the app, confirm permission requests, monitor the Agents page, and stop, archive, or resume runs.
 - [ACP coding agents](review-app/acp-agents.md): declare local ACP agents, browse the public registry, and install, update, or remove coding agents safely.
+
+### [Desktop app](desktop-app.md)
+
+- [Desktop app](desktop-app.md): build and install the local alpha on macOS, Windows, or Linux, use its tray item and notifications, and replace or remove it.
 
 ### [Shared records](shared-records/index.md)
 

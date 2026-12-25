@@ -67,7 +67,7 @@ test("the initiative page tabs its slices, its root slice's design and views, an
   const page = await open(browser, base, INITIATIVE);
   const artifact = page.locator("#artifact");
   const tabs = artifact.getByRole("tablist", { name: "Initiative" });
-  assert.deepEqual((await eventually(async () => (await tabs.getByRole("tab").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim()), ["Slices 4", "Design", "Views 1", "Runs"])), ["Slices 4", "Design", "Views 1", "Runs"], "the Views tab counts the root slice's views once it is read");
+  assert.deepEqual((await eventually(async () => (await tabs.getByRole("tab").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim()), ["Inbox 2", "Slices 4", "Design", "Views 1", "Runs"])), ["Inbox 2", "Slices 4", "Design", "Views 1", "Runs"], "the Inbox and Views tabs count their items once read");
   assert.equal(await artifact.getByRole("tabpanel", { name: "Slices" }).locator(".initiative-toolbar").count(), 1, "the board, list, and graph choice stays on the Slices tab");
   await tabs.getByRole("tab", { name: /Design/ }).click();
   const design = artifact.getByRole("tabpanel", { name: "Design" });

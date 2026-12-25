@@ -33,22 +33,24 @@ import {
 import { nativeSemanticRuntime } from "../repository-intelligence/native-semantic-runtime.mjs";
 import { errorFields, log } from "../log.mjs";
 import { readIndexingStatus } from "../repository-intelligence/index-status.mjs";
-import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, normalizeTabs, READ_ONLY_NOTICE, readBody, readJson, send, sendJson, serveOutsideSession, servePageRoute, storeTabRef, wantsPage } from "./review-server.mjs";
+import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, normalizeTabs, openWritableTab, READ_ONLY_NOTICE, readBody, readJson, send, sendJson, serveOutsideSession, servePageRoute, storeTabRef, wantsPage } from "./review-server.mjs";
 import { loadAttention, recheckViews } from "./workspace-model.mjs";
 import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs";
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, folderGone, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, readRegistrations } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
+import { runningSessions } from "../session/launched-sessions.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs";
 import { PLUGIN_ROOT } from "../plugin-root.mjs";
+import { stableFolder } from "../channel.mjs";
 import { releaseKey } from "../installed-releases.mjs";
 import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
 import { markArrived, type MoveRecord, readArrival, writeMoveRecord } from "./release-move.mjs";
@@ -127,8 +129,12 @@ export function startReviewApp(options: any) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
 
-async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+// A server that the desktop app's entry starts passes `show`, which takes each browser open that this server would make, with the URL's
+// own write grant, and shows it in the desktop app's window instead, so a session's present and a read-only tab's request for a write tab
+// open no browser. It also passes `desktop`, through which the page reads and changes the desktop app's start at login and quits it.
+async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, desktop = null, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
+  const browserOpener = typeof show === "function" ? async (url: string) => { show(url); return true; } : systemOpener;
   let releaseLock: any;
   const stopped = new Promise<any>((resolve) => { releaseLock = resolve; });
   let close: (options?: any) => Promise<any> = () => Promise.resolve();
@@ -573,7 +579,8 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   // The Prism plugin of each harness: the listing reads it with the page's write session, and a change or a dismissal comes from the
   // review page with it, as a change to the app's workspaces does. A change runs only after the person confirms it outside the browser.
   const serverRelease = () => String(pluginVersion ?? "unknown");
-  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  // A harness run may load the stable plugin, so it takes the stable folder, from which a preview plugin derives its own again.
+  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: stableFolder(directory) });
   let harnessChange = false;
 
   async function harnessListing() {
@@ -591,6 +598,32 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       return;
     }
     sendJson(response, 200, (await harnessListing()).answer);
+  }
+
+  // What a page shows of the desktop app that started this server.
+  async function readDesktop(response: any) {
+    sendJson(response, 200, { openAtLogin: desktop.openAtLogin(), version: serverRelease(), running: await withRecordReads(() => runningSessions({ env: harnessEnv() })) });
+  }
+
+  // The desktop app applies the change and sends the choice it holds back, so this answers only that the change was passed on.
+  async function changeDesktop(request: any, response: any) {
+    if (refuseChange(request, response)) return;
+    let body: any;
+    try { body = await readJson(request); } catch { body = null; }
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 || typeof body.openAtLogin !== "boolean") {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of openAtLogin, true or false." });
+      return;
+    }
+    await desktop.setOpenAtLogin(body.openAtLogin);
+    sendJson(response, 202, {});
+  }
+
+  // The page asked the person before it sends this, so the server stops, once this answer has left it.
+  async function quitDesktop(request: any, response: any) {
+    if (refuseChange(request, response)) return;
+    await readBody(request);
+    response.once("close", () => void desktop.quit());
+    sendJson(response, 202, {});
   }
 
   // The body of a change or a dismissal, or null after answering its refusal: a JSON object whose release is the server's.
@@ -924,6 +957,39 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     return withRecordReads(() => loadAttention(root)).then((attention: any) => attention.gateCount, () => null);
   }
 
+  // What waits on the person in every workspace the app lists, as the desktop app's shell notifies it: each question of a gate, and each format
+  // migration run's question, with its workspace's name and the place that opens Attention with it selected. The item key is the one
+  // Attention's list gives the item, `gate:<gate id>` or `run:<run id>/<group id>`; a workspace whose records cannot be read lists none.
+  // Two listed workspaces can hold the records of one store, as checkouts that still name the store's address from before it moved do. A gate's id is
+  // drawn at random, so one gate in both is one question: it is listed once, under an id that names no workspace, for the workspace listed first.
+  async function waitingItems() {
+    const listed = new Set<string>();
+    const waiting: { id: string; title: string; project: string; place: string }[] = [];
+    for (const entry of await workspaceList()) {
+      const view = await viewOf(entry.id).catch(() => null);
+      if (!view?.root) continue;
+      const attention: any = await withRecordReads(() => loadAttention(view.root)).catch(() => null);
+      for (const item of attention?.needsYou ?? []) {
+        const key = item?.type === "gate" ? `gate:${item.id}` : item?.type === "migration-question" ? `run:${item.run}/${item.group}` : null;
+        // A question addressed to a teammate waits on them, so this computer does not notify it, as the counts leave it out.
+        if (!key || item.forMe === false) continue;
+        const id = item.type === "gate" ? `gate:${item.initiative?.id ?? ""}/${item.id}` : `${entry.id}/${key}`;
+        if (listed.has(id)) continue;
+        listed.add(id);
+        const files = item.files ?? [];
+        const title = item.type === "gate" ? String(item.question ?? "") : `Format migration · ${files[0]?.path ?? item.label ?? ""}${files.length > 1 ? ` and ${files.length - 1} more` : ""}`;
+        waiting.push({ id, title, project: entry.name, place: `w/${entry.id}/?artifact=attention&item=${encodeURIComponent(key)}` });
+      }
+    }
+    return waiting;
+  }
+
+  /** The place of the Agents page of the workspace that a registered checkout belongs to, under this app's root, or null for any other folder. */
+  function agentsPlace(checkout: string) {
+    const project = [...projects.values()].find((entry) => entry.root === checkout);
+    return project?.workspaceId ? `w/${project.workspaceId}/?artifact=agents` : null;
+  }
+
   // The slow parts of one project's entry in the project list, each kept as PROJECT_SUMMARY_MS says.
   function projectSummary(project: any) {
     return {
@@ -967,10 +1033,12 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   }
 
   // The app's root opens the live workspace used most recently, else the workspace used most recently, else the page without a workspace, which offers to add one.
-  async function serveRoot(request: any, response: any, prefix: string) {
+  // The desktop app's quit and Settings places are places of the root, so their `desktop` parameter goes along.
+  async function serveRoot(request: any, response: any, prefix: string, query: URLSearchParams) {
     const chosen = await mostRecentWorkspace();
     if (chosen) {
-      response.writeHead(302, { Location: `${prefix}/w/${chosen.id}/`, "Cache-Control": "no-store" });
+      const place = query.get("desktop");
+      response.writeHead(302, { Location: `${prefix}/w/${chosen.id}/${place === null ? "" : `?${new URLSearchParams({ desktop: place })}`}`, "Cache-Control": "no-store" });
       response.end();
       return;
     }
@@ -1010,7 +1078,14 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   }
 
   // A present answer that tells a presenting process that declared acceptsGrant to open a browser carries the one-time grant that process adds to the URL it opens.
+  // On a desktop server the app shows the window itself, with a grant of its own, and answers shown true. A presenting process that declared
+  // acceptsGrant, as every plugin release of this protocol does, opens a browser only when open is true, so it is answered open false too,
+  // and none of them opens a browser beside the window, also one of a release that does not know shown.
   function withGrant(answer: any, acceptsGrant: any) {
+    if (answer.open && typeof show === "function") {
+      show(withWriteGrant(answer.url, writeSessions.issueGrant()));
+      return { ...answer, ...(acceptsGrant ? { open: false } : {}), shown: true };
+    }
     return answer.open && acceptsGrant ? { ...answer, writeGrant: writeSessions.issueGrant() } : answer;
   }
 
@@ -1170,7 +1245,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       }
       // The app's own address opens the project an agent used last, live or not, so the project menu is always one click away.
       if (url.pathname === prefix || url.pathname === `${prefix}/`) {
-        await serveRoot(request, response, prefix);
+        await serveRoot(request, response, prefix, url.searchParams);
         return;
       }
       if (!url.pathname.startsWith(`${prefix}/`)) {
@@ -1243,14 +1318,31 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         await dismissHarnessOffer(request, response);
         return;
       }
+      if (desktop && route === "/api/desktop" && request.method === "GET") {
+        await readDesktop(response);
+        return;
+      }
+      if (desktop && route === "/api/desktop" && request.method === "PUT") {
+        await changeDesktop(request, response);
+        return;
+      }
+      if (desktop && route === "/api/desktop/quit" && request.method === "POST") {
+        await quitDesktop(request, response);
+        return;
+      }
       // About Prism reads the server's release and starter and the sessions of another release, from any page of the app.
       if (route === "/api/releases" && request.method === "GET") {
         send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
         return;
       }
-      // The page without a workspace reads only that it has none, and the page's own files, which every page shares.
+      // The page without a workspace offers to add one, which a read-only page cannot do, so it can ask for a page that can make changes too.
+      if (route === "/api/write-tab" && request.method === "POST") {
+        await openWritableTab(request, response, openWriteTab, () => `http://127.0.0.1:${port}${viewerPrefix()}/`);
+        return;
+      }
+      // The page without a workspace reads only that it has none and that it can ask for such a page, and the page's own files, which every page shares.
       if (route === "/api/index" && request.method === "GET") {
-        send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length }), "application/json; charset=utf-8");
+        send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length, writeTab: true }), "application/json; charset=utf-8");
         return;
       }
       if (route !== "/review" && await servePageRoute(request, response, route)) return;
@@ -1349,7 +1441,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
 
   // Earlier versions of registry agents that no launched session runs on any more are removed at start and on every sweep, so one
   // kept for a session goes even when the process that updated the agent, or the session's own supervisor, ended first.
-  const agentEnv = { ...process.env, PRISM_REVIEW_APP_DIR: directory };
+  const agentEnv = { ...process.env, PRISM_REVIEW_APP_DIR: stableFolder(directory) };
   void sweepUnusedVersions(agentEnv);
   const sweep = setInterval(() => {
     void sweepUnusedVersions(agentEnv);
@@ -1399,5 +1491,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
   };
 
   // `move` names the move that this server's stop recorded, with the real folder of its plugin, for its process to complete once it closed.
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
+  // `grantedUrl` adds a fresh one-time write grant to a URL of this server, for a window that the desktop app opens, and `attention` lists
+  // what waits on the person, which the desktop app's shell notifies.
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url: string) => withWriteGrant(url, writeSessions.issueGrant()), attention: waitingItems, agentsPlace, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }

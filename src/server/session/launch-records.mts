@@ -320,11 +320,13 @@ export async function listLaunchRecords(env: NodeJS.ProcessEnv) {
 /** The store location that decides which checkouts share launched sessions. */
 export async function storeLocation(projectRoot: string) {
   const described = await describeRecordStore(projectRoot);
-  if (!described.location) return `${described.kind}:${described.label}`;
+  // A project without a store has its own folder even where a preview reads no record there, so two such checkouts never share sessions.
+  const location = described.location ?? (described.kind === "project" ? path.join(await realpath(projectRoot), described.label) : null);
+  if (!location) return `${described.kind}:${described.label}`;
   try {
-    return await realpath(described.location);
+    return await realpath(location);
   } catch {
-    return path.resolve(described.location);
+    return path.resolve(location);
   }
 }
 

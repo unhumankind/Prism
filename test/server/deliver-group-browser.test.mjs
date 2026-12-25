@@ -18,11 +18,16 @@ const WITHDRAW_EFFECT = "Closes the question without an answer and removes it fr
 // This machine's writable review page on Attention, opened through Prism so it holds a write session.
 // The fixture's review server already spent its one-time browser open, so each tab opens through its own review server over the same project.
 // At phone width Attention shows only the list until an item is picked, so the helper picks the first item there.
-async function writablePage(t, review, { colorScheme = "light", width = 1440, height = 900 } = {}) {
+async function writablePage(t, review, { colorScheme = "light", width = 1440, height = 900, everyone = false } = {}) {
   const tab = await startActionReview(t, review.review.projectRoot);
   await tab.review.open(["attention"]);
   const page = await openPage(await launch(t), tab.opened.at(-1), { colorScheme, viewport: { width, height } });
   await waitForView(page);
+  if (everyone) {
+    const toggle = page.locator('[data-attention-audience]');
+    if (await toggle.count()) await toggle.getByText(/Everyone/).click();
+    await repainted(page);
+  }
   if (width < 700) { await page.locator("prism-inbox-item").first().click(); }
   await page.locator(`${SHEET} .gate-deliver`).first().waitFor();
   await repainted(page);
@@ -113,7 +118,7 @@ test("clauses 24, 26: a teammate's card says the answer is only recorded and off
   const server = await askerServer(t, s, { client: CLAUDE_CLIENT, env: { ...LOCAL_ENV, CLAUDE_CONFIG_DIR: await claudeConfig(elsewhere, TEAMMATE_ACCOUNT) }, app: elsewhere });
   await askGate(server);
   const review = await s.page();
-  const page = await writablePage(t, review);
+  const page = await writablePage(t, review, { everyone: true });
   const deliver = page.locator(`${SHEET} .gate-deliver`);
   assert.match((await deliver.innerText()).replace(/\s+/g, " "), new RegExp(TEAMMATE_NOTE.replace(/[.:]/g, "\\$&")));
   assert.equal(await deliver.locator("prism-menu-picker").count(), 0);

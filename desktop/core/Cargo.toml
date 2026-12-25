@@ -1,0 +1,12 @@
+[package]
+name = "prism-desktop-core"
+description = "The Prism desktop shell's policy and behavior, with no window and no process"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
