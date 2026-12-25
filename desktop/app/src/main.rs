@@ -6,7 +6,7 @@ mod glue;
 mod macos;
 
 use glue::{Glue, Input, WINDOW};
-use prism_desktop_core::{Event, Launch, Settings, Shell};
+use prism_desktop_core::{Arguments, Event, Launch, Settings, Shell, LINK_SCHEME};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -47,10 +47,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if std::env::args_os().any(|argument| argument == "--check") {
+    let arguments = Arguments::read(std::env::args_os());
+    if arguments.check {
         return check(&context, &bundle);
     }
-    match run(context, bundle) {
+    match run(context, bundle, arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("prism-desktop: {error}");
@@ -71,6 +72,7 @@ fn check(context: &Context, bundle: &Bundle) -> ExitCode {
         "nodePath": bundle.node,
         "entry": bundle.entry,
         "settings": bundle.settings,
+        "linkScheme": LINK_SCHEME,
     });
     println!("{report:#}");
     if node.as_deref() == Some(NODE_VERSION) && bundle.entry.is_file() {
@@ -87,9 +89,9 @@ fn version_of(node: &Path) -> Option<String> {
     Some(String::from_utf8(output.stdout).ok()?.trim().trim_start_matches('v').into())
 }
 
-fn run(context: Context, bundle: Bundle) -> Result<(), String> {
+fn run(context: Context, bundle: Bundle, arguments: Arguments) -> Result<(), String> {
     let home = dirs::home_dir().ok_or("no home folder")?;
-    let hidden = std::env::args_os().any(|argument| argument == "--hidden");
+    let Arguments { hidden, link, .. } = arguments;
     let shell = Shell::new(Settings::load(&bundle.settings), Launch { node: bundle.node, entry: bundle.entry, home, hidden });
     let (sender, receiver) = mpsc::channel();
     let send = {
@@ -99,6 +101,11 @@ fn run(context: Context, bundle: Bundle) -> Result<(), String> {
             let _ = sender.send(input);
         }
     };
+
+    // The glue handles `Start` before it reads this.
+    if let Some(link) = link {
+        send(Input::Event(Event::LinkOpened { link }));
+    }
 
     let second = send.clone();
     let menu = send.clone();
@@ -114,7 +121,7 @@ fn run(context: Context, bundle: Bundle) -> Result<(), String> {
     };
     let app = builder
         // First, so a second start hands over before it does anything else.
-        .plugin(tauri_plugin_single_instance::init(move |_, _, _| second(Input::Event(Event::SecondInstance))))
+        .plugin(tauri_plugin_single_instance::init(move |_, arguments, _| second(Input::Event(Arguments::read(arguments).second_start()))))
         .plugin(tauri_plugin_notification::init())
         // The window's own handlers route each link, and no page may call the plugin that the script would call.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
@@ -157,6 +164,13 @@ fn run(context: Context, bundle: Bundle) -> Result<(), String> {
         },
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => window(Input::Event(Event::SecondInstance)),
+        // macOS hands over a link this way, never as an argument.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            for url in urls {
+                window(Input::Event(Event::LinkOpened { link: url.into() }));
+            }
+        }
         _ => {}
     });
     Ok(())
