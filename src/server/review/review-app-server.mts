@@ -33,7 +33,7 @@ import {
 import { nativeSemanticRuntime } from "../repository-intelligence/native-semantic-runtime.mjs";
 import { errorFields, log } from "../log.mjs";
 import { readIndexingStatus } from "../repository-intelligence/index-status.mjs";
-import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, normalizeTabs, READ_ONLY_NOTICE, readBody, readJson, send, sendJson, serveOutsideSession, servePageRoute, storeTabRef, wantsPage } from "./review-server.mjs";
+import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, normalizeTabs, openWritableTab, READ_ONLY_NOTICE, readBody, readJson, send, sendJson, serveOutsideSession, servePageRoute, storeTabRef, wantsPage } from "./review-server.mjs";
 import { loadAttention, recheckViews } from "./workspace-model.mjs";
 import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs";
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
@@ -1335,9 +1335,14 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
         send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
         return;
       }
-      // The page without a workspace reads only that it has none, and the page's own files, which every page shares.
+      // The page without a workspace offers to add one, which a read-only page cannot do, so it can ask for a page that can make changes too.
+      if (route === "/api/write-tab" && request.method === "POST") {
+        await openWritableTab(request, response, openWriteTab, () => `http://127.0.0.1:${port}${viewerPrefix()}/`);
+        return;
+      }
+      // The page without a workspace reads only that it has none and that it can ask for such a page, and the page's own files, which every page shares.
       if (route === "/api/index" && request.method === "GET") {
-        send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length }), "application/json; charset=utf-8");
+        send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length, writeTab: true }), "application/json; charset=utf-8");
         return;
       }
       if (route !== "/review" && await servePageRoute(request, response, route)) return;
