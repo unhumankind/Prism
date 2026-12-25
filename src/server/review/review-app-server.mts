@@ -928,10 +928,11 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
 
   // Grants one browser open while no writable tab of any project is connected and no other open was granted within the open lease.
   // A client that does not declare acceptsGrant opens a tab that can never take a write session, so for it every connected tab counts, as before write sessions.
-  function grantOpen(acceptsGrant: any, now = Date.now()) {
+  // The desktop app opens a window for a session's start only when it has none, so a start there takes no lease: the page that the session presents next must still show.
+  function grantOpen(acceptsGrant: any, now = Date.now(), { lease = true } = {}) {
     const connected = acceptsGrant ? writableViewerCount() : viewerCount();
     const open = connected === 0 && now - openGrantedAt >= OPEN_LEASE_MS;
-    if (open) openGrantedAt = now;
+    if (open && lease) openGrantedAt = now;
     return open;
   }
 
@@ -1130,7 +1131,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
       // A session start asks only whether to open a window, and leaves tabs and other projects' notices alone.
       if (body.open === true && body.start === true) {
         await touch(project);
-        return withGrant({ url: review.reviewUrl([]), open: grantOpen(acceptsGrant), session: review.getSession() }, acceptsGrant, { sessionStart: true });
+        return withGrant({ url: review.reviewUrl([]), open: grantOpen(acceptsGrant, Date.now(), { lease: !show }), session: review.getSession() }, acceptsGrant, { sessionStart: true });
       }
       if (body.open === true) {
         const tabs = normalizeTabs(body.tabs);
