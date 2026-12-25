@@ -437,6 +437,9 @@ function withLayer(store: RecordStore): RecordStore {
 
 const previewNeedsRemote = (what: string) => `${what}, and this Prism is a preview of a pull request, which uses only the prepared clone of a record store named by a Git remote, so it reads and writes no record here.`;
 
+// A preview writes no record into a checkout, so a project without a store has no records there.
+const previewNeedsStore = () => previewNeedsRemote("This project names no record store and keeps its records in the checkout");
+
 // A store without a checkout, such as an added workspace's, is served in a preview only through a managed clone of the preview's stores folder,
 // so an added folder store, which is the person's own folder, is never read or written by a preview.
 async function previewCheckoutlessRefusal(checkoutless: { base: string; label: string }) {
@@ -461,7 +464,7 @@ async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const { workspace } = config;
   const configured = workspace?.store ?? null;
   // A preview runs unmerged code, so it writes records only into the prepared clone of a store named by a Git remote, on its own branch, never into a checkout or a store folder.
-  if (configured === null && channel.channel === "preview") throw fail("store_unavailable", previewNeedsRemote("This project names no record store and keeps its records in the checkout"));
+  if (configured === null && channel.channel === "preview") throw fail("store_unavailable", previewNeedsStore());
   if (configured === null) return { root, base: path.join(root, RECORD_DIRECTORY), contain: root, external: false, sync: false };
   checkArtifactFolders(config);
   if (isRemoteStore(configured)) {
@@ -622,7 +625,10 @@ export async function describeRecordStore(projectRootPath: string) {
     return { kind: "remote", label: checkoutless.label, location: checkoutless.base, sync: checkoutless.sync };
   }
   const configured = (await readWorkflowConfig(root)).workspace?.store ?? null;
-  if (configured === null) return { kind: "project", label: RECORD_DIRECTORY, location: path.join(root, RECORD_DIRECTORY), sync: false };
+  if (configured === null) {
+    if (channel.channel === "preview") return { kind: "project", label: RECORD_DIRECTORY, location: null, sync: false, unavailable: previewNeedsStore() };
+    return { kind: "project", label: RECORD_DIRECTORY, location: path.join(root, RECORD_DIRECTORY), sync: false };
+  }
   const kind = isRemoteStore(configured) ? "remote" : "folder";
   const label = kind === "remote" ? remoteLabel(configured) ?? "remote store" : configured;
   try {

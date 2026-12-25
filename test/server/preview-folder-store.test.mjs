@@ -65,3 +65,40 @@ test("§6: a preview adds no folder store as a workspace and reads or writes no 
   assert.equal(git(folder, "status", "--porcelain", "--ignored"), "", "the folder store has no new file");
   assert.deepEqual(await readdir(folder), entries, "nothing was written into the folder store");
 });
+
+// Describes a project without a record store, in the plugin's own channel.
+const STORELESS_PROBE = `
+const [plugin, ...roots] = process.argv.slice(1);
+const load = (file) => import(new URL(file, plugin).href);
+const records = await load("dist/server/workflow/record-store.mjs");
+const launches = await load("dist/server/session/launch-records.mjs");
+const results = [];
+for (const root of roots) results.push({
+  described: await records.describeRecordStore(root),
+  refusal: await records.recordStoreOf(root).then(() => null, (error) => error.message),
+  location: await launches.storeLocation(root)
+});
+process.stdout.write(JSON.stringify(results));
+`;
+
+test("§6: a project without a record store is described as unavailable in a preview, and as kept in the checkout in the stable channel", async (t) => {
+  const stable = await pluginCopy(t, "0.49.0");
+  const preview = await pluginCopy(t, CHANNEL.version);
+  await writeFile(path.join(preview, "channel.json"), `${JSON.stringify(CHANNEL, null, 2)}\n`);
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-preview-storeless-")));
+  removeLast(t, parent);
+  const roots = [path.join(parent, "one"), path.join(parent, "two")];
+  for (const root of roots) await mkdir(root);
+  const env = isolatedEnv({ PRISM_REVIEW_APP_DIR: path.join(parent, "app"), PRISM_APART_DIR: path.join(parent, "apart") });
+  const probe = (plugin) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", STORELESS_PROBE, pathToFileURL(`${plugin}${path.sep}`).href, ...roots], { cwd: parent, env, encoding: "utf8" }));
+  for (const [index, result] of probe(stable).entries()) {
+    assert.deepEqual(result.described, { kind: "project", label: ".prism", location: path.join(roots[index], ".prism"), sync: false });
+    assert.equal(result.refusal, null);
+    assert.equal(result.location, path.join(roots[index], ".prism"));
+  }
+  for (const [index, result] of probe(preview).entries()) {
+    assert.match(result.refusal, /names no record store/);
+    assert.deepEqual(result.described, { kind: "project", label: ".prism", location: null, sync: false, unavailable: result.refusal });
+    assert.equal(result.location, path.join(roots[index], ".prism"), "two checkouts without a store share no launched sessions");
+  }
+});
