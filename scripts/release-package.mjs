@@ -13,6 +13,8 @@ export const PACKAGE_ENTRIES = [
   "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"
 ];
 export const PACKAGE_TAG_PREFIX = "prism--v";
+export const SERVER_RELEASE_FILE = "server-release.json";
+const RELEASE_TAG = /^v(\d+\.\d+\.\d+)$/;
 export const RUNTIME_MANIFEST = "vendor/native-runtime/manifest.json";
 export const RELEASE_IDENTITY = { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" };
 const CATALOGS = [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"];
@@ -60,7 +62,21 @@ async function readRecords(directory) {
   return Object.fromEntries(await Promise.all(PLATFORMS.map(async platform => [platform, JSON.parse(await readFile(path.join(directory, `${platform}.json`), "utf8"))])));
 }
 
+/**
+ * What the package of `release` states about itself in server-release.json, from the built code of the checkout at `root`, so a stated
+ * store format is the one that its server writes. Rejects when a plugin manifest there names another release.
+ */
+export async function serverRelease(root, release) {
+  for (const manifest of PLUGIN_MANIFESTS) {
+    const { version } = JSON.parse(await readFile(path.join(root, manifest), "utf8"));
+    if (version !== release) throw new Error(`${manifest} names release ${version}, not ${release}.`);
+  }
+  const { releaseFacts } = await import(pathToFileURL(path.join(root, "dist/server/server-release.mjs")).href);
+  return releaseFacts(release);
+}
+
 // Writes the package tree for one release into `out`, which must not exist or must be replaceable.
+// With the tag of a release, `v<release>`, the package also states that release in server-release.json, which makes it a release package.
 // With metadata null, the checkout's runtime manifest is kept as it is, which on main names the latest release's assets.
 export async function buildPackage({ checkout, out, repository, tag, metadata }) {
   const files = [...trackedFiles(checkout), ...await generatedFiles(checkout)];
@@ -75,10 +91,17 @@ export async function buildPackage({ checkout, out, repository, tag, metadata })
   // A marketplace added at a package tag then installs exactly that package.
   await localCatalog(out);
   const original = JSON.parse(await readFile(path.join(checkout, RUNTIME_MANIFEST), "utf8"));
-  if (metadata === null) return { files: files.length, manifest: original };
+  const release = RELEASE_TAG.exec(tag ?? "")?.[1];
+  // Only a build of a release's own tag states a release, so a preview, a rehearsal of another tag, or a development build never passes for one.
+  const written = async () => {
+    if (release === undefined) return files.length;
+    await writeFile(path.join(out, SERVER_RELEASE_FILE), `${JSON.stringify(await serverRelease(checkout, release), null, 2)}\n`);
+    return files.length + 1;
+  };
+  if (metadata === null) return { files: await written(), manifest: original };
   const manifest = publishedManifest(original, await readRecords(metadata), releaseBase(repository, tag));
   await writeFile(path.join(out, RUNTIME_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
-  return { files: files.length, manifest };
+  return { files: await written(), manifest };
 }
 
 async function localCatalog(root) {

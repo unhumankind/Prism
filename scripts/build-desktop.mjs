@@ -107,9 +107,17 @@ async function crateNotices(host) {
   ].join("\n\n") + "\n";
 }
 
-async function stage({ node, host }) {
+// The tag of the release that this checkout is, or null for any other commit or a changed checkout, whose app carries a development copy.
+function sourceTag(version) {
+  const git = (...args) => answers("git", ["-C", ROOT, ...args])?.trim() ?? null;
+  const tag = `v${version}`;
+  const head = git("rev-parse", "--verify", "HEAD^{commit}");
+  return head !== null && head === git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`) && git("status", "--porcelain") === "" ? tag : null;
+}
+
+async function stage({ node, host }, version) {
   await rm(RESOURCES, { recursive: true, force: true });
-  await buildPackage({ checkout: ROOT, out: path.join(RESOURCES, "prism"), metadata: null });
+  await buildPackage({ checkout: ROOT, out: path.join(RESOURCES, "prism"), tag: sourceTag(version), metadata: null });
   const staged = path.join(RESOURCES, "node", path.basename(node));
   await mkdir(path.dirname(staged), { recursive: true });
   await copyFile(node, staged);
@@ -138,7 +146,7 @@ async function build(out) {
   const bundles = path.join(TARGET, "release/bundle");
   const { format, bundle } = DOWNLOADS[PLATFORM];
   try {
-    await stage(tools);
+    await stage(tools, version);
     await rm(bundles, { recursive: true, force: true });
     // Tauri's bundler registers the scheme from this key without the plugin that it names. On Linux, desktop-file-utils keeps the system's
     // list of the apps that open each scheme.
