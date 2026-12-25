@@ -13,12 +13,14 @@ Follow these conventions and check every coupled file whenever you change a work
 | File | Workflow name | Trigger | Purpose |
 |---|---|---|---|
 | `.github/workflows/validate.yml` | `CI` | `pull_request`, push to `main`, daily cron, `workflow_call` | Build `dist/`, run test shards, timing tests, static checks, and host smoke tests |
-| `.github/workflows/native-runtime.yml` | `Native runtime` | Native/runtime path changes on PR, `workflow_dispatch`, `workflow_call` | Build and test native semantic runtime bundles across five platforms |
+| `.github/workflows/native-runtime.yml` | `Native runtime` | Native/runtime path changes on PR, `workflow_dispatch`, `workflow_call` | Build and test the native runtime on Linux and Windows, and pack both macOS bundles on Linux |
 | `.github/workflows/release.yml` | `Release` | Push to `main`, `workflow_dispatch` | Run release readiness checks and publish packages and release assets |
 | `.github/workflows/preview.yml` | `Preview` | `pull_request` labeled `preview`, synchronize, reopened, closed | Build a same-repository pull request's preview package onto `preview/pr-<number>`, verify it installs in both hosts, report the `Preview` commit status, and delete the branch and `preview-pr-<number>-*` prereleases when the pull request closes |
-| `.github/workflows/verify-package.yml` | `Verify release package` | `workflow_call` | Verify draft package installation and public release assets across five platforms |
+| `.github/workflows/verify-package.yml` | `Verify release package` | `workflow_call` | Verify draft package installation and public release assets on Linux and Windows |
+| `.github/workflows/verify-mac.yml` | `Verify release on Macs` | `workflow_call` | Test the runtime, the package's installation, and its public assets on one Apple silicon and one Intel Mac per release |
+| `.github/workflows/mac-checks.yml` | `Mac checks` | Desktop app or native runtime path changes on PR (Intel), nightly cron (Apple silicon), `workflow_dispatch` | Test the native runtime on a Mac, then build, open, and quit the desktop app |
 | `.github/workflows/contribution.yml` | `Contribution rules` | `pull_request_target` | Enforce DCO sign-off, ownership declaration, proposal link, and authorization |
-| `.github/workflows/report-main-failure.yml` | `Report main failures` | `workflow_run` on `CI` for `main` | Comment on the open `ci-main-failure` issue when `CI` fails on push or schedule |
+| `.github/workflows/report-main-failure.yml` | `Report main failures` | `workflow_run` on `CI` and `Mac checks` for `main` | Comment on the open `ci-main-failure` issue when either fails on push or schedule |
 | `.github/workflows/flake-log.yml` | `Flaky test log` | Every 6 hours, `workflow_dispatch` | Rewrite `ci-flaky-tests` and file bugs for tests that failed then passed on the same commit |
 | `.github/workflows/antigravity-canary.yml` | `Antigravity canary` | Daily cron, `workflow_dispatch` | Run optional live Antigravity host smoke check |
 | `.github/workflows/store-read-performance.yml` | `Store read performance` | Daily cron, `workflow_dispatch` | Measure personal server store read budgets against threshold budgets |
@@ -51,8 +53,10 @@ Follow these conventions and check every coupled file whenever you change a work
 ## Cross-file couplings
 
 - `.github/workflows/validate.yml` keeps its filename even though its workflow `name:` is `CI`, because both `shard-durations` inside `validate.yml` and [`scripts/flake-log.mjs`](../../../scripts/flake-log.mjs) query `actions/workflows/validate.yml/runs`.
-- Renaming the `CI` workflow `name:` requires updating `workflows: [CI]` in [`.github/workflows/report-main-failure.yml`](../../../.github/workflows/report-main-failure.yml), comments in `.github/workflows/flake-log.yml`, and prose in [`scripts/report-ci-failure.mjs`](../../../scripts/report-ci-failure.mjs), [`scripts/flake-log.mjs`](../../../scripts/flake-log.mjs), and [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
+- Renaming the `CI` workflow `name:` requires updating `workflows: [CI, Mac checks]` in [`.github/workflows/report-main-failure.yml`](../../../.github/workflows/report-main-failure.yml), comments in `.github/workflows/flake-log.yml`, and prose in [`scripts/report-ci-failure.mjs`](../../../scripts/report-ci-failure.mjs), [`scripts/flake-log.mjs`](../../../scripts/flake-log.mjs), and [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
 - Renaming `ci-gate`, `test-shards`, or `ci-gate`'s `needs:` requires updating [`test/server/review-ci-browser.test.mjs`](../../../test/server/review-ci-browser.test.mjs), while keeping the two `"clause 83: ..."` test titles unchanged because [`docs/plans/review-app-places/kept-tests.json`](../../../docs/plans/review-app-places/kept-tests.json) freezes them.
+- The steps that test the native runtime are one composite action, [`.github/actions/test-native-runtime`](../../../.github/actions/test-native-runtime/action.yml), which `native-runtime.yml`, `mac-checks.yml`, and `verify-mac.yml` run from the commit they check out.
+- Keep macOS jobs few: GitHub cancels an Apple silicon job that gets no machine within about 15 minutes, which stops whatever waits for it.
 - Updating contributor skills under `.agents/skills/` stays out of released plugin packages because [`scripts/release-package.mjs`](../../../scripts/release-package.mjs) packages `.agents/plugins` rather than `.agents`.
 - Renaming `desktop-tests`, or changing its WebKit install, its `PRISM_REQUIRE_DESKTOP`, or its `--desktop` run, requires updating the frozen [`test/server/desktop-webkit-browser.test.mjs`](../../../test/server/desktop-webkit-browser.test.mjs) through a contract change.
 - Renaming `store-compat` or its `Store compatibility` name, or changing how it finds the pinned release or the `store-format` label, requires updating the frozen [`test/server/store-compat-ci.test.mjs`](../../../test/server/store-compat-ci.test.mjs) through a contract change.
@@ -66,7 +70,7 @@ Follow these conventions and check every coupled file whenever you change a work
 Run these checks after editing workflows, reporting scripts, or contributor skill packaging:
 
 ```bash
-ruby -e 'require "yaml"; Dir[".github/workflows/*.yml"].each { |f| YAML.load_file(f) }'
+ruby -e 'require "yaml"; Dir[".github/**/*.yml"].each { |f| YAML.load_file(f) }'
 PRISM_REQUIRE_BROWSER=1 node --test test/server/review-ci-browser.test.mjs test/server/review-places-kept-tests.test.mjs test/server/store-access-check.test.mjs test/server/store-read-performance-check.test.mjs
 node --test scripts/*.test.mjs
 claude plugin validate . --strict
