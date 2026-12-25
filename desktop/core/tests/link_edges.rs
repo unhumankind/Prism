@@ -1,10 +1,13 @@
 //! The edges of reading a link and of holding one, beside the cases of `links.rs`.
 
-use prism_desktop_core::{link_place, Arguments, Effect, Event, Launch, MenuItem, Settings, Shell};
+use prism_desktop_core::{link_place, Arguments, Effect, Event, Launch, MenuItem, Settings, Shell, LINK_SCHEME};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-const WORKSPACE: &str = "prism://open/w/0123456789abcdef/";
+/// The link of a workspace.
+fn workspace() -> String {
+    format!("{LINK_SCHEME}://open/w/0123456789abcdef/")
+}
 
 fn line(value: Value) -> Event {
     Event::Line(value.to_string())
@@ -12,6 +15,7 @@ fn line(value: Value) -> Event {
 
 #[test]
 fn a_value_is_decoded_once_and_encoded_again() {
+    let workspace = workspace();
     let cases = [
         // The review app writes a space as a plus sign.
         ("docs/a+b.md", "docs%2Fa+b.md"),
@@ -27,33 +31,34 @@ fn a_value_is_decoded_once_and_encoded_again() {
     ];
     for (given, kept) in cases {
         let place = format!("w/0123456789abcdef/?artifact={kept}");
-        assert_eq!(link_place(&format!("{WORKSPACE}?artifact={given}")), Some(place), "{given}");
+        assert_eq!(link_place(&format!("{workspace}?artifact={given}")), Some(place), "{given}");
     }
-    let no_slash = "prism://open/w/0123456789abcdef?artifact=roadmap";
-    assert_eq!(link_place(no_slash).as_deref(), Some("w/0123456789abcdef/?artifact=roadmap"));
+    let no_slash = format!("{}?artifact=roadmap", workspace.trim_end_matches('/'));
+    assert_eq!(link_place(&no_slash).as_deref(), Some("w/0123456789abcdef/?artifact=roadmap"));
 }
 
 #[test]
 fn a_text_that_a_url_parser_would_repair_is_refused() {
+    let workspace = workspace();
     for link in [
-        format!("{WORKSPACE}?"),
-        format!("{WORKSPACE}?artifact"),
-        format!("{WORKSPACE}?artifact=roadmap&"),
-        format!("{WORKSPACE}?&artifact=roadmap"),
-        format!("{WORKSPACE}?%61rtifact=roadmap"),
-        format!("{WORKSPACE}?artifact=a%"),
-        format!("{WORKSPACE}?artifact=a%2"),
-        format!("{WORKSPACE}?artifact=a%+1"),
-        format!("{WORKSPACE}?artifact=a%C2%85"),
-        format!("{WORKSPACE}?artifact=road\nmap"),
-        format!("{WORKSPACE}#"),
-        format!("{WORKSPACE}/"),
-        format!("{WORKSPACE}\n"),
-        format!(" {WORKSPACE}"),
-        WORKSPACE.replace("open", "OPEN"),
-        WORKSPACE.replace("w/", "./w/"),
-        WORKSPACE.replace("//open/", "\\\\open\\"),
-        WORKSPACE.replace("0123", "０123"),
+        format!("{workspace}?"),
+        format!("{workspace}?artifact"),
+        format!("{workspace}?artifact=roadmap&"),
+        format!("{workspace}?&artifact=roadmap"),
+        format!("{workspace}?%61rtifact=roadmap"),
+        format!("{workspace}?artifact=a%"),
+        format!("{workspace}?artifact=a%2"),
+        format!("{workspace}?artifact=a%+1"),
+        format!("{workspace}?artifact=a%C2%85"),
+        format!("{workspace}?artifact=road\nmap"),
+        format!("{workspace}#"),
+        format!("{workspace}/"),
+        format!("{workspace}\n"),
+        format!(" {workspace}"),
+        workspace.replace("open", "OPEN"),
+        workspace.replace("w/", "./w/"),
+        workspace.replace("//open/", "\\\\open\\"),
+        workspace.replace("0123", "０123"),
     ] {
         assert_eq!(link_place(&link), None, "{link:?}");
     }
@@ -61,7 +66,8 @@ fn a_text_that_a_url_parser_would_repair_is_refused() {
 
 #[test]
 fn a_link_may_have_2048_bytes_and_no_more() {
-    let start = format!("{WORKSPACE}?artifact=");
+    let workspace = workspace();
+    let start = format!("{workspace}?artifact=");
     let longest = format!("{start}{}", "a".repeat(2048 - start.len()));
     assert!(link_place(&longest).is_some());
     assert_eq!(link_place(&format!("{longest}a")), None);
@@ -70,8 +76,9 @@ fn a_link_may_have_2048_bytes_and_no_more() {
 #[cfg(unix)]
 #[test]
 fn a_link_argument_that_is_not_utf_8_is_a_link_that_names_no_page() {
+    let workspace = workspace();
     use std::os::unix::ffi::OsStringExt;
-    let mut bytes = format!("{WORKSPACE}?artifact=a").into_bytes();
+    let mut bytes = format!("{workspace}?artifact=a").into_bytes();
     bytes.push(0xff);
     let given = ["prism-desktop".into(), std::ffi::OsString::from_vec(bytes), "--check".into()];
     let read = Arguments::read(given);
@@ -85,7 +92,7 @@ fn a_reason_that_comes_after_the_exit_keeps_the_link_that_came_between() {
     let mut shell = Shell::new(Settings::default(), launch);
     shell.handle(Event::Start);
     shell.handle(Event::EntryExited);
-    shell.handle(Event::LinkOpened { link: WORKSPACE.into() });
+    shell.handle(Event::LinkOpened { link: workspace() });
     shell.handle(line(json!({ "type": "stopped", "reason": "the server closed" })));
     shell.handle(Event::Menu(MenuItem::StartServer));
     let ready = shell.handle(line(json!({ "type": "ready", "url": "http://127.0.0.1:47613/session/token/" })));

@@ -74,6 +74,7 @@ test("§34 §33 §36 the Linux build writes the .deb alone with its listing, and
   execFileSync("dpkg-deb", ["-x", path.join(folder, `Prism-${RELEASE}-${PLATFORM}.deb`), unpacked]);
   const control = execFileSync("dpkg-deb", ["-f", path.join(folder, `Prism-${RELEASE}-${PLATFORM}.deb`), "Depends"], { encoding: "utf8" });
   assert.match(control, /libwebkit2gtk-4\.1/);
+  assert.match(control, /(?:^|, )desktop-file-utils(?:,|$)/m, "app-links §12 the package depends on what keeps the system's list of handlers");
   const contents = execFileSync("dpkg-deb", ["-c", path.join(folder, `Prism-${RELEASE}-${PLATFORM}.deb`)], { encoding: "utf8" }).trim().split("\n").map((row) => row.split(/\s+/).slice(5).join(" ").split(" -> ")[0]);
   for (const entry of contents) assert.match(entry, /^\.\/(?:usr\/(?:lib\/|share\/|share\/doc\/)?)?$|^\.\/usr\/(?:bin|lib\/(?:prism-desktop|Prism)|share\/(?:applications|icons|doc\/(?:prism-desktop|Prism)))(?:\/.*)?$/, `§36 the .deb installs ${entry} only into its own locations`);
   for (const script of ["preinst", "postinst", "prerm", "postrm"]) assert.throws(() => execFileSync("dpkg-deb", ["-I", path.join(folder, `Prism-${RELEASE}-${PLATFORM}.deb`), script], { stdio: "ignore" }), `§36 the .deb runs no ${script}`);
@@ -87,6 +88,16 @@ test("§34 §33 §36 the Linux build writes the .deb alone with its listing, and
   assert.equal(path.basename(check.entry), "desktop-entry.mjs");
   assert.ok(check.entry.startsWith(unpacked), check.entry);
   assert.equal(check.release, RELEASE, "the bundled plugin manifests carry the app's version");
+
+  // The installed .desktop file registers the scheme of the app's links, app-links §12 and §13.
+  const applications = path.join(unpacked, "usr", "share", "applications");
+  const registrations = await readdir(applications);
+  assert.equal(registrations.length, 1, registrations.join(", "));
+  const registration = (await readFile(path.join(applications, registrations[0]), "utf8")).split("\n");
+  const values = (key) => registration.filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1).replace(/;$/, ""));
+  assert.match(check.linkScheme, /^[a-z][a-z0-9]*$/);
+  assert.deepEqual(values("MimeType"), [`x-scheme-handler/${check.linkScheme}`]);
+  assert.deepEqual(values("Exec"), ["prism-desktop %U"]);
 
   // The bundled Node.js runs the bundled entry, which starts the bundled server and stops when asked.
   const app = path.join(folder, "app");

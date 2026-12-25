@@ -24,6 +24,7 @@ const DEB = { format: "deb", bundle: "deb" };
 const DMG = { format: "dmg", bundle: "dmg" };
 const DOWNLOADS = { "darwin-arm64": DMG, "darwin-x64": DMG, "linux-x64": DEB, "linux-arm64": DEB, "win32-x64": { format: "exe", bundle: "nsis" } };
 
+const LINKS = path.join(DESKTOP, "core/src/links.rs");
 const LICENSE_FILE = /^(?:(?:un)?licen[cs]e|copying|copyright|notice)/i;
 const LINUX_LIBRARIES = ["webkit2gtk-4.1", "ayatana-appindicator3-0.1"];
 
@@ -52,6 +53,13 @@ async function toolchain() {
   if (!await exists(node)) throw new Error("the native runtime's Node.js is not installed; run npm ci --prefix src/native-runtime --ignore-scripts.");
   // The npm package's file may not be executable yet, so the staged copy is the one that runs.
   return { node, host: /^host: (.+)$/m.exec(rust)[1] };
+}
+
+// The scheme of the app's links, which the shell's crate alone states.
+async function linkScheme() {
+  const scheme = /^pub const LINK_SCHEME: &str = "([a-z][a-z0-9]*)";$/m.exec(await readFile(LINKS, "utf8"))?.[1];
+  if (!scheme) throw new Error(`${path.relative(ROOT, LINKS)} has no line that states LINK_SCHEME in lowercase letters and digits.`);
+  return scheme;
 }
 
 function run(command, args, options) {
@@ -123,6 +131,7 @@ async function repack(deb) {
 async function build(out) {
   // A listing of an earlier build would name a download that this one did not write.
   await rm(path.join(out, "downloads.json"), { force: true });
+  const scheme = await linkScheme();
   const tools = await toolchain();
   const { version } = JSON.parse(await readFile(path.join(ROOT, ".claude-plugin/plugin.json"), "utf8"));
   await run(process.execPath, [path.join(ROOT, "scripts/check-dist-fresh.mjs")], { stdio: ["ignore", "inherit", "inherit"] });
@@ -131,7 +140,13 @@ async function build(out) {
   try {
     await stage(tools);
     await rm(bundles, { recursive: true, force: true });
-    const config = { version, bundle: { resources: { "resources/": "./" } } };
+    // Tauri's bundler registers the scheme from this key without the plugin that it names. On Linux, desktop-file-utils keeps the system's
+    // list of the apps that open each scheme.
+    const config = {
+      version,
+      bundle: { resources: { "resources/": "./" }, linux: { deb: { depends: ["desktop-file-utils"] } } },
+      plugins: { "deep-link": { desktop: { schemes: [scheme] } } }
+    };
     const args = ["build", "--ci", "--bundles", bundle, "--config", JSON.stringify(config), "--", "--locked"];
     await run(process.execPath, [TAURI, ...args], { cwd: APP, env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
   } finally {
