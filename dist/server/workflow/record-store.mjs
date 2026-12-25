@@ -8,7 +8,7 @@ import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-stor
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { gitTooOld, listSavedConflicts, listSavedCopies, onStoreFilesChanged, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
-import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
+import { isRemoteStore, managedStoresDirectory, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, NOTE_ID, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, STATUS_RECORD_NAME, artifactAddress, componentScope, locationArtifact, normalizeArtifactPath, repositoryScope, scopeFolder, wellFormedName, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
@@ -17,6 +17,7 @@ import { parseStoreJson } from "./store-json.mjs";
 import { knownStoreReads, onStoreEntriesDropped, StoreReadError, storeFileOf, storeLayers, storePathsWritten, storeReads, withStoreReadScope } from "./store-reads.mjs";
 import { beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { inPreview, pluginChannel, unreadableChannelReason } from "../channel.mjs";
 const RECORD_DIRECTORY = ".prism";
 const INITIATIVES = `${RECORD_DIRECTORY}/initiatives`;
 const ROADMAP_RECORD = `${RECORD_DIRECTORY}/roadmap.json`;
@@ -332,13 +333,28 @@ function withLayer(store) {
   storeReads(store.base);
   return store;
 }
+const previewNeedsRemote = (what) => `${what}, and this Prism is a preview of a pull request, which uses only the prepared clone of a record store named by a Git remote, so it reads and writes no record here.`;
+const previewNeedsStore = () => previewNeedsRemote("This project names no record store and keeps its records in the checkout");
+async function previewCheckoutlessRefusal(checkoutless) {
+  if (!inPreview()) return null;
+  const stores = await realpath(managedStoresDirectory()).catch(() => path.resolve(managedStoresDirectory()));
+  if (path.dirname(checkoutless.base) === stores) return null;
+  return previewNeedsRemote(`The record store ${withoutCredentials(checkoutless.label)} is the folder ${checkoutless.base}, not a managed clone of this preview's stores folder`);
+}
 async function resolveStore(projectRootPath) {
   const root = await projectRoot(projectRootPath);
+  const channel = pluginChannel();
+  if (channel.channel === "preview" && channel.pullRequest === null) throw fail("store_unavailable", unreadableChannelReason());
   const checkoutless = checkoutlessRoots.get(root);
-  if (checkoutless) return withLayer({ root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true });
+  if (checkoutless) {
+    const refused = await previewCheckoutlessRefusal(checkoutless);
+    if (refused) throw fail("store_unavailable", refused, { store: withoutCredentials(checkoutless.label) });
+    return withLayer({ root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true });
+  }
   const config = await readWorkflowConfig(root);
   const { workspace } = config;
   const configured = workspace?.store ?? null;
+  if (configured === null && channel.channel === "preview") throw fail("store_unavailable", previewNeedsStore());
   if (configured === null) return { root, base: path.join(root, RECORD_DIRECTORY), contain: root, external: false, sync: false };
   checkArtifactFolders(config);
   if (isRemoteStore(configured)) {
@@ -348,6 +364,7 @@ async function resolveStore(projectRootPath) {
   }
   const transport = unknownTransport(configured);
   if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
+  if (channel.channel === "preview") throw fail("store_unavailable", previewNeedsRemote(`The record store ${configured} named under Workspace in .prism/workflow.md is a local folder`), { store: configured });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
   let base = currentScope() ? locatedStores.get(resolved) : void 0;
@@ -460,10 +477,19 @@ async function recordSyncStatus(projectRootPath) {
 }
 async function describeRecordStore(projectRootPath) {
   const root = await projectRoot(projectRootPath);
+  const channel = pluginChannel();
+  if (channel.channel === "preview" && channel.pullRequest === null) throw fail("store_unavailable", unreadableChannelReason());
   const checkoutless = checkoutlessRoots.get(root);
-  if (checkoutless) return { kind: "remote", label: checkoutless.label, location: checkoutless.base, sync: checkoutless.sync };
+  if (checkoutless) {
+    const refused = await previewCheckoutlessRefusal(checkoutless);
+    if (refused) return { kind: "remote", label: checkoutless.label, location: null, sync: false, unavailable: refused };
+    return { kind: "remote", label: checkoutless.label, location: checkoutless.base, sync: checkoutless.sync };
+  }
   const configured = (await readWorkflowConfig(root)).workspace?.store ?? null;
-  if (configured === null) return { kind: "project", label: RECORD_DIRECTORY, location: path.join(root, RECORD_DIRECTORY), sync: false };
+  if (configured === null) {
+    if (channel.channel === "preview") return { kind: "project", label: RECORD_DIRECTORY, location: null, sync: false, unavailable: previewNeedsStore() };
+    return { kind: "project", label: RECORD_DIRECTORY, location: path.join(root, RECORD_DIRECTORY), sync: false };
+  }
   const kind = isRemoteStore(configured) ? "remote" : "folder";
   const label = kind === "remote" ? remoteLabel(configured) ?? "remote store" : configured;
   try {

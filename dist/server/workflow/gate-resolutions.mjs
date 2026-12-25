@@ -439,6 +439,7 @@ export {
   RESOLUTION_REFUSED_MESSAGE,
   RESOLVERS,
   UnreadableResolutionRecord,
+  WITHDRAWN_REASON,
   agentRecorder,
   approvalResolution,
   askingKey,

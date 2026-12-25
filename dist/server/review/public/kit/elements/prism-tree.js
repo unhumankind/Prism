@@ -44,9 +44,10 @@ class PrismTree extends Base {
   get items() {
     return [...this.querySelectorAll("prism-tree-item")].filter((item) => item.closest("prism-tree") === this);
   }
-  /** The items whose ancestors are all expanded. */
+  /** The items whose ancestors are all expanded, without a hidden one, which no key reaches. */
   get visibleItems() {
     return this.items.filter((item) => {
+      if (item.hidden) return false;
       for (let parent = item.parentItem; parent; parent = parent.parentItem) if (!parent.expanded) return false;
       return true;
     });

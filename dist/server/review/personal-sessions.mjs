@@ -5,6 +5,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import readline from "node:readline";
 import { pluginPath } from "../plugin-root.mjs";
+import { stableFolder } from "../channel.mjs";
 import { errorFields, log } from "../log.mjs";
 import { newerInstalledRelease, releaseKey } from "../installed-releases.mjs";
 import { readServerMove, readServerSettings } from "../workflow/personal-settings.mjs";
@@ -77,7 +78,7 @@ function contextEnvironment(context, directory, base = process.env) {
   }
   if (context.projectDir !== null && environment.CLAUDE_PROJECT_DIR === void 0) environment.CLAUDE_PROJECT_DIR = context.projectDir;
   if (context.pluginData !== null && environment.CLAUDE_PLUGIN_DATA === void 0 && environment.PLUGIN_DATA === void 0) environment.PLUGIN_DATA = context.pluginData;
-  environment.PRISM_REVIEW_APP_DIR = directory;
+  environment.PRISM_REVIEW_APP_DIR = stableFolder(directory);
   environment[PERSONAL_CONTEXT_VARIABLE] = "1";
   const storeGit = storeGitValue(base);
   if (storeGit) environment[STORE_GIT_VARIABLE] = storeGit;

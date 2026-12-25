@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.52.0](https://github.com/unhumankind/Prism/compare/v0.51.0...v0.52.0) (2026-12-25)
+
+
+### Added
+
+* **desktop:** build the local alpha of the desktop app ([#757](https://github.com/unhumankind/Prism/issues/757)) ([296c97b](https://github.com/unhumankind/Prism/commit/296c97bfbe6509f97ae657b19c0fb7e31d61e3c7))
+* **desktop:** keep a closed app in the menu bar and open places without a reload ([#767](https://github.com/unhumankind/Prism/issues/767)) ([2b1fbe0](https://github.com/unhumankind/Prism/commit/2b1fbe0c334fa09ab8051827d8f80dba37f32cd3))
+* switch Claude Code and Codex to a pull request's preview and back ([#765](https://github.com/unhumankind/Prism/issues/765)) ([f8712e8](https://github.com/unhumankind/Prism/commit/f8712e8fc3ff4d83f912f2078f3db624af9d4543)), closes [#762](https://github.com/unhumankind/Prism/issues/762) [#764](https://github.com/unhumankind/Prism/issues/764)
+
+
+### Fixed
+
+* keep a settings save's push unsigned and its new branch new ([#771](https://github.com/unhumankind/Prism/issues/771)) ([abaf3d6](https://github.com/unhumankind/Prism/commit/abaf3d6482e0a6247f689bc2fdce9ccea7ae63c7)), closes [#561](https://github.com/unhumankind/Prism/issues/561) [#562](https://github.com/unhumankind/Prism/issues/562)
+* let a pause apply after a session's own read took its answer ([#772](https://github.com/unhumankind/Prism/issues/772)) ([de79fde](https://github.com/unhumankind/Prism/commit/de79fde9b1d3858c750fc71a045b16a6897ed6e4)), closes [#682](https://github.com/unhumankind/Prism/issues/682)
+* never register a repository without its remote when Git cannot read it ([#777](https://github.com/unhumankind/Prism/issues/777)) ([4a321d5](https://github.com/unhumankind/Prism/commit/4a321d5857d5c3062a5e9cd346bc9011dddb9584))
+* say why a preview reads no records in a project without a record store ([#775](https://github.com/unhumankind/Prism/issues/775)) ([034eebd](https://github.com/unhumankind/Prism/commit/034eebdd7b8185cea7dc1e475b694789ba7e814c)), closes [#762](https://github.com/unhumankind/Prism/issues/762)
+
 ## [0.51.0](https://github.com/unhumankind/Prism/compare/v0.50.0...v0.51.0) (2026-12-24)
 
 

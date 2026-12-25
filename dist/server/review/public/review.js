@@ -24,6 +24,7 @@ import { DENSITIES, onPreferencesChange, preference, preferencesReady, savePrefe
 import { createActionList, currentReadOnlyReason, noteReadOnlyReason, offerWriteTab, onReadOnly, readOnlyNotice, shownActionEntries } from "./views/actions.js";
 import { createCodingAgents } from "./views/coding-agents.js";
 import { createHarnesses } from "./views/harnesses.js";
+import { createDesktopApp } from "./views/desktop-app.js";
 import { firstAdvised, startSettingsAdvice } from "./views/settings-advice.js";
 import { artifactChangesView, artifactReviewHtml, mountArtifactReview, proposedBannerHtml, proposedChipHtml } from "./views/artifact-review.js";
 import { migrationNotes, mountProposedBanner } from "./views/migration-notes.js";
@@ -548,8 +549,9 @@ function confirmAction({ title, message }) {
     dialog.show();
   });
 }
+const grantInAddress = () => new URLSearchParams(location.hash.slice(1)).get("write");
 async function takeWriteGrant() {
-  const grant = new URLSearchParams(location.hash.slice(1)).get("write");
+  const grant = grantInAddress();
   if (!grant) return;
   history.replaceState(history.state, "", `${location.pathname}${location.search}`);
   try {
@@ -1338,6 +1340,36 @@ function showUpdateToast(listing) {
   }
   toast.show?.(`Prism updated to release ${listing.release}`, { tone: "info", action: { text: "Update plugins", run: () => openSettings("harnesses") } });
 }
+const desktopApp = createDesktopApp({
+  request: (route, options) => appFetch(`${appRoot}${route}`, options),
+  writeHeaders,
+  canWrite: () => Boolean(writeSession()),
+  toast: showToast,
+  onFound: () => showNotifySetting(),
+  openSettings: () => openSettings()
+});
+function showDesktopPlace(url) {
+  if (url.origin !== location.origin || !writeSession() || document.querySelector("dialog:modal")) return false;
+  const names = [...url.searchParams.keys()];
+  const desktop = url.searchParams.get("desktop");
+  if (desktop !== null) return [appRoot, location.pathname].includes(url.pathname) && desktopApp.openNamed(desktop);
+  const ref = url.searchParams.get("artifact");
+  const item = url.searchParams.get("item");
+  if (url.pathname !== location.pathname || !ref || names.some((name) => name !== "artifact" && name !== "item") || item && ref !== "attention") return false;
+  if (item) void openAttentionAt(item);
+  else openRef(ref);
+  return true;
+}
+async function openAttentionAt(item) {
+  (await import("./views/attention.js")).selectItem(item);
+  openRef("attention");
+}
+function takeDesktopPlaces() {
+  document.addEventListener("prism-desktop-open", (event) => {
+    const url = event.detail?.url;
+    if (typeof url === "string" && showDesktopPlace(new URL(url))) event.preventDefault();
+  });
+}
 let showSettingsSection = () => {
 };
 function startSettings() {
@@ -1354,7 +1386,7 @@ function startSettings() {
       if (current === "harnesses") showSection("harnesses");
     }) : harnesses.ready() : name === "about" ? chosen ? showReleases(() => {
       if (current === "about") showSection("about");
-    }) : releasesRead : true;
+    }) : releasesRead : name === "desktop" ? desktopApp.found() : true;
     for (const section2 of settingsDialog.querySelectorAll(".settings-section")) section2.hidden = section2.dataset.section !== name || !ready;
     for (const item of sections.querySelectorAll("prism-tree-item")) item.toggleAttribute("selected", item.getAttribute("value") === name);
   };
@@ -1429,6 +1461,7 @@ function openSettings(section2 = null) {
   if (settingsDialog.querySelector('.settings-section[data-section="harnesses"]:not([hidden])') && !section2) void harnesses.refresh();
   if (section2) showSettingsSection(section2);
   showNotifySetting();
+  void desktopApp.refresh();
   settingsDialog.querySelector(".settings").dataset.pane = section2 ? "section" : "list";
   settingsDialog.show();
   showPersonalAccess();
@@ -1436,9 +1469,9 @@ function openSettings(section2 = null) {
 }
 function showNotifySetting() {
   const permission = typeof Notification === "undefined" ? null : Notification.permission;
-  document.getElementById("settings-notify-row").hidden = permission === null;
+  document.getElementById("settings-notify-row").hidden = permission === null && !desktopApp.found();
   const slot = document.getElementById("settings-notify");
-  slot.innerHTML = notifyControl(permission);
+  slot.innerHTML = notifyControl(permission, desktopApp.found());
   slot.querySelector("[data-notify]")?.addEventListener("click", () => {
     void Notification.requestPermission().finally(showNotifySetting);
   });
@@ -3411,10 +3444,14 @@ function watchDrawerWidth() {
   });
 }
 async function initialize() {
+  window.addEventListener("hashchange", () => {
+    if (grantInAddress()) location.reload();
+  });
   await takeWriteGrant();
   if (!writeSession()) readOnlyNotice();
   showLeftNotice();
   void harnesses.refresh();
+  void desktopApp.start();
   const [index] = await Promise.all([fetchJson("./api/index").catch(async (error) => {
     if (await openFolderMissing()) return null;
     throw error;
@@ -3794,6 +3831,11 @@ async function initialize() {
     showHistory();
     if (ref && ref !== selectedPath) openRef(ref, { fromHistory: true });
   });
+  {
+    const address = new URLSearchParams(location.search);
+    const item = address.get("item");
+    if (item && address.get("artifact") === "attention") (await import("./views/attention.js")).selectItem(item);
+  }
   connectSessionEvents();
   renderNavigation();
   document.addEventListener("click", noteLinkOpened, { capture: true });
@@ -3810,6 +3852,7 @@ async function initialize() {
     renderTabs();
     await showArtifact(selectedPath);
   }
+  takeDesktopPlaces();
   void createPoller({ interval: () => sessionConnected ? ACTION_JOINED_MS : ACTION_CHECK_MS, run: () => {
     if (connection !== "stopped") document.dispatchEvent(new CustomEvent("prism:poll"));
   } }).start();

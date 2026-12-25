@@ -11,7 +11,7 @@ import { pluginPath } from "../plugin-root.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, lockPath, readDiscovery, reviewAppDirectory, signRequest, tightenDirectory, trustedDirectory, verifyResponse } from "./review-app-discovery.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { handedOffEntry } from "./successor.mjs";
-import { CREDENTIAL_VARIABLE, GIT_SETTING, MACHINE_VARIABLE, PLUGIN_DATA_VARIABLE } from "../machine-environment.mjs";
+import { serverEnvironment } from "../machine-environment.mjs";
 const REQUEST_TIMEOUT_MS = 2e3;
 const BUSY_TIMEOUT_MS = 30 * 1e3;
 const RESPONSE_LIMIT = 4 * 1024 * 1024;
@@ -90,19 +90,12 @@ function controlRequest(discovery, method, route, body, timeoutMs = REQUEST_TIME
     request.end(text || void 0);
   });
 }
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS|PRISM_LAUNCH_\w+)$/i;
 const AGENT_HOST_SETTINGS = Object.freeze(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]);
 function agentHostSettings(env = process.env) {
   return Object.fromEntries(AGENT_HOST_SETTINGS.flatMap((name) => typeof env[name] === "string" ? [[name, env[name]]] : []));
 }
 function appEnvironment(directory, base = process.env) {
-  const environment = {};
-  for (const [name, value] of Object.entries(base)) {
-    if (value === void 0 || NOT_PASSED.test(name) || CREDENTIAL_VARIABLE.test(name)) continue;
-    if (MACHINE_VARIABLE.test(name) || GIT_SETTING.test(name) || PLUGIN_DATA_VARIABLE.test(name) || /^PRISM_\w+$/.test(name)) environment[name] = value;
-  }
-  environment.PRISM_REVIEW_APP_DIR = directory;
-  return environment;
+  return { ...serverEnvironment(base), PRISM_REVIEW_APP_DIR: directory };
 }
 const PID_POLL_MS = 50;
 const PID_WAIT_MS = 10 * 1e3;

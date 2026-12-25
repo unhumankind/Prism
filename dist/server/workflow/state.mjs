@@ -16,7 +16,7 @@ import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
 import { reviewAppReach } from "../session/review-app-reach.mjs";
-import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
+import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, WITHDRAWN_REASON, workItemGates } from "./gate-resolutions.mjs";
 import { agentAutonomyEntry, appendAutonomyEntry, readAutonomyEntries, settingResolutionOf, undoAutonomyEntry } from "./setting-resolutions.mjs";
 import { parseAddressedTo } from "./gate-askers.mjs";
 const SCHEMA_VERSION = 1;
@@ -626,9 +626,7 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
       if (operation.reason !== void 0 && (!reason || reason.length > REASON_LIMIT)) {
         throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
       }
-      if (reason === TAKEN_REASON) {
-        throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
-      }
+      refuseReservedReason(reason, index);
       if (!next[position].answer && !reason) {
         throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give the person's words from the conversation as quote, or a reason why the question no longer applies.`);
       }
@@ -649,6 +647,12 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
     }
   });
   return { pending: next, opened, closed, superseded: superseded.sort(), decided, quoted };
+}
+function refuseReservedReason(reason, index) {
+  const recorded = reason === TAKEN_REASON ? "when a session takes an answer" : reason === WITHDRAWN_REASON ? "when the person withdraws a question in a review app" : null;
+  if (recorded) {
+    throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records ${recorded}; give your own reason.`);
+  }
 }
 function decidedGate(operation, index, autonomy, prism = false) {
   const kind = operation.kind ?? "decision";
@@ -686,9 +690,7 @@ function decidedGate(operation, index, autonomy, prism = false) {
   if (!boundedText(operation.reason, REASON_LIMIT)) {
     throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
   }
-  if (operation.reason.trim() === TAKEN_REASON) {
-    throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
-  }
+  refuseReservedReason(operation.reason.trim(), index);
   if (kind === "visual-review") {
     if (typeof operation.slice !== "string") {
       throw error("invalid_changes", `gateOperations[${index}] accepts a design, so it names the slice whose design it accepts.`);
@@ -1186,6 +1188,9 @@ function takeClosingsOf(loaded) {
   if (!wellFormedTakeClosings(record) || takeContentOf(loaded.state) !== record.state) return [];
   return record.from;
 }
+function onlyTakesSince(loaded, expectedRevision, changes) {
+  return changes.pending === void 0 && typeof expectedRevision === "string" && takeClosingsOf(loaded).includes(expectedRevision);
+}
 async function applyStateChange(resolved, expectedRevision, changes, standing = null, prism = false) {
   const current = await loadState(resolved.path);
   const taken = current.exists && current.valid ? takenResolves(current.state, changes) : [];
@@ -1204,8 +1209,7 @@ async function applyStateChange(resolved, expectedRevision, changes, standing = 
     const result = await applyStateChange(resolved, expectedRevision, others, standing, prism);
     return { ...result, alreadyClosed };
   }
-  const pastTakes = changes.pending === void 0 && typeof expectedRevision === "string" && takeClosingsOf(current).includes(expectedRevision);
-  if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !pastTakes) {
+  if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !onlyTakesSince(current, expectedRevision, changes)) {
     throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
   }
   if (current.exists && !current.valid) {
@@ -1557,7 +1561,7 @@ async function checkpointPause({ projectRoot, initiative, expectedRevision, acti
   const paused = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     await refuseShipped(projectRoot, initiative);
     const current = await loadState(resolved.path);
-    if (current.revision !== expectedRevision) {
+    if (current.revision !== expectedRevision && !onlyTakesSince(current, expectedRevision, changes)) {
       throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
     }
     if (!current.valid || !current.state?.active.some((item) => item.slice === activeSlice)) {

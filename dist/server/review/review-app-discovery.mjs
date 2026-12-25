@@ -4,6 +4,7 @@ import { appendFile, lstat, mkdir, open, readFile, rename, rm, stat } from "node
 import { constants } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { channelFolder } from "../channel.mjs";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 const REVIEW_APP_PROTOCOL = 2;
@@ -14,6 +15,9 @@ const LOCK_BASE = "review-app";
 const FALLBACK_LOG = "fallbacks.log";
 const FALLBACK_LOG_BYTES = 256 * 1024;
 function reviewAppDirectory(env = process.env) {
+  return channelFolder(stableReviewAppDirectory(env));
+}
+function stableReviewAppDirectory(env = process.env) {
   if (env.PRISM_REVIEW_APP_DIR) {
     return path.resolve(env.PRISM_REVIEW_APP_DIR);
   }
@@ -222,6 +226,7 @@ export {
   reviewAppDirectory,
   reviewAppDisabled,
   signRequest,
+  stableReviewAppDirectory,
   tightenDirectory,
   trustedDirectory,
   verifyRequest,

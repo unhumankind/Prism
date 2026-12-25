@@ -16,7 +16,8 @@ import {
   resolveTool
 } from "./cli-tools.mjs";
 import { runCliBatch, runCliTool } from "./cli-client.mjs";
-const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n       prism tools [filter]\n       prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]\n       prism batch [--input <file|->] [--json '<calls>'] [--stop-on-error]\n       prism <tool> [--flags] [--json '<object>'] [--input <file|->]\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\ntools lists every Prism CLI tool; help <tool> shows parameters and examples for one tool.\nbatch executes multiple Prism tool calls in one command; any Prism tool can also be called directly as a subcommand.\n";
+import { CHANNEL_USAGE, runChannel } from "./channel-switch.mjs";
+const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n       prism channel pr <number>\n       prism channel stable\n       prism tools [filter]\n       prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]\n       prism batch [--input <file|->] [--json '<calls>'] [--stop-on-error]\n       prism <tool> [--flags] [--json '<object>'] [--input <file|->]\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\nchannel pr <number> moves Claude Code and Codex onto the preview of a pull request, and channel stable moves them back; new sessions use it.\ntools lists every Prism CLI tool; help <tool> shows parameters and examples for one tool.\nbatch executes multiple Prism tool calls in one command; any Prism tool can also be called directly as a subcommand.\n";
 const OPEN_FAILED = "prism review: Prism could not open a browser on this machine, so no tab that can make changes opened; the URL above opens a tab that can only read, and the Prism log names each opener that failed.\n";
 async function flushAndExit(code) {
   await Promise.all([
@@ -123,20 +124,22 @@ async function readToolStdin(tool, argv) {
 const rawArgs = process.argv.slice(2);
 const [command = "review", artifactPath, ...extra] = rawArgs;
 if (command === "review" || command === "restart-server") nameProcess(command);
-if (command === "-h" || command === "--help" || command === "help" && artifactPath === void 0 || command === "review" && ["-h", "--help"].includes(artifactPath ?? "")) {
+if (command === "channel") {
+  await flushAndExit(await runChannel(rawArgs.slice(1)));
+} else if (command === "-h" || command === "--help" || command === "help" && artifactPath === void 0 || command === "review" && ["-h", "--help"].includes(artifactPath ?? "")) {
   process.stdout.write(USAGE);
 } else if (command === "help") {
   try {
     const parsed = parseHelpCommand(rawArgs.slice(1));
     if (!parsed.target) {
       process.stdout.write(USAGE);
-    } else if (parsed.target === "batch" || parsed.target === "tools" || parsed.target === "list" || parsed.target === "review" || parsed.target === "restart-server") {
+    } else if (parsed.target === "batch" || parsed.target === "tools" || parsed.target === "list" || parsed.target === "review" || parsed.target === "restart-server" || parsed.target === "channel") {
       if (parsed.field !== void 0 || parsed.op !== void 0 || parsed.schemaOnly) {
         throw new CliUsageError(
           `Options --field, --op, and --schema only apply to workflow tools, not "${parsed.target}".`
         );
       }
-      process.stdout.write(parsed.target === "batch" ? formatBatchHelp() : USAGE);
+      process.stdout.write(parsed.target === "batch" ? formatBatchHelp() : parsed.target === "channel" ? CHANNEL_USAGE : USAGE);
     } else {
       const tool = resolveTool(parsed.target);
       if (!tool) {

@@ -5,6 +5,7 @@ import { access, lstat, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { log } from "./log.mjs";
+import { channelFolder } from "./channel.mjs";
 import { PLUGIN_ROOT } from "./plugin-root.mjs";
 import { helloVariable } from "./machine-environment.mjs";
 import { REVIEW_APP_PROTOCOL, appAlive, readDiscovery, trustedDirectory } from "./review/review-app-discovery.mjs";
@@ -179,8 +180,8 @@ async function reach(directory, until, { onStopping = () => {
   return null;
 }
 function apartFolder(env = process.env) {
-  if (env.PRISM_APART_DIR) return path.resolve(env.PRISM_APART_DIR);
-  return path.join(tmpdir(), process.platform === "win32" ? "prism-apart" : `prism-apart-${process.getuid?.() ?? "user"}`);
+  if (env.PRISM_APART_DIR) return channelFolder(path.resolve(env.PRISM_APART_DIR));
+  return channelFolder(path.join(tmpdir(), process.platform === "win32" ? "prism-apart" : `prism-apart-${process.getuid?.() ?? "user"}`));
 }
 async function prepareApartFolder(folder) {
   try {

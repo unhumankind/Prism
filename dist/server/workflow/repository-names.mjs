@@ -19,7 +19,7 @@ const NAME_MAX = 64;
 const portableRepositoryName = (name) => typeof name === "string" && REPOSITORY_NAME.test(name) && !windowsDeviceName(name);
 const REGISTRATION_MAX_BYTES = 64 * 1024;
 const REPOSITORY_REFUSALS = Object.freeze(["repository_name_missing", "repository_name_invalid", "repository_remote_registered", "repository_name_taken", "repository_unconfirmed"]);
-const CONFIRMING = /* @__PURE__ */ new Set(["ok", "conflicts", "no_upstream", "not_a_repository"]);
+const CONFIRMING = /* @__PURE__ */ new Set(["ok", "conflicts", "no_upstream", "not_a_repository", "preview_branch_required"]);
 const git = (root, args) => new Promise((resolve) => {
   execGit(["-C", root, ...args], { timeout: 1e4 }, (error, stdout) => resolve(error ? null : stdout.trim()));
 });
@@ -61,13 +61,27 @@ function sameRemote(left, right) {
   const identity = remoteIdentity(left);
   return identity !== null && identity === remoteIdentity(right);
 }
-async function checkoutFacts(root) {
-  const [origin, shallow, head] = await Promise.all([
-    git(root, ["config", "--get", "remote.origin.url"]),
-    git(root, ["rev-parse", "--is-shallow-repository"]),
-    git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
-  ]);
-  return { remote: publicRemote(origin || null), root: await rootCommit(root, shallow), shallow: shallow === "true", commits: Boolean(head), folder: path.basename(root) };
+const originRemote = (root) => new Promise((resolve) => {
+  execGit(["-C", root, "config", "--get", "remote.origin.url"], { timeout: 1e4 }, (error, stdout) => {
+    resolve(!error ? stdout.trim() : error.code === 1 || error.code === "ENOENT" ? "" : void 0);
+  });
+});
+const REMOTE_RETRY_MS = [100, 300, 1e3];
+async function checkoutFacts(root, fail) {
+  for (let attempt = 0; ; attempt += 1) {
+    const [origin, shallow, head] = await Promise.all([
+      originRemote(root),
+      git(root, ["rev-parse", "--is-shallow-repository"]),
+      git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    ]);
+    if (origin !== void 0) {
+      return { remote: publicRemote(origin || null), root: await rootCommit(root, shallow), shallow: shallow === "true", commits: Boolean(head), folder: path.basename(root) };
+    }
+    if (attempt === REMOTE_RETRY_MS.length) {
+      throw fail("store_unavailable", `Git could not read the configuration of the checkout ${root}, so Prism cannot tell which repository it is and used no records of its store. Run \`git config --get remote.origin.url\` there to see why, then try again.`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, REMOTE_RETRY_MS[attempt]));
+  }
 }
 const registrationFile = (base, name) => path.join(base, REPOSITORIES, `${name}.json`);
 async function registrationsFolder(base, fail) {
@@ -419,7 +433,7 @@ async function recordAccepted(root, base, name) {
 }
 async function checkName({ root, base, name, fail, beforeWrite = async () => {
 }, sync = false }) {
-  const facts = await checkoutFacts(root);
+  const facts = await checkoutFacts(root, fail);
   const proposal = async () => proposedName(await readRegistrations(base, fail).catch(() => []), facts);
   if (name === null || name === void 0) {
     const proposed = await proposal();

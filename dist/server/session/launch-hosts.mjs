@@ -4,6 +4,7 @@ import { access, constants, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { stableFolder } from "../channel.mjs";
 import { acpHostDefinition, acpHosts, isAcpHost } from "./acp-agents.mjs";
 import { isAgentModel } from "./agent-models.mjs";
 import { acpConversation } from "./host-adapters/acp.mjs";
@@ -73,7 +74,7 @@ function migrationServerDefinition({ run, project, launch, env = process.env }) 
   return {
     command: process.execPath,
     args: [PRISM_SERVER],
-    env: { NODE_USE_ENV_PROXY: "1", [MIGRATION_SCOPE_VARIABLE]: run, [MIGRATION_PROJECT_VARIABLE]: project, PRISM_LAUNCH: launch, PRISM_REVIEW_APP_DIR: reviewAppDirectory(env), ...state }
+    env: { NODE_USE_ENV_PROXY: "1", [MIGRATION_SCOPE_VARIABLE]: run, [MIGRATION_PROJECT_VARIABLE]: project, PRISM_LAUNCH: launch, PRISM_REVIEW_APP_DIR: stableFolder(reviewAppDirectory(env)), ...state }
   };
 }
 const CLAUDE_READ_ONLY_TOOLS = MIGRATION_RUN_TOOLS.map((tool) => `mcp__${MIGRATION_SERVER}__${tool}`).join(",");

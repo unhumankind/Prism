@@ -40,16 +40,18 @@ import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs"
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
 import { checkoutWorkspace, folderGone, listWorkspaces, nameOfWorkspace, storeFolder, storeWorkspaceId } from "./workspaces.mjs";
 import { listMachineCheckouts } from "../workflow/machine-checkouts.mjs";
-import { createWriteSessions, createWriteTabOpener } from "./write-sessions.mjs";
+import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { openBrowser } from "./browser-opener.mjs";
 import { watchWorkspace, WORKSPACE_FETCH_MAX_MS, WORKSPACE_FETCH_MS } from "./workspace-sync.mjs";
 import { codeFolder, createCodeClones, readRegistrations } from "./code-clones.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, isEventStream } from "./viewer-hub.mjs";
 import { createCachedValue } from "./cached-value.mjs";
+import { runningSessions } from "../session/launched-sessions.mjs";
 import { sweepUnusedVersions } from "../session/agent-installs.mjs";
 import { createPersonalSessions } from "./personal-sessions.mjs";
 import { PLUGIN_ROOT } from "../plugin-root.mjs";
+import { stableFolder } from "../channel.mjs";
 import { releaseKey } from "../installed-releases.mjs";
 import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
 import { markArrived, readArrival, writeMoveRecord } from "./release-move.mjs";
@@ -111,8 +113,12 @@ function holdLock(directory, stopped, onRenew) {
 function startReviewApp(options) {
   return withFetchlessReads(() => serveReviewApp(options));
 }
-async function serveReviewApp({ directory, openBrowser: browserOpener = openBrowser, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS } = {}) {
+async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, desktop = null, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS } = {}) {
   await prepareDirectory(directory);
+  const browserOpener = typeof show === "function" ? async (url) => {
+    show(url);
+    return true;
+  } : systemOpener;
   let releaseLock;
   const stopped = new Promise((resolve) => {
     releaseLock = resolve;
@@ -537,7 +543,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     return false;
   }
   const serverRelease = () => String(pluginVersion ?? "unknown");
-  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: directory });
+  const harnessEnv = () => ({ ...process.env, PRISM_REVIEW_APP_DIR: stableFolder(directory) });
   let harnessChange = false;
   async function harnessListing() {
     const release = serverRelease();
@@ -553,6 +559,30 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       return;
     }
     sendJson(response, 200, (await harnessListing()).answer);
+  }
+  async function readDesktop(response) {
+    sendJson(response, 200, { openAtLogin: desktop.openAtLogin(), version: serverRelease(), running: await withRecordReads(() => runningSessions({ env: harnessEnv() })) });
+  }
+  async function changeDesktop(request, response) {
+    if (refuseChange(request, response)) return;
+    let body;
+    try {
+      body = await readJson(request);
+    } catch {
+      body = null;
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 || typeof body.openAtLogin !== "boolean") {
+      sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of openAtLogin, true or false." });
+      return;
+    }
+    await desktop.setOpenAtLogin(body.openAtLogin);
+    sendJson(response, 202, {});
+  }
+  async function quitDesktop(request, response) {
+    if (refuseChange(request, response)) return;
+    await readBody(request);
+    response.once("close", () => void desktop.quit());
+    sendJson(response, 202, {});
   }
   async function harnessBody(request, response, valid, shape) {
     if (refuseChange(request, response)) return null;
@@ -842,6 +872,30 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     if (!await stat(root2).then((info) => info.isDirectory(), () => false)) return null;
     return withRecordReads(() => loadAttention(root2)).then((attention) => attention.gateCount, () => null);
   }
+  async function waitingItems() {
+    const listed = /* @__PURE__ */ new Set();
+    const waiting = [];
+    for (const entry of await workspaceList()) {
+      const view = await viewOf(entry.id).catch(() => null);
+      if (!view?.root) continue;
+      const attention = await withRecordReads(() => loadAttention(view.root)).catch(() => null);
+      for (const item of attention?.needsYou ?? []) {
+        const key = item?.type === "gate" ? `gate:${item.id}` : item?.type === "migration-question" ? `run:${item.run}/${item.group}` : null;
+        if (!key || item.forMe === false) continue;
+        const id = item.type === "gate" ? `gate:${item.initiative?.id ?? ""}/${item.id}` : `${entry.id}/${key}`;
+        if (listed.has(id)) continue;
+        listed.add(id);
+        const files = item.files ?? [];
+        const title = item.type === "gate" ? String(item.question ?? "") : `Format migration \xB7 ${files[0]?.path ?? item.label ?? ""}${files.length > 1 ? ` and ${files.length - 1} more` : ""}`;
+        waiting.push({ id, title, project: entry.name, place: `w/${entry.id}/?artifact=attention&item=${encodeURIComponent(key)}` });
+      }
+    }
+    return waiting;
+  }
+  function agentsPlace(checkout) {
+    const project = [...projects.values()].find((entry) => entry.root === checkout);
+    return project?.workspaceId ? `w/${project.workspaceId}/?artifact=agents` : null;
+  }
   function projectSummary(project) {
     return {
       workspace: createCachedValue(() => readWorkspaceIdentity(project.root), { ttlMs: PROJECT_SUMMARY_MS.store }),
@@ -876,10 +930,11 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     const [chosen] = (await workspaceList()).sort((left, right) => Number(right.live) - Number(left.live));
     return chosen ?? null;
   }
-  async function serveRoot(request, response, prefix) {
+  async function serveRoot(request, response, prefix, query) {
     const chosen = await mostRecentWorkspace();
     if (chosen) {
-      response.writeHead(302, { Location: `${prefix}/w/${chosen.id}/`, "Cache-Control": "no-store" });
+      const place = query.get("desktop");
+      response.writeHead(302, { Location: `${prefix}/w/${chosen.id}/${place === null ? "" : `?${new URLSearchParams({ desktop: place })}`}`, "Cache-Control": "no-store" });
       response.end();
       return;
     }
@@ -912,6 +967,10 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     return true;
   }
   function withGrant(answer, acceptsGrant) {
+    if (answer.open && typeof show === "function") {
+      show(withWriteGrant(answer.url, writeSessions.issueGrant()));
+      return { ...answer, ...acceptsGrant ? { open: false } : {}, shown: true };
+    }
     return answer.open && acceptsGrant ? { ...answer, writeGrant: writeSessions.issueGrant() } : answer;
   }
   async function controlAnswer(request, route, text) {
@@ -1064,7 +1123,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         return;
       }
       if (url.pathname === prefix || url.pathname === `${prefix}/`) {
-        await serveRoot(request, response, prefix);
+        await serveRoot(request, response, prefix, url.searchParams);
         return;
       }
       if (!url.pathname.startsWith(`${prefix}/`)) {
@@ -1134,6 +1193,18 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
       }
       if (route === "/api/harnesses/dismiss" && request.method === "POST") {
         await dismissHarnessOffer(request, response);
+        return;
+      }
+      if (desktop && route === "/api/desktop" && request.method === "GET") {
+        await readDesktop(response);
+        return;
+      }
+      if (desktop && route === "/api/desktop" && request.method === "PUT") {
+        await changeDesktop(request, response);
+        return;
+      }
+      if (desktop && route === "/api/desktop/quit" && request.method === "POST") {
+        await quitDesktop(request, response);
         return;
       }
       if (route === "/api/releases" && request.method === "GET") {
@@ -1226,7 +1297,7 @@ Connection: close\r
     if (current?.controlToken !== controlToken) await writeDiscovery(directory, published).catch(() => {
     });
   }
-  const agentEnv = { ...process.env, PRISM_REVIEW_APP_DIR: directory };
+  const agentEnv = { ...process.env, PRISM_REVIEW_APP_DIR: stableFolder(directory) };
   void sweepUnusedVersions(agentEnv);
   const sweep = setInterval(() => {
     void sweepUnusedVersions(agentEnv);
@@ -1270,7 +1341,7 @@ Connection: close\r
     })();
     return closing;
   };
-  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
+  return { port, instance, viewerUrl: `http://127.0.0.1:${port}${viewerPrefix()}/`, grantedUrl: (url) => withWriteGrant(url, writeSessions.issueGrant()), attention: waitingItems, agentsPlace, closed: stopped.then(() => closing), close, move: () => move && root !== null ? { record: move, root } : null };
 }
 export {
   startReviewApp

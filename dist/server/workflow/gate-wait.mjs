@@ -72,7 +72,6 @@ function gateSource({ projectRoot, initiative, artifact, scope }) {
   if (typeof initiative !== "string" || !initiative) throw new Error("Pass the initiative whose coordination state holds the gates, or the artifact whose approval gates to wait on.");
   return async () => (await readCoordinationState({ projectRoot, initiative })).state?.pending ?? [];
 }
-const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
 function withdrawnText(value) {
   return value.withdrawn.map((item) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.${resolvedBy(item)}`).join("\n");
 }
@@ -277,7 +276,6 @@ export {
   HOOK_WAIT_MINUTES,
   MAX_WAIT_GATES,
   MAX_WAIT_MINUTES,
-  WITHDRAWN_REASON,
   answerNoteLine,
   answerNotesText,
   answerText,

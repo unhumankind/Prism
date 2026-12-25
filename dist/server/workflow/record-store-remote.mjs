@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { withArtifactLock, withFileLock } from "./artifact-store.mjs";
+import { channelCommand, pluginChannel, unreadableChannelReason } from "../channel.mjs";
 import { gitTransportPath } from "./git-local-repository.mjs";
 import { describeOversizedEntry, describeUnsafeEntry, unsafeEntryFix, gitTimeoutMs, gitTooOld, gitUrlText, helperForRepository, localRemoteRepository, markManagedStore, moveUnderSyncLock, oversizedStoreEntry, runGit, unsafeStoreEntry, writeCommitFiles } from "./record-store-sync.mjs";
 import { legacyStoreId, legacyStoresDirectory, managedStoreId, managedStoresDirectory, remoteLabel, storeIdentity, withoutCredentials } from "./remote-url.mjs";
@@ -181,6 +182,16 @@ async function managedRecordStore(projectRoot, configured, makeUnavailable, { re
   const tooOld = await gitTooOld();
   if (tooOld) throw unavailable(tooOld);
   const target = path.join(directory, id);
+  const channel = pluginChannel();
+  if (channel.channel === "preview") {
+    if (channel.pullRequest === null) throw unavailable(unreadableChannelReason());
+    const prepared = `This Prism is the preview of pull request #${channel.pullRequest}, which never clones a store; prepare its clone by running ${channelCommand(channel.pullRequest)} from the stable Prism.`;
+    if (!await exists(target)) throw unavailable(`Its clone for the preview is missing at ${target}. ${prepared}`);
+    const base = await adopt(target, configured, unavailable, `run ${channelCommand(channel.pullRequest)} from the stable Prism.`);
+    if (!base) throw unavailable(`Its clone for the preview is missing at ${target}. ${prepared}`);
+    markManagedStore(base);
+    return base;
+  }
   const cached = clones.get(target);
   if (cached && (!cached.done || await exists(target))) return cached.pending;
   const entry = { done: false };
@@ -198,6 +209,8 @@ async function managedRecordStore(projectRoot, configured, makeUnavailable, { re
 async function cloneAddedStore(url, { directory = managedStoresDirectory(), refuseEmpty = true, renameFolder = rename } = {}) {
   const label = remoteLabel(url) ?? "the store";
   const unavailable = (reason, code = "clone_failed") => Object.assign(new Error(withoutCredentials(`Prism could not add ${label}. ${reason}`)), { code });
+  const channel = pluginChannel();
+  if (channel.channel === "preview") throw unavailable(channel.pullRequest === null ? unreadableChannelReason() : `This Prism is the preview of pull request #${channel.pullRequest}, which never clones a store; add the store from the stable Prism, then run ${channelCommand(channel.pullRequest)} there.`);
   const id = await managedStoreId(url);
   if (!id) throw unavailable("It is not a usable remote address.");
   const tooOld = await gitTooOld();

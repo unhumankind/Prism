@@ -16,7 +16,8 @@ function shouldNotify({ previous, count, permission, visible }) {
 function notificationText(count, project) {
   return { title: count === 1 ? "A question waits for you" : `${count} questions wait for you`, body: `Prism \xB7 ${project}` };
 }
-function notifyControl(permission) {
+function notifyControl(permission, desktop = false) {
+  if (desktop) return '<span class="notify-control muted">The Prism desktop app notifies you when a question waits while no Prism window is in front.</span>';
   if (permission === "granted") return '<span class="notify-control muted">On for new questions while a Prism page is in the background.</span>';
   if (permission === "denied") return '<span class="notify-control muted">Blocked for this page in the browser settings.</span>';
   if (permission === "default") return '<span class="notify-control"><prism-button size="sm" data-notify>Notify me about new questions</prism-button></span>';

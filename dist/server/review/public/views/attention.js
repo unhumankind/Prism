@@ -1052,6 +1052,9 @@ function group(id, label, entries, { count = entries.length, tone = "neutral", n
 }
 const PHONE_QUERY = "(max-width: 720px)";
 let pendingSelection = null;
+function selectItem(key) {
+  pendingSelection = key;
+}
 function openQuestion(ctx, gate) {
   if (gate) pendingSelection = `gate:${gate}`;
   ctx.openArtifact?.("attention");
@@ -1469,7 +1472,7 @@ function buildOpenEntries(data, ctx, viewer, people) {
     })),
     ...(data.needsYou ?? []).map((item, index) => {
       if (item.type !== "gate") {
-        return { key: `note:${index}`, source: "note", at: timeOf(item), item, ...noteEntry(item, ctx) };
+        return { key: item.type === "migration-question" ? `run:${item.run}/${item.group}` : `note:${index}`, source: "note", at: timeOf(item), item, ...noteEntry(item, ctx) };
       }
       const forMeta = addressedMeta(item, viewer);
       const row = item.launch && item.kind === "assistance" ? { icon: "question", tone: "info", tileTip: NO_RESULT_CHIP, unread: true, title: escapeHtml(item.question), meta: escapeHtml([NO_RESULT_CHIP, sessionPlace(item.initiative, item.launch.host), forMeta].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) } : { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: KIND_LOOK[item.kind]?.tone ?? "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, unread: true, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, liveHolder(item) ? `${item.claim.label} is waiting on your answer` : item.slice?.title ?? item.initiative?.title ?? item.artifact?.path, forMeta].filter(Boolean).join(" \xB7 ")), end: shortTime(item.askedAt) };
@@ -1814,6 +1817,7 @@ export {
   permissionError,
   render,
   renderWorkInbox,
+  selectItem,
   sessionPlace,
   takenName,
   withdrawFormOptions

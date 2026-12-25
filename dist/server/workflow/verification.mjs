@@ -345,7 +345,7 @@ function killGroup(child, signal) {
     }
   }
 }
-const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV)$/;
+const SERVER_ONLY = /^(?:NODE_USE_ENV_PROXY|CLAUDE_PLUGIN_\w+|PLUGIN_DATA|PLUGIN_ROOT|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS)$/;
 function commandEnvironment(session = sessionCommandEnvironmentOf()) {
   return Object.fromEntries(Object.entries(session ?? process.env).filter(([name]) => !SERVER_ONLY.test(name)));
 }

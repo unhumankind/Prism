@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { withFileLock } from "../workflow/artifact-store.mjs";
 import { SLUG_PATTERN } from "../workflow/initiative-graph.mjs";
 import { listInitiatives } from "../workflow/record-store.mjs";
-import { readRoadmap } from "../workflow/roadmap.mjs";
+import { readInitiative } from "../workflow/initiative.mjs";
+import { readRoadmap, readRoadmapRecord } from "../workflow/roadmap.mjs";
 import { readCoordinationState } from "../workflow/state.mjs";
 import { askerResumeOf, checkedCoordinator, hostAvailability, hostDefinition, hostEnvironment, resolveHost, validHostSessionId } from "./launch-hosts.mjs";
 import {
@@ -333,6 +334,34 @@ async function resumeRefusal({ id, env = process.env }) {
     if (plugin.state !== "ready") return plugin.reason;
   }
   return null;
+}
+async function runningRecords(env, now) {
+  const records = (await listLaunchRecords(env)).map(({ record }) => record).filter((record) => record && launchRunning(record, now));
+  return records.sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0));
+}
+const runningEntry = (record) => {
+  const subject = subjectOf(record);
+  return { id: record.id, title: subject.migrationRun ?? subject.initiative ?? record.id, project: String(record.checkout ?? "") };
+};
+async function runningLaunches({ env = process.env, now = Date.now() } = {}) {
+  return (await runningRecords(env, now)).map(runningEntry);
+}
+async function recordedTitle(checkout, initiative) {
+  if (!await stat(checkout).then((info) => info.isDirectory(), () => false)) return null;
+  const roadmap = await readRoadmapRecord(checkout).catch(() => null);
+  const listed = roadmap?.record?.initiatives?.find((item) => item?.id === initiative)?.title;
+  if (typeof listed === "string" && listed) return listed;
+  const slices = (await readInitiative(checkout, initiative).catch(() => null))?.loaded?.record?.slices ?? {};
+  const root = Object.values(slices).find((slice) => slice?.parent === null);
+  return typeof root?.title === "string" && root.title ? root.title : null;
+}
+async function runningSessions({ env = process.env, now = Date.now() } = {}) {
+  return Promise.all((await runningRecords(env, now)).map(async (record) => {
+    const entry = runningEntry(record);
+    const { initiative, migrationRun } = subjectOf(record);
+    const title = migrationRun === null && initiative !== null ? await recordedTitle(entry.project, initiative) : null;
+    return { ...entry, title: title ?? entry.title, host: hostDefinition(record.host, env)?.label ?? String(record.host), startedAt: record.runs.at(-1).startedAt };
+  }));
 }
 async function launchRunStatus({ id, env = process.env }) {
   if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return null;
@@ -817,6 +846,8 @@ export {
   resumeForAnswers,
   resumeLaunch,
   resumeRefusal,
+  runningLaunches,
+  runningSessions,
   settleRunResult,
   startAskerResume,
   startLaunch,

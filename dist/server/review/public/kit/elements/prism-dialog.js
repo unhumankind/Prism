@@ -25,6 +25,7 @@ class PrismDialog extends Base {
     states: ["closed", "center", "top", "start", "bottom", "end", "modeless", "bare", "flush", "fixed-height", "subheading", "alert", "long-content"],
     keyboard: [
       "Focus moves into the dialog when it opens, and Tab and Shift+Tab stay inside it.",
+      "A body that scrolls and holds no control is a stop of its own, so the arrow keys scroll it.",
       "Escape, the Close button, or a click on the scrim closes it and sends prism-close; focus returns to the element that had it; a bare dialog has no Close button."
     ]
   };
@@ -146,15 +147,24 @@ class PrismDialog extends Base {
     if (target?.isConnected && target !== this.ownerDocument.body) target.focus?.();
     emit(this, "prism-close", {});
   }
+  // A body that scrolls and holds no control is a stop, so a keyboard can scroll it; some browsers make it one by themselves and others do not.
+  markScroller() {
+    const scrolls = this.body.scrollHeight > this.body.clientHeight && focusables(this.body).length === 0;
+    if (scrolls) setAttribute(this.body, "tabindex", "0");
+    else if (this.ownerDocument.activeElement !== this.body) setAttribute(this.body, "tabindex", null);
+  }
   // Tab and Shift+Tab wrap inside the dialog.
   trap(event) {
     if (event.key !== "Tab") return;
+    this.markScroller();
     const stops = focusables(this.surface);
     if (!stops.length) return;
     const active = this.ownerDocument.activeElement;
     const deep = deepActiveElement(this.ownerDocument);
     const index = stops.findIndex((stop) => stop === active || stop === deep || stop.contains(deep));
-    const next = event.shiftKey ? index <= 0 ? stops.at(-1) : null : index === stops.length - 1 || index < 0 ? stops[0] : null;
+    const beyond = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+    const more = index < 0 ? stops.some((stop) => active.compareDocumentPosition(stop) & beyond) : index !== (event.shiftKey ? 0 : stops.length - 1);
+    const next = more ? null : event.shiftKey ? stops.at(-1) : stops[0];
     if (!next) return;
     event.preventDefault();
     next.focus();
