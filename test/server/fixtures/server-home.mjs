@@ -76,10 +76,12 @@ export async function serving(folder, release) {
   return answer;
 }
 
-/** Runs a copy's server entry as a harness's MCP server starts it, on the Node.js `node`; `ended` settles with its exit code. */
+/**
+ * Runs a copy's server entry as a harness's MCP server starts it, on the Node.js `node`; `ended` settles with its exit code. The child
+ * stays referenced, since nothing else keeps the test's event loop alive while it awaits `ended`; the folder's teardown stops a copy that serves itself.
+ */
 export function launch(root, folder, env = {}, node = process.execPath) {
   const child = spawn(node, [path.join(root, "dist", "server", "review-app.mjs")], { cwd: folder.parent, env: hostEnv(folder, env), stdio: "ignore", detached: true });
-  child.unref();
   return { child, ended: new Promise((resolve) => child.once("exit", (code) => resolve(code))) };
 }
 
