@@ -132,8 +132,8 @@ export type Move = { release: string; folder: string };
 
 // A personal server that a plugin started, of the real plugin folder `root`, moves between calls to a newer release that its harness
 // installs: `onMove` starts the stop that hands over to it, `skip` holds the releases it never takes, and `startNote` is what each context
-// it opens soon after its start hears of a move.
-export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, skip = new Set(), startNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; skip?: Set<string>; startNote?: StartNote | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
+// it opens soon after its start hears of a move, while each context hears `standingNote` once for as long as the server runs.
+export function createPersonalSessions({ directory, release, protocol, startedBy, root = null, onMove = null, skip = new Set(), startNote = null, standingNote = null, onLive = () => {}, onEnded = () => {} }: { directory: string; release: string | null; protocol: number; startedBy: string; root?: string | null; onMove?: ((move: Move) => void) | null; skip?: Set<string>; startNote?: StartNote | null; standingNote?: string | null; onLive?: (session: string, projectDir: string, expiresAt: number, open: () => boolean) => void; onEnded?: (session: string, projectDir: string | null) => void }) {
   const sessions = new Map<string, any>();
   const cliSessions = new Map<string, string>();
   const contexts = new Map<string, any>();
@@ -399,6 +399,7 @@ export function createPersonalSessions({ directory, release, protocol, startedBy
       const notes = pendingNotes.get(session.contextKey) ?? [];
       pendingNotes.delete(session.contextKey);
       const heardHere = heard.get(session.contextKey) ?? new Set<string>();
+      if (standingNote !== null && !heardHere.has(standingNote)) notes.push(standingNote);
       if (notRun && !heardHere.has(notRun.text)) notes.push(notRun.text);
       for (const text of notes) {
         heardHere.add(text);

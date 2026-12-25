@@ -132,6 +132,9 @@ export function checkSuccessor(folder: unknown, entries: string[][] = [ENTRY], {
 /** Why a folder that holds a plugin folder is not one Prism trusts, checked as the plugin folder is, or null. */
 export const folderProblem = (folder: string) => check(folder, "directory");
 
+/** Why one existing folder or file is not one Prism trusts, checked alone as each entry of a plugin folder is, or null. */
+export const entryProblem = check;
+
 /** The successor's server entry point, or null when `folder` is not one Prism starts code from. */
 export function successorEntry(folder: unknown): string | null {
   return checkSuccessor(folder).entry ?? null;

@@ -23,7 +23,17 @@
       "protocol": { "type": "integer", "minimum": 0 },
       "pluginVersion": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
       "pid": { "type": "integer", "minimum": 1 },
-      "startedBy": {"enum": ["plugin", "desktop"], "description": "protocol 2 and newer, as in the discovery file"}
+      "startedBy": {"enum": ["plugin", "desktop"], "description": "protocol 2 and newer, as in the discovery file"},
+      "root": { "oneOf": [{ "type": "string" }, { "type": "null" }], "description": "the real folder of the plugin whose code runs; absent on a server from before the server home" },
+      "home": {
+        "type": "object",
+        "description": "whether the server runs from the server home; absent on a server from before it",
+        "required": ["state", "reason"],
+        "properties": {
+          "state": { "enum": ["in-use", "unusable", "none"], "description": "in-use when root is a release folder of the server home, unusable when a release package's server runs outside it for the reason given, and none for a preview or a development copy" },
+          "reason": { "oneOf": [{ "type": "string" }, { "type": "null" }] }
+        }
+      }
     }
   },
   "signing": {

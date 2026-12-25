@@ -119,3 +119,7 @@ export const serverNotMovedNotice = ({ release, reason, answering }: { release: 
 /** The sentence of a newer installed release whose folder the personal server of release `answering` does not run code from. */
 export const serverNotRunNotice = ({ release, folder, reason, answering }: { release: string; folder: string; reason: string; answering: string }) =>
   `Prism found release ${release} of its plugin installed in ${folder} but does not run it, because ${reason}, so your personal Prism server stays on release ${answering}.`;
+
+/** The sentence of a personal server that runs from the plugin folder `root` that started it, because its server home cannot be used. */
+export const outsideServerHomeNotice = ({ root, home, reason }: { root: string; home: string; reason: string }) =>
+  `Prism runs your personal Prism server from ${root} instead of its server home ${home}, because ${reason}.`;

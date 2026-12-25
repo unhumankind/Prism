@@ -25,9 +25,9 @@ export const CREDENTIAL_VARIABLE = /(?:_TOKEN|_KEY|_PAT|_PWD|_PASSWD|_AUTH)$|SEC
 /**
  * The variables that only the process that sets them reads, never the server it starts: who started it, the marks of a session's
  * context, the app folder, which the starter names itself, the store Git settings that the server hands its contexts, the choice of a
- * session's MCP tools, and a launch's own.
+ * session's MCP tools, the mark of a start that chose its server, and a launch's own.
  */
-const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS|PRISM_LAUNCH_\w+)$/i;
+const NOT_PASSED = /^(?:PRISM_STARTED_BY|PRISM_PERSONAL_CONTEXT|PRISM_REVIEW_APP_DIR|PRISM_STORE_GIT_ENV|PRISM_MCP_TOOLS|PRISM_START_HERE|PRISM_LAUNCH_\w+)$/i;
 
 /**
  * The personal server's environment, and so every run, hook, and harness command it starts: the machine's variables, Git's settings, the

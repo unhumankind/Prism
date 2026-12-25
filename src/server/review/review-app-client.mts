@@ -259,23 +259,31 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
   return app as ChildProcess;
 }
 
+/**
+ * The mark by which a process that chose a copy's own server, such as the start that chose a release of the server home, tells that copy's
+ * entry to serve in its own process rather than choose again; the entry takes it out of its environment at once.
+ */
+export const START_HERE_VARIABLE = "PRISM_START_HERE";
+
 // Starts the detached app outside any project, so it holds no project directory open and outlives this session.
 // Shortly after a server handed off to a successor plugin, the successor's app starts in place of this release's.
-export function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs") }: { directory: string; entry?: string }) {
+// `environment` adds what this one start tells the entry to the variables that the app takes from its starter.
+export function launchReviewApp({ directory, entry = handedOffEntry(directory) ?? pluginPath("dist", "server", "review-app.mjs"), environment = {} }: { directory: string; entry?: string; environment?: Record<string, string> }) {
   try {
+    const env = { ...appEnvironment(directory), ...environment };
     const direct = () => {
       const child = spawn(process.execPath, [entry], {
         cwd: homedir(),
         detached: true,
         stdio: "ignore",
         windowsHide: true,
-        env: appEnvironment(directory)
+        env
       });
       child.on("error", () => {});
       child.unref();
       return child;
     };
-    return process.platform === "win32" ? launchWithoutHandles(entry, appEnvironment(directory), direct) : direct();
+    return process.platform === "win32" ? launchWithoutHandles(entry, env, direct) : direct();
   } catch {
     return null;
   }

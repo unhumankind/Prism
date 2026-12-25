@@ -52,7 +52,8 @@ import { createPersonalSessions, type StartNote } from "./personal-sessions.mjs"
 import { PLUGIN_ROOT } from "../plugin-root.mjs";
 import { stableFolder } from "../channel.mjs";
 import { releaseKey } from "../installed-releases.mjs";
-import { serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
+import { serverHomeOf } from "../server-home.mjs";
+import { outsideServerHomeNotice, serverMovedNotice, serverNotMovedNotice } from "./plugin-releases.mjs";
 import { markArrived, type MoveRecord, readArrival, writeMoveRecord } from "./release-move.mjs";
 import { launchMigrationRun, readRun } from "../workflow/migration-runs.mjs";
 import { AGENT_HOST_SETTINGS } from "./review-app-client.mjs";
@@ -132,7 +133,8 @@ export function startReviewApp(options: any) {
 // A server that the desktop app's entry starts passes `show`, which takes each browser open that this server would make, with the URL's
 // own write grant, and shows it in the desktop app's window instead, so a session's present and a read-only tab's request for a write tab
 // open no browser. It also passes `desktop`, through which the page reads and changes the desktop app's start at login and quits it.
-async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, desktop = null, pluginVersion = null, startedBy = "plugin", idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
+// `home` says whether this server runs from the server home, as its start found it, which health reports.
+async function serveReviewApp({ directory, openBrowser: systemOpener = openBrowser, show = null, desktop = null, pluginVersion = null, startedBy = "plugin", home = { state: "none", reason: null }, idleMs = IDLE_MS, noticeMs = NOTICE_MS, workspaceFetchMs = WORKSPACE_FETCH_MS, workspaceFetchMaxMs = WORKSPACE_FETCH_MAX_MS }: any = {}) {
   await prepareDirectory(directory);
   const browserOpener = typeof show === "function" ? async (url: string) => { show(url); return true; } : systemOpener;
   let releaseLock: any;
@@ -217,6 +219,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     root,
     skip,
     startNote,
+    standingNote: home.state === "unusable" && root !== null ? outsideServerHomeNotice({ root, home: serverHomeOf(directory), reason: home.reason }) : null,
     // A move stops this server as a restart does, with the newer release's folder as the successor that the handoff names.
     onMove: (target) => void close({ handoff: true, successor: target.folder, move: target }),
     onLive: (session, projectDir, expiresAt, open) => {
@@ -1092,7 +1095,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
   async function controlAnswer(request: any, route: string, text: string) {
     const lease = /^\/control\/projects\/([A-Za-z0-9_-]{1,64})$/.exec(route)?.[1];
     if (route === "/control/health" && request.method === "GET") {
-      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, startedBy, pid: process.pid };
+      return { protocol: REVIEW_APP_PROTOCOL, pluginVersion, startedBy, pid: process.pid, root, home };
     }
     if (route === "/control/projects" && request.method === "GET") {
       return { projects: [...projects.values()].map((project) => ({ id: project.id, projectRoot: project.root, live: live(project) })) };

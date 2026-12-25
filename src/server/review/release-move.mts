@@ -7,7 +7,7 @@ import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { releaseProblem } from "../installed-releases.mjs";
 import { compareReleases } from "./plugin-releases.mjs";
-import { controlRequest, launchReviewApp } from "./review-app-client.mjs";
+import { START_HERE_VARIABLE, controlRequest, launchReviewApp } from "./review-app-client.mjs";
 import { APP_LOCK_STALE_MS, lockPath, readDiscovery } from "./review-app-discovery.mjs";
 
 // A personal server that a plugin started moves itself between calls to a newer release that its harness installs. The stopping server
@@ -81,8 +81,8 @@ export async function markArrived(directory: string, record: MoveRecord) {
   log.info("server_move_arrived", { from: record.from, to: record.to });
 }
 
-// The release of the server that answers health now, or undefined when none answers.
-async function answering(directory: string): Promise<string | null | undefined> {
+/** The release of the server that answers health now, null when it names none, or undefined when none answers. */
+export async function answeringRelease(directory: string): Promise<string | null | undefined> {
   const discovery = await readDiscovery(directory);
   if (!discovery || discovery.handoff === true) return undefined;
   const health = await controlRequest(discovery, "GET", "/control/health", undefined, HEALTH_TIMEOUT_MS).catch(() => null);
@@ -95,7 +95,8 @@ async function answering(directory: string): Promise<string | null | undefined> 
 const pidAlive = (pid: number) => {
   try { process.kill(pid, 0); return true; } catch (error: any) { return error.code === "EPERM"; }
 };
-async function lockHeld(directory: string) {
+/** Whether a running process holds the server's lock. */
+export async function appLockHeld(directory: string) {
   const info = await stat(lockPath(directory)).catch(() => null);
   if (info === null || Date.now() - info.mtimeMs > APP_LOCK_STALE_MS) return false;
   const owner = await readFile(lockPath(directory), "utf8").then(parseStoreJson).catch(() => null);
@@ -116,40 +117,50 @@ async function endStarted(child: ChildProcess, exited: Promise<void>) {
 }
 
 /**
+ * Waits up to MOVE_START_MS for the server that `child` starts, itself or through a process of its own, to answer with a release that
+ * `arrived` accepts, and answers null then, or why none did, once a started server that never answered is ended; a null child is one that
+ * could not be launched. With `servedExit`, an exit with code 0 says that the server answered and was stopped since, as a server that was
+ * marked to serve in its own process says, so a stop right after the start is not taken for a start that failed.
+ */
+export async function awaitStart(directory: string, child: ChildProcess | null, arrived: (release: string | null) => boolean, { servedExit = false } = {}): Promise<string | null> {
+  const deadline = Date.now() + MOVE_START_MS;
+  let exit: { code: number | null; signal: string | null } | null = child ? null : { code: null, signal: null };
+  const exited = child ? new Promise<void>((resolve) => child.once("exit", (code, signal) => { exit = { code, signal }; resolve(); })) : Promise.resolve();
+  for (;;) {
+    const release = await answeringRelease(directory);
+    if (release !== undefined && arrived(release)) return null;
+    const ended = exit as { code: number | null; signal: string | null } | null;
+    if (servedExit && ended?.code === 0) return null;
+    // Once the started server exited, only a server still starting under the lock can be the awaited one: no lock, or a server
+    // of another release that answers, means none will be.
+    if (ended && (release !== undefined || !(await appLockHeld(directory)))) {
+      // Its last moment may have been the answer itself, so the server is asked once more.
+      const last = await answeringRelease(directory);
+      if (last !== undefined && arrived(last)) return null;
+      return ended.signal ? `it ended by signal ${ended.signal} before it answered` : `it exited with code ${ended.code} before it answered`;
+    }
+    if (Date.now() >= deadline) {
+      // A started server that never answered is ended, so it holds no lock that keeps the next server from starting.
+      if (child && !ended) await endStarted(child, exited);
+      return `it did not answer within ${MOVE_START_MS / 1000} seconds`;
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+/**
  * Starts the newer release's server of the move with the environment a relay gives a server it starts and waits up to MOVE_START_MS
  * for a server of that release to answer; when none does, writes why, and unless some server answers by then, starts the server of this
  * process's own release the same way. `root` is the real folder of the plugin that stops, whose harness installed the newer release.
  */
 export async function completeMove(directory: string, record: MoveRecord, root: string) {
-  const deadline = Date.now() + MOVE_START_MS;
   // The folder is checked again right before its code starts, as the stop may have taken the person's drain time.
-  const finding = releaseProblem(root, record.folder);
-  let reason: string | null = finding;
-  if (finding === null) {
+  let reason: string | null = releaseProblem(root, record.folder);
+  if (reason === null) {
     log.info("server_move_starting", { from: record.from, to: record.to });
     const child = launchReviewApp({ directory, entry: path.join(record.folder, "dist", "server", "review-app.mjs") });
-    let exit: { code: number | null; signal: string | null } | null = child ? null : { code: null, signal: null };
-    const exited = child ? new Promise<void>((resolve) => child.once("exit", (code, signal) => { exit = { code, signal }; resolve(); })) : Promise.resolve();
-    reason = `it did not answer within ${MOVE_START_MS / 1000} seconds`;
-    for (;;) {
-      const release = await answering(directory);
-      if (release === record.to) return true;
-      const ended = exit as { code: number | null; signal: string | null } | null;
-      // Once the started server exited, only a server still starting under the lock can be of the newer release: no lock, or a server
-      // of another release that answers, means none will be.
-      if (ended && (release !== undefined || !(await lockHeld(directory)))) {
-        // Its last moment may have been the answer itself, so the server is asked once more.
-        if (await answering(directory) === record.to) return true;
-        reason = ended.signal ? `it ended by signal ${ended.signal} before it answered` : `it exited with code ${ended.code} before it answered`;
-        break;
-      }
-      if (Date.now() >= deadline) {
-        // A started server that never answered is ended, so it holds no lock that keeps the server of this release from starting.
-        if (child && !ended) await endStarted(child, exited);
-        break;
-      }
-      await sleep(POLL_MS);
-    }
+    reason = await awaitStart(directory, child, (release) => release === record.to);
+    if (reason === null) return true;
   }
   log.warn("server_move_failed", { to: record.to, reason });
   // A server that marked the move arrived but never answered did not arrive, so the record says the move failed and why.
@@ -157,7 +168,8 @@ export async function completeMove(directory: string, record: MoveRecord, root: 
   if (current && current.to === record.to && current.at === record.at) {
     await writeMoveRecord(directory, { ...current, arrived: false, reason }).catch((error) => log.warn("server_move_unrecorded", errorFields(error)));
   }
-  if (await answering(directory) !== undefined) return false;
-  launchReviewApp({ directory, entry: pluginPath("dist", "server", "review-app.mjs") });
+  if (await answeringRelease(directory) !== undefined) return false;
+  // A development copy that ran its own server runs it again, whatever the server home names.
+  launchReviewApp({ directory, entry: pluginPath("dist", "server", "review-app.mjs"), environment: { [START_HERE_VARIABLE]: "1" } });
   return false;
 }
