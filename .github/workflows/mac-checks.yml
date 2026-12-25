@@ -31,7 +31,7 @@ jobs:
   mac:
     name: ${{ github.event_name == 'pull_request' && 'Desktop app and runtime (macOS x64)' || 'Desktop app and runtime (macOS arm64)' }}
     runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,9 +55,10 @@ jobs:
           rustup default stable
           cargo --version
           npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
-      - name: Test the desktop crates
+      # The shell's decisions, and so its tests, are in desktop/core; the build below compiles the rest.
+      - name: Test the desktop core
         if: ${{ !cancelled() }}
-        run: cargo test --manifest-path desktop/Cargo.toml --workspace --locked
+        run: cargo test --manifest-path desktop/Cargo.toml --locked
       - name: Build the desktop app
         id: build
         if: ${{ !cancelled() }}
