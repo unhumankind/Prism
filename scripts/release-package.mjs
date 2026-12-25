@@ -14,7 +14,6 @@ export const PACKAGE_ENTRIES = [
 ];
 export const PACKAGE_TAG_PREFIX = "prism--v";
 export const SERVER_RELEASE_FILE = "server-release.json";
-const RELEASE_TAG = /^v(\d+\.\d+\.\d+)$/;
 export const RUNTIME_MANIFEST = "vendor/native-runtime/manifest.json";
 export const RELEASE_IDENTITY = { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" };
 const CATALOGS = [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"];
@@ -91,10 +90,10 @@ export async function buildPackage({ checkout, out, repository, tag, metadata })
   // A marketplace added at a package tag then installs exactly that package.
   await localCatalog(out);
   const original = JSON.parse(await readFile(path.join(checkout, RUNTIME_MANIFEST), "utf8"));
-  const release = RELEASE_TAG.exec(tag ?? "")?.[1];
-  // Only a build of a release's own tag states a release, so a preview, a rehearsal of another tag, or a development build never passes for one.
+  const { version: release } = JSON.parse(await readFile(path.join(checkout, PLUGIN_MANIFESTS[0]), "utf8"));
+  // Only a build with the release's own tag states a release, so a preview or a build under any other tag never passes for one.
   const written = async () => {
-    if (release === undefined) return files.length;
+    if (tag !== releaseTag(release)) return files.length;
     await writeFile(path.join(out, SERVER_RELEASE_FILE), `${JSON.stringify(await serverRelease(checkout, release), null, 2)}\n`);
     return files.length + 1;
   };
@@ -256,6 +255,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const [command, ...args] = process.argv.slice(2);
   if (command === "build" && args.length === 4) {
     const [out, repository, tag, metadata] = args;
+    // This command builds what users install, so a tag that is not the manifests' release fails here rather than ship a package that states none.
+    await serverRelease(checkout, tag.replace(/^v/, ""));
     const { files, manifest } = await buildPackage({ checkout, out: path.resolve(out), repository, tag, metadata: path.resolve(metadata) });
     process.stdout.write(`${JSON.stringify({ files, assetVersion: manifest.assetVersion })}\n`);
   } else if (command === "pin" && (args.length === 3 || args.length === 4)) {

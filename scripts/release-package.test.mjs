@@ -92,7 +92,7 @@ test("only a build of the release's own tag states a release, with what the buil
   try {
     await buildPackage({ checkout: root, out, tag: "v1.2.3", metadata: null });
     assert.deepEqual(await stated(), { schemaVersion: 1, release: "1.2.3", storeFormat: 7 });
-    for (const tag of [undefined, null, "preview-pr-7-build-2", "prism--v1.2.3"]) {
+    for (const tag of [undefined, null, "preview-pr-7-2", "prism--v1.2.3", "v1.2.4"]) {
       await buildPackage({ checkout: root, out, tag, metadata: null });
       assert.equal(await stated(), null, String(tag));
     }
