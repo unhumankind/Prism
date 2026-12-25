@@ -115,7 +115,7 @@ test("§32 changing release updates to Automatic in the app asks the same questi
   assert.equal(await settled(() => answerOf(folder), true), true);
 });
 
-test("§30 §33 the person changes the answer: taking it back needs no question, and giving it asks", options, async (context) => {
+test("§33 the person changes the answer: taking it back needs no question, and giving it asks", options, async (context) => {
   const machine = await machineWith(context, { claude: OLD });
   const { folder, post } = await updatable(context, ONE, { machine });
   const given = await post("api/updates/permission", { allowed: true });

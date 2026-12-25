@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { appendFile, chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { POSIX, exists, hostEnv, stateFolder } from "./fixtures/personal-server.mjs";
-import { pluginCopy, runFrom } from "./fixtures/plugin-release.mjs";
+import { POSIX, RELEASE, exists, hostEnv, stateFolder } from "./fixtures/personal-server.mjs";
+import { CHECKOUT, pluginCopy, runFrom } from "./fixtures/plugin-release.mjs";
 import { harnessHome, hostOf } from "./fixtures/installed-releases.mjs";
-import { facts, health, homeFolder, installed, launch, readHome, releaseFolder, releasePackage, runsFromHome, serving, startFrom, stopServer, texts } from "./fixtures/server-home.mjs";
+import { PACKAGE_FILE, anotherNode, facts, health, homeFolder, installed, launch, nodesOf, readHome, releaseFolder, releasePackage, runsFromHome, serving, startFrom, stopServer, texts } from "./fixtures/server-home.mjs";
+import { removeLast } from "./fixtures/teardown.mjs";
 
 // Whichever copy of Prism starts the personal server, it runs from the server home: a release package installs itself there when it is
 // newer, a development copy and a preview stay out of it, and a server home that Prism cannot use never stops the person.
@@ -14,13 +16,20 @@ import { facts, health, homeFolder, installed, launch, readHome, releaseFolder, 
 const [ONE, TWO, THREE] = ["1.1.0", "1.2.0", "1.3.0"];
 const list = (relay, folder) => relay.call("list_reviewable_artifacts", { projectRoot: folder.parent });
 
-test("§1 the package build states the release, its store format, and what it needs", async () => {
-  const { serverRelease } = await import("../../scripts/release-package.mjs");
+test("§1 the package build states the release, its store format, and what it needs", async (context) => {
+  const { buildPackage, serverRelease } = await import("../../scripts/release-package.mjs");
   assert.equal(typeof serverRelease, "function", "the package build writes the facts");
-  const built = await serverRelease(new URL("../../", import.meta.url).pathname, ONE);
+  const built = await serverRelease(CHECKOUT, RELEASE);
   assert.deepEqual(Object.keys(built).sort(), Object.keys(facts(ONE)).sort());
-  assert.equal(built.release, ONE);
+  assert.deepEqual([built.schemaVersion, built.release], [1, RELEASE]);
   for (const name of ["storeFormat", "minimumNode", "desktopProtocol", "minimumDesktopProtocol"]) assert.ok(Number.isSafeInteger(built[name]) && built[name] > 0, name);
+  await assert.rejects(async () => serverRelease(CHECKOUT, "999.0.0"), "a release that the plugin manifests do not have is refused");
+  const parent = await mkdtemp(path.join(os.tmpdir(), "prism-package-"));
+  removeLast(context, parent);
+  const out = path.join(parent, "package");
+  await buildPackage({ checkout: CHECKOUT, out, repository: "example/prism", tag: `v${RELEASE}`, metadata: null });
+  assert.deepEqual(JSON.parse(await readFile(path.join(out, PACKAGE_FILE), "utf8")), built, "the package holds the facts");
+  for (const manifest of [".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) assert.equal(JSON.parse(await readFile(path.join(out, manifest, "plugin.json"), "utf8")).version, built.release, manifest);
 });
 
 test("§3 §4 §5 the first plugin fills the server home, and the server runs from it", async (context) => {
@@ -206,4 +215,19 @@ test("§11 restart-server of a release package runs the newest release of the se
   const older = await runFrom(await releasePackage(context, ONE), { args: ["restart-server"], env: hostEnv(folder) });
   assert.equal(older.stdout.trim(), `Restarted your personal Prism server at release ${TWO}; it ran release ${TWO}.`, older.stderr);
   assert.ok(await health(folder));
+});
+
+test("§17 the server runs on the Node.js of the process that starts it", async (context) => {
+  const folder = await stateFolder(context);
+  const nodeLog = path.join(folder.parent, "nodes");
+  const root = await releasePackage(context, ONE, { nodeLog });
+  const node = await anotherNode(context);
+  await startFrom(root, folder, {}, node);
+  await runsFromHome(folder, ONE);
+  assert.deepEqual(await nodesOf(nodeLog, ONE), [node]);
+  await stopServer(folder);
+  await rm(nodeLog);
+  await startFrom(root, folder);
+  await runsFromHome(folder, ONE);
+  assert.deepEqual(await nodesOf(nodeLog, ONE), [process.execPath], "a later start brings its own Node.js");
 });

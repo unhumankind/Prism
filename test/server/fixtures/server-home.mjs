@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { control, hostEnv, readDiscovery } from "./personal-server.mjs";
 import { pluginCopy } from "./plugin-release.mjs";
-import { defer } from "./teardown.mjs";
+import { defer, removeLast } from "./teardown.mjs";
 import { settled } from "./wait.mjs";
 
 // The server home of a test's own application folder, driven from outside: release packages of any release number, the start that a
@@ -20,8 +21,9 @@ export const facts = (release, fields = {}) => ({ schemaVersion: 1, release, sto
 /**
  * A release package of `release`: a copy of the built plugin with its facts, changed by `fields`. With `failsInHome` its server and its
  * desktop entry end with code 4 when they run from a server home, and only there, so the copy itself still starts and serves.
+ * With `nodeLog` its server, when it runs from a server home, first adds the Node.js program that runs it to that file (§17).
  */
-export async function releasePackage(context, release, { fields = {}, failsInHome = false, hooks = {} } = {}) {
+export async function releasePackage(context, release, { fields = {}, failsInHome = false, nodeLog = null, hooks = {} } = {}) {
   const root = await pluginCopy(context, release, { hooks });
   await writeFile(path.join(root, PACKAGE_FILE), `${JSON.stringify(facts(release, fields), null, 2)}\n`);
   if (failsInHome) {
@@ -31,7 +33,26 @@ export async function releasePackage(context, release, { fields = {}, failsInHom
       await writeFile(file, `if (import.meta.url.includes("/server-home/")) process.exit(4);\nawait import("./${name}-whole.mjs");\n`);
     }
   }
+  if (nodeLog) {
+    const file = path.join(root, "dist", "server", "review-app.mjs");
+    await rename(file, path.join(root, "dist", "server", "review-app-logged.mjs"));
+    const line = `${JSON.stringify(release)} + " " + process.execPath + "\\n"`;
+    await writeFile(file, `import { appendFileSync } from "node:fs";\nif (import.meta.url.includes("/server-home/")) appendFileSync(${JSON.stringify(nodeLog)}, ${line});\nawait import("./review-app-logged.mjs");\n`);
+  }
   return root;
+}
+
+/** The Node.js programs that ran the server of `release` from the server home, each once, as `nodeLog` of releasePackage recorded them. */
+export const nodesOf = (nodeLog, release) => readFile(nodeLog, "utf8").then((text) => [...new Set(text.split("\n").filter((line) => line.startsWith(`${release} `)).map((line) => line.slice(release.length + 1)))], () => []);
+
+/** The Node.js of this test under another path, so a process it runs is told from one that the test's own Node.js runs. */
+export async function anotherNode(context) {
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-node-")));
+  removeLast(context, folder);
+  const node = path.join(folder, path.basename(process.execPath));
+  // A hard link costs nothing, but only within one file system.
+  await link(process.execPath, node).catch(() => copyFile(process.execPath, node).then(() => chmod(node, 0o755)));
+  return node;
 }
 
 export const homeFolder = (folder) => path.join(folder.directory, "server-home");
@@ -55,16 +76,16 @@ export async function serving(folder, release) {
   return answer;
 }
 
-/** Runs a copy's server entry as a harness's MCP server starts it; `ended` settles with its exit code. */
-export function launch(root, folder, env = {}) {
-  const child = spawn(process.execPath, [path.join(root, "dist", "server", "review-app.mjs")], { cwd: folder.parent, env: hostEnv(folder, env), stdio: "ignore", detached: true });
+/** Runs a copy's server entry as a harness's MCP server starts it, on the Node.js `node`; `ended` settles with its exit code. */
+export function launch(root, folder, env = {}, node = process.execPath) {
+  const child = spawn(node, [path.join(root, "dist", "server", "review-app.mjs")], { cwd: folder.parent, env: hostEnv(folder, env), stdio: "ignore", detached: true });
   child.unref();
   return { child, ended: new Promise((resolve) => child.once("exit", (code) => resolve(code))) };
 }
 
 /** Starts the server from a copy and waits until any server answers. */
-export async function startFrom(root, folder, env = {}) {
-  const started = launch(root, folder, env);
+export async function startFrom(root, folder, env = {}, node = process.execPath) {
+  const started = launch(root, folder, env, node);
   const answer = await settled(() => health(folder), Boolean, { timeout: 45000 });
   assert.ok(answer, "a server answers");
   return { ...started, health: answer };

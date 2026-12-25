@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promis
 import path from "node:path";
 import test from "node:test";
 import { exists, readDiscovery } from "./fixtures/personal-server.mjs";
-import { POSIX, pageRequest } from "./fixtures/harness-tools.mjs";
+import { harnessMachine, POSIX, pageRequest } from "./fixtures/harness-tools.mjs";
 import { makeLookupDue, published, readCheck, updatable } from "./fixtures/release-host.mjs";
 import { PACKAGE_FILE, facts, homeFolder, installed, readHome, releaseFolder, releasePackage, runsFromHome } from "./fixtures/server-home.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
@@ -133,6 +133,40 @@ test("§24 a download that is cut off, changed, or no release package of its num
   assert.equal((await post("api/updates/update", { release: TWO })).status, 202);
   await runsFromHome(folder, TWO);
   assert.equal((await listing()).failure, null);
+});
+
+test("§24 a download with one byte that differs from the commit is refused with the reason, and the same release installs once its files match", options, async (context) => {
+  const file = path.join("skills", "workflow", "SKILL.md");
+  const { host, git, folder, listing, post, until } = await updatable(context, ONE, { changes: file });
+  const root = await releasePackage(context, TWO);
+  await host.publish(TWO, root);
+  await listing();
+  await git.change(true);
+  assert.equal((await post("api/updates/update", { release: TWO })).status, 202);
+  const answer = await until((value) => value.release === TWO || (value.activity === null && value.failure !== null));
+  assert.equal(answer.release, ONE, "changed code does not run");
+  assert.match(answer.failure, failure(TWO));
+  assert.ok((await git.changed()).length > 0, "Git delivered a changed file into the server home");
+  assert.deepEqual(await readdir(path.join(homeFolder(folder), "releases")), [ONE], "the download is discarded");
+  assert.equal((await readHome(folder)).releases[TWO], undefined);
+  await git.change(false);
+  assert.equal((await post("api/updates/update", { release: TWO })).status, 202);
+  await runsFromHome(folder, TWO);
+  assert.deepEqual(await filesOf(releaseFolder(folder, TWO)), await filesOf(root));
+});
+
+test("§24 a person's Git settings that convert line endings change no byte of the installed release", options, async (context) => {
+  const machine = await harnessMachine(context);
+  const [config, attributes] = [path.join(machine.home, ".gitconfig"), path.join(machine.home, "attributes")];
+  await writeFile(attributes, "*.md text eol=crlf\n");
+  await writeFile(config, `[core]\n\tautocrlf = true\n\tattributesFile = ${attributes}\n`);
+  const { host, folder, listing, post } = await updatable(context, ONE, { machine, env: { GIT_CONFIG_GLOBAL: config } });
+  const root = await releasePackage(context, TWO);
+  await host.publish(TWO, root);
+  await listing();
+  assert.equal((await post("api/updates/update", { release: TWO })).status, 202);
+  await runsFromHome(folder, TWO);
+  assert.deepEqual(await filesOf(releaseFolder(folder, TWO)), await filesOf(root));
 });
 
 test("§28 an update needs the write session, a valid body, and the release that is offered", options, async (context) => {

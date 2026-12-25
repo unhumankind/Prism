@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { chmod, rm } from "node:fs/promises";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { POSIX, control, fakeServer, hello, hostEnv, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
 import { pluginCopy, runFrom, startAppFrom } from "./fixtures/plugin-release.mjs";
 import { harnessHome, hostOf } from "./fixtures/installed-releases.mjs";
-import { health, installed, readHome, releaseFolder, releasePackage, runsFromHome, serving, startFrom, texts } from "./fixtures/server-home.mjs";
+import { PACKAGE_FILE, anotherNode, facts, health, installed, nodesOf, readHome, releaseFolder, releasePackage, runsFromHome, serving, startFrom, texts } from "./fixtures/server-home.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
 // The running server follows the newest release that a session brings, between calls, and never an older one, and plugins and servers
-// from before the server home keep working beside it. Contract: docs/plans/server-home/slice.md clauses 12 and 13.
+// from before the server home keep working beside it. Contract: docs/plans/server-home/slice.md clauses 12, 13, and 17.
 
 const [ONE, TWO, THREE] = ["1.1.0", "1.2.0", "1.3.0"];
 const MOVED = /^Prism moved your personal Prism server from release/;
@@ -66,6 +66,19 @@ test("§13 the server moves only once no hook runs, and the hook ends on the rel
   const ended = await held;
   assert.equal(ended.body?.stdout, "held", ended.raw);
   await runsFromHome(folder, TWO);
+});
+
+test("§17 a move keeps the Node.js that the server runs on", async (context) => {
+  const { folder } = await machine(context);
+  const nodeLog = path.join(folder.parent, "nodes");
+  const node = await anotherNode(context);
+  await startFrom(await releasePackage(context, ONE, { nodeLog }), folder, {}, node);
+  await runsFromHome(folder, ONE);
+  // The connection comes from this test, whose own Node.js is another one.
+  const root = await releasePackage(context, TWO, { nodeLog });
+  assert.equal((await control(await readDiscovery(folder.directory), "/control/sessions", { method: "POST", body: hello({}, { release: TWO, pluginRoot: root }) })).status, 200);
+  await runsFromHome(folder, TWO);
+  assert.deepEqual([await nodesOf(nodeLog, ONE), await nodesOf(nodeLog, TWO)], [[node], [node]]);
 });
 
 test("§7 §13 an older or equal plugin leaves the server where it is and hears nothing about the difference", async (context) => {
@@ -147,14 +160,14 @@ for (const [name, fields, sessions] of [
   });
 }
 
-test("§13 a server from before the server home moves into it when its own harness installs a newer release", async (context) => {
+// The code of a release from before the server home cannot run here, so today's code in a harness's copy without server-release.json stands
+// for it: both move to the newer copy of their own harness, and that copy's start installs it.
+test("§10 §13 a server of a harness's copy without server-release.json moves into the server home when that harness installs a newer release", async (context) => {
   const harness = await harnessHome(context, "claude-code");
   const folder = await stateFolder(context);
   const old = await harness.install("0.0.1");
   await startAppFrom(old, folder, harness.env);
   const relay = await hostOf(context, old, { cwd: folder.parent, env: hostEnv(folder, harness.env) });
-  const { writeFile } = await import("node:fs/promises");
-  const { PACKAGE_FILE, facts } = await import("./fixtures/server-home.mjs");
   await writeFile(path.join(await harness.install(ONE), PACKAGE_FILE), JSON.stringify(facts(ONE)));
   assert.equal((await relay.call("list_reviewable_artifacts", { projectRoot: folder.parent })).error, undefined);
   await runsFromHome(folder, ONE);

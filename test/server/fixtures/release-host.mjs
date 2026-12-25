@@ -1,11 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { control, hello, readDiscovery, stateFolder } from "./personal-server.mjs";
 import { harnessMachine, pageRequest, writeHeaders, writeSession } from "./harness-tools.mjs";
-import { health, releasePackage, serving, startFrom } from "./server-home.mjs";
+import { health, homeFolder, releaseFolder, releasePackage, serving, startFrom } from "./server-home.mjs";
 import { defer, removeLast } from "./teardown.mjs";
 import { settled } from "./wait.mjs";
 
@@ -94,6 +95,44 @@ export async function releaseHost(context) {
   };
 }
 
+// Runs the real Git and, before it ends, changes the last byte of one package file that Git wrote below the server home, while the switch
+// file is there. The file keeps its length, so only its bytes tell, and each file it changed is named in the log.
+const CHANGING_GIT = ({ git, home, kept, file, on, log }) => `#!${process.execPath}
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const child = spawn(${JSON.stringify(git)}, process.argv.slice(2), { stdio: "inherit" });
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+child.on("exit", (code) => {
+  if (fs.existsSync(${JSON.stringify(on)})) for (const entry of fs.existsSync(${JSON.stringify(home)}) ? fs.readdirSync(${JSON.stringify(home)}, { recursive: true }) : []) {
+    const written = path.join(${JSON.stringify(home)}, entry);
+    if (!written.endsWith(${JSON.stringify(path.sep + file)}) || written.startsWith(${JSON.stringify(kept + path.sep)})) continue;
+    const bytes = fs.readFileSync(written);
+    if (bytes.at(-1) === 35) continue;
+    bytes[bytes.length - 1] = 35;
+    fs.writeFileSync(written, bytes);
+    fs.appendFileSync(${JSON.stringify(log)}, written + "\\n");
+  }
+  process.exit(code ?? 1);
+});
+`;
+
+/**
+ * A Git for the server of `folder`, which runs `release`, that can deliver a changed `file` of a package: `path` for the server's PATH,
+ * `change(true)`, which turns the change on, and `changed()`, the files it changed.
+ */
+export async function changingGit(context, folder, release, file, inherited) {
+  const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-git-")));
+  removeLast(context, parent);
+  const bin = path.join(parent, "bin");
+  await mkdir(bin);
+  const git = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((entry) => path.join(entry, "git")).find((entry) => existsSync(entry));
+  const [on, log] = [path.join(parent, "on"), path.join(parent, "changed")];
+  await writeFile(path.join(bin, "git"), CHANGING_GIT({ git, home: homeFolder(folder), kept: releaseFolder(folder, release), file, on, log }));
+  await chmod(path.join(bin, "git"), 0o755);
+  return { path: [bin, inherited].join(path.delimiter), change: (value) => (value ? writeFile(on, "") : rm(on, { force: true })), changed: () => readFile(log, "utf8").then((text) => text.split("\n").filter(Boolean), () => []) };
+}
+
 /** Writes the person's settings and the record of the last lookup before a server reads them. */
 export async function writeSettings(folder, settings) {
   await mkdir(folder.directory, { recursive: true, mode: 0o700 });
@@ -106,15 +145,16 @@ export const makeLookupDue = (folder) => writeFile(path.join(folder.directory, "
 
 /**
  * A server of `release` in the server home on a stubbed machine beside a release host: `listing()` is GET api/updates, `post(route, body)`
- * a page's POST with its write session, `until(accept)` the first listing accepted, and `connect(release, root)` a session's connection.
+ * a page's POST with its write session, `git`, with `changes`, the Git of changingGit that can change that file of a download, `until(accept)` the first listing accepted, and `connect(release, root)` a session's connection.
  */
-export async function updatable(context, release, { settings = null, env = {}, machine = null, root = null } = {}) {
+export async function updatable(context, release, { settings = null, env = {}, machine = null, root = null, changes = null } = {}) {
   const host = await releaseHost(context);
   const stubs = machine ?? await harnessMachine(context);
   const folder = await stateFolder(context);
   if (settings) await writeSettings(folder, settings);
   root ??= await releasePackage(context, release);
-  await startFrom(root, folder, { ...stubs.env, ...host.env, ...env });
+  const git = changes && await changingGit(context, folder, release, changes, stubs.env.PATH);
+  await startFrom(root, folder, { ...stubs.env, ...host.env, ...(git ? { PATH: git.path } : {}), ...env });
   let held = null;
   // A write session belongs to one server process, so a server that took over gets a new one.
   const session = async () => {
@@ -134,5 +174,5 @@ export async function updatable(context, release, { settings = null, env = {}, m
   };
   const connect = async (named, pluginRoot, context_ = {}) => control(await readDiscovery(folder.directory), "/control/sessions", { method: "POST", body: hello(context_, { release: named, pluginRoot }) });
   const hook = async (named, pluginRoot, context_ = {}) => control(await readDiscovery(folder.directory), "/control/hooks", { method: "POST", body: { hello: hello(context_, { release: named, pluginRoot }), hook: "record-session-facts", input: "{}" } });
-  return { host, machine: stubs, folder, root, listing, post, connect, hook, health: () => health(folder), serving: (wanted) => serving(folder, wanted), until: (accept) => settled(listing, accept, { timeout: 60000, every: 200 }) };
+  return { host, git, machine: stubs, folder, root, listing, post, connect, hook, health: () => health(folder), serving: (wanted) => serving(folder, wanted), until: (accept) => settled(listing, accept, { timeout: 60000, every: 200 }) };
 }
