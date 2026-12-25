@@ -122,8 +122,8 @@ async function stage({ node, host }, version) {
   await mkdir(path.dirname(staged), { recursive: true });
   await copyFile(node, staged);
   await chmod(staged, 0o755);
-  const version = answers(staged, ["--version"])?.trim();
-  if (version !== `v${NODE_VERSION}`) throw new Error(`the native runtime's Node.js answers ${version ?? "nothing"}, not v${NODE_VERSION}.`);
+  const answered = answers(staged, ["--version"])?.trim();
+  if (answered !== `v${NODE_VERSION}`) throw new Error(`the native runtime's Node.js answers ${answered ?? "nothing"}, not v${NODE_VERSION}.`);
   await cp(path.join(ROOT, "vendor/native-runtime/licenses/node.txt"), path.join(RESOURCES, "licenses/node.txt"));
   await writeFile(path.join(RESOURCES, "licenses/crates.txt"), await crateNotices(host));
 }
