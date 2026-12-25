@@ -125,6 +125,7 @@ Otherwise the stopping app refuses the restart, keeps running, and `prism restar
 A new session opens the review browser on its project when no review tab of any project that can make changes is open.
 Codex does not name the project when a session starts, so a Codex session opens the review browser at its first Prism tool call.
 Starting several sessions at once opens at most one window.
+While the [desktop app](../desktop-app.md) runs the server, a new session opens the app's window when none is open, and leaves an open window at its page.
 Cloud, CI, print-mode, and display-less sessions open nothing.
 Set your [personal setting](../getting-started/configuration.md#personal-settings) `reviewBrowserOnStart` to `off` to turn this off for every project, or set `PRISM_REVIEW_BROWSER_ON_START=off` to turn it off for every process that has the variable, whatever your settings say.
 A `reviewBrowser` of `internal` also turns it off, because only the agent can open the internal browser, and a tab there can only read.
