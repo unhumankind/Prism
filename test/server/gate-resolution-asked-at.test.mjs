@@ -48,11 +48,12 @@ test("an agent cannot move a gate's asking later and then close it so that its c
   assert.equal(read.recorded, true);
 });
 
-test("an agent's closing with the withdrawal reason reads as an agent's, however it tries to move the gate's asking", { skip: posixOnly }, async (t) => {
+test("an agent can neither move a gate's asking nor close it with the withdrawal reason, and its own closing reads as an agent's", { skip: posixOnly }, async (t) => {
   const { server } = await resolutionProject(t, { page: false });
   const id = await ask(server);
   assert.equal(refusal(await replaced(server, id, { askedAt: FUTURE })).code, "invalid_changes");
-  result(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN }] }));
+  assert.equal(refusal(await change(server, { gateOperations: [{ op: "resolve", id, reason: WITHDRAWN }] })).code, "invalid_changes");
+  result(await change(server, { gateOperations: [{ op: "resolve", id, reason: "No longer applies." }] }));
   const read = (await coordination(server)).resolutions[id];
   assert.equal(read.resolver, "agent", JSON.stringify(read));
   assert.equal(read.outcome, "closed");
