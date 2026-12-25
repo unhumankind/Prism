@@ -271,9 +271,9 @@ fn stopped_31_an_entry_that_exits_without_stopped_is_named_as_exiting_unexpected
 }
 
 #[test]
-fn login_32_the_check_item_and_set_register_first_and_commit_what_the_system_reports() {
+fn login_32_set_registers_first_and_commits_what_the_system_reports() {
     let (mut shell, _) = started(true, settings(false, Some("w/0123456789abcdef/")));
-    let chosen = shell.handle(Event::Menu(MenuItem::StartAtLogin));
+    let chosen = shell.handle(line(json!({ "type": "set", "openAtLogin": true })));
     assert_eq!(chosen, vec![Effect::RegisterLogin { enabled: true, args: vec!["--hidden".into()] }]);
     let committed = shell.handle(Event::LoginState(true));
     let saved: Vec<&Settings> = committed.iter().filter_map(|effect| if let Effect::SaveSettings(settings) = effect { Some(settings) } else { None }).collect();

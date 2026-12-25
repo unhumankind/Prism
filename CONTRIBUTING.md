@@ -160,6 +160,7 @@ npm run build:desktop                       # or: npm run build:desktop -- --out
 
 `scripts/build-desktop.mjs` checks the toolchain and that `dist/` is fresh, stages the release package's entries, Node.js, and the license texts under `desktop/app/resources/`, runs Tauri, and lists what it wrote in `downloads.json`.
 The app's version is the one in the plugin manifests, so nothing under `desktop/` carries a version of its own.
+The scheme of the app's links stands only in the constant `LINK_SCHEME` in `desktop/core/src/links.rs`, from which the build registers it, so a new name changes that line and the user guide's links.
 Keep every decision in `desktop/core`, where `cargo test` reaches it without a window system, and keep `desktop/app` to turning platform events into its events and its effects into Tauri calls.
 Start a test build with its own `HOME`, because the app asks the Prism server of your sessions to close and takes its place.
 A server with a harness on its `PATH` can also start a real session by itself, such as a format migration of a project it lists, so keep harnesses out of that `PATH`.
