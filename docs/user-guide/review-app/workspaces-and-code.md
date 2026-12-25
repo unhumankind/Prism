@@ -123,7 +123,9 @@ An address that carries credentials is refused before Git runs: a user name, pas
 An SSH login name such as the `git` of `git@github.com:acme/store.git` is no credential and is accepted, because SSH signs in with the machine's keys.
 Credentials come from the machine's Git configuration, such as a credential helper or SSH keys.
 When the clone fails, the dialog shows Git's reason without any user name, password, or token, and Prism keeps no folder and no workspace.
-Prism also refuses, and leaves as it is, a folder at the clone's place in `stores/` that is no clone of that store.
+Prism also refuses, and leaves as it is, a folder at the clone's place in `stores/` that is no clone of that store, and a kept clone whose current branch holds no commit while another of its branches does.
+A clone that this machine already keeps and that holds no commit yet, as one kept after you removed the workspace can be, first takes the repository's default branch, so it holds what a new clone would.
+Prism commits none of the store files left in such a clone: it saves each one that differs from the repository's under `.prism-sync/conflicts/` in the clone, as it saves this machine's version of a conflict.
 A repository that holds no commit yet is refused beside the address with **This repository holds no commit yet. Choose Create a new workspace to start one there.**
 When the store turns out to be one this machine already keeps under another address, such as an SSH host alias, the address joins that workspace instead, which Prism tells by the store's first commit.
 A plain `http://` or `git://` address always stays a workspace of its own with its own clone: it never joins the workspace of an encrypted address such as HTTPS or SSH, and an encrypted address never joins it.
@@ -137,6 +139,7 @@ Prism clones the repository, makes it the workspace's store with a first commit 
 A name that is empty, padded with spaces, longer than 64 characters, or more than one line is refused beside the name before Git runs.
 A repository that already holds a workspace, with `roadmap.json` or a `repositories` or `initiatives` folder at the root of its default branch, is connected instead, and nothing is written to it.
 A repository that holds other files is refused beside the address with **That repository already holds files, so Prism cannot keep a workspace in it. Give the address of an empty repository.**, and Prism keeps no clone of it.
+When the repository cannot be cloned, the dialog shows Git's reason, as it does when you connect.
 When the push fails, the dialog shows Git's reason and Prism keeps no clone.
 
 Once Prism answers, the dialog goes on into the workspace's settings window.
