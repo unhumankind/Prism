@@ -4156,6 +4156,16 @@ async function initialize() {
     syncLabel: document.getElementById("store-sync-label"),
     dialog: document.getElementById("store-dialog"),
     fetchJson,
+    // Taking a change made outside Prism is a write, so it carries this tab's write session.
+    takeHandChange: async (body: any) => {
+      const response = await appFetch("./api/store/hand-changes", { method: "POST", headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify(body) });
+      return { ok: response.ok, body: await response.json().catch(() => null) };
+    },
+    // Raising the store's format is a write too.
+    raiseFormat: async (body: any) => {
+      const response = await appFetch("./api/store/format", { method: "POST", headers: { "Content-Type": "application/json", ...writeHeaders() }, body: JSON.stringify(body) });
+      return { ok: response.ok, body: await response.json().catch(() => null) };
+    },
     openRecord: (path: any) => openRef(path),
     hasArtifact: (path: any) => availableArtifacts.has(localTab(path)),
     describe

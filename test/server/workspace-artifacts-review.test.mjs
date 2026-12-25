@@ -405,7 +405,7 @@ test("clauses 25 and 42: the note naming a comment that a sync saved aside quote
 });
 
 test("clause 42: a comment whose placement at a moved artifact's location would exceed the store's path bounds is saved and named, and every other one is placed", async (context) => {
-  const { syncRecordStoreNow, unsafeStoreEntry } = await import("../../dist/server/workflow/record-store-sync.mjs");
+  const { syncRecordStoreNow, takeHandChanges, unsafeStoreEntry } = await import("../../dist/server/workflow/record-store-sync.mjs");
   const name = (letter) => letter.repeat(150);
   // A location of 470 characters: its artifact and identity paths fit 512 bytes, and a comment's path below it does not.
   const deep = `plans/${name("a")}/${name("b")}/${name("c")}/`;
@@ -427,6 +427,7 @@ test("clause 42: a comment whose placement at a moved artifact's location would 
   // This machine commented on each artifact at its old location.
   await placeComment(path.join(b, "artifact-comments", "plans", "foo", "slice.md"), commentName(1), syncedComment({ location: "plans/foo/slice.md", text: "On foo." }));
   await placeComment(path.join(b, "artifact-comments", "plans", "bar", "slice.md"), commentName(2), syncedComment({ location: "plans/bar/slice.md", text: "On bar." }));
+  await takeHandChanges(b, [`artifact-comments/plans/foo/slice.md/${commentName(1)}`, `artifact-comments/plans/bar/slice.md/${commentName(2)}`]);
   const first = await syncRecordStoreNow(b);
   assert.notEqual(first.state, "merge_failed", first.message);
   assert.equal(await unsafeStoreEntry(b, "HEAD"), null, "the merge holds no path that a store cannot share");

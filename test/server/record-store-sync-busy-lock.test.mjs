@@ -9,7 +9,7 @@ import { pause, settled } from "./fixtures/wait.mjs";
 
 // A sync that finds a Git lock file busy, as another Git process on the machine holds it for a moment, reports git_failed and syncs again by itself a few times, so the change reaches the remote once the lock is gone; a lock that stays is left as the status names it.
 const environment = await isolateGit();
-const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStore, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, readSyncStatus, syncRecordStore, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15, busyLockRetries: 3, busyLockRetryMs: 50 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
 
@@ -28,6 +28,8 @@ async function store(context) {
   git(a, ["add", "-A"]); git(a, ["commit", "-q", "-m", "init"]); git(a, ["push", "-q", "-u", "origin", "main"]);
   await mkdir(path.join(a, "initiatives", "busy-lock"), { recursive: true });
   await writeFile(path.join(a, ...RECORD.split("/")), `${JSON.stringify({ schemaVersion: 1, id: "busy-lock", slices: {} })}\n`);
+  // The record is written by hand, so it is taken in as this machine's change, which a sync commits only through Git's index.
+  await takeHandChanges(a, [RECORD]);
   return { a, remote };
 }
 

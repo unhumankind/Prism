@@ -69,6 +69,9 @@ async function padded(context, replacement = oversized) {
   const { storeFolder } = await import("../../dist/server/review/workspaces.mjs");
   const storeClone = await storeFolder(store.identity, { ...process.env, PRISM_REVIEW_APP_DIR: where.app });
   await writeFile(path.join(storeClone, "repositories", "api.json"), replacement("api", [api.url]));
+  // A store file changed by hand reaches the store only once it is taken in.
+  const { takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
+  await takeHandChanges(storeClone, ["repositories/api.json"]);
   const followed = await app.follow();
   assert.equal(followed.status, 200, followed.body);
   return { where, store, api, storeClone, ...app };

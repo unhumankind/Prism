@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { setupSyncPaths } from "./fixtures/sync-paths.mjs";
 
-const { exists, git, isAncestor, pushCrafted, stored, stores, syncRecordStore } = await setupSyncPaths();
+const { exists, git, isAncestor, pushCrafted, stored, stores, syncRecordStore, takeHandChanges } = await setupSyncPaths();
 
 // Regular files at safe paths that Prism does not write, as an earlier Prism or a Git host may have left them: a sync carries them in Git and never writes them.
 const CARRIED = [
@@ -22,7 +22,7 @@ for (const { label, names } of CARRIED) {
     test(`a sync takes an upstream that adds ${label}${diverged ? " after a local change" : ""}, keeps it in Git only, and never changes it`, async (context) => {
       const { storeA, storeB } = await stores(context);
       const file = names.join("/");
-      if (diverged) await writeFile(path.join(storeB, "artifacts", "plans", "local.md"), "# Local\n");
+      if (diverged) { await writeFile(path.join(storeB, "artifacts", "plans", "local.md"), "# Local\n"); await takeHandChanges(storeB, ["artifacts/plans/local.md"]); }
       const crafted = pushCrafted(storeA, names);
       const status = await syncRecordStore(storeB);
       assert.equal(status.state, "ok", JSON.stringify(status));
@@ -31,6 +31,7 @@ for (const { label, names } of CARRIED) {
       assert.equal(git(storeB, ["rev-parse", `HEAD:${file}`]), git(storeB, ["rev-parse", `${crafted}:${file}`]), "the branch holds the upstream's entry");
       if (diverged) assert.equal(git(storeB, ["show", "origin/main:artifacts/plans/local.md"]), "# Local");
       await writeFile(path.join(storeB, "roadmap.json"), "{\"later\":true}\n");
+      await takeHandChanges(storeB, ["roadmap.json"]);
       assert.equal((await syncRecordStore(storeB)).state, "ok");
       assert.equal(git(storeB, ["show", "origin/main:roadmap.json"]), "{\"later\":true}");
       assert.equal(git(storeB, ["show", `origin/main:${file}`]), "crafted", "a later local commit leaves it as the remote holds it");
@@ -76,6 +77,7 @@ test("a fetch checks the objects it receives, so a crafted tree fails the fetch 
 test("a sync takes a README and a license that the upstream adds at the store root, as plain files", async (context) => {
   const { storeA, storeB } = await stores(context);
   await writeFile(path.join(storeB, "artifacts", "plans", "local.md"), "# Local\n");
+  await takeHandChanges(storeB, ["artifacts/plans/local.md"]);
   for (const name of ["README.md", "LICENSE", "COPYING"]) pushCrafted(storeA, [name], `${name}\n`);
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "ok", JSON.stringify(status));
@@ -115,7 +117,7 @@ async function pushTree(storeA, change, message) {
 for (const diverged of [false, true]) {
   test(`a store that already holds a submodule link refuses each upstream that still holds one, and syncs once the upstream drops it${diverged ? " after a local change" : ""}`, async (context) => {
     const { storeA, storeB } = await storeWithSubmoduleLink(context);
-    const local = async (text) => { if (diverged) await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), text); };
+    const local = async (text) => { if (diverged) { await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), text); await takeHandChanges(storeB, ["artifacts/plans/slice.md"]); } };
     await local("# Slice\n\nLocal one.\n");
     await pushTree(storeA, async () => { await writeFile(path.join(storeA, "roadmap.json"), "{\"a\":1}\n"); git(storeA, ["add", "roadmap.json"]); }, "ordinary change");
     // A link is unsafe on any machine, so an upstream that holds one is refused as a whole, even when this store took it before, and nothing changes.
@@ -158,6 +160,7 @@ test("a sync never shares a file Prism does not write or a link, so no other mac
   await writeFile(path.join(storeB, "PRISM-~1", "status.json"), "{}\n");
   await symlink(path.join(parent, "outside.md"), path.join(storeB, "artifacts", "plans", "link.md"));
   await writeFile(path.join(storeB, "artifacts", "plans", "kept.md"), "# Kept\n");
+  await takeHandChanges(storeB, ["artifacts/plans/kept.md"]);
   assert.equal((await syncRecordStore(storeB)).state, "ok");
   const shared = git(storeB, ["ls-tree", "-r", "--name-only", "origin/main"]).split("\n");
   assert.deepEqual(shared.sort(), ["artifacts/plans/kept.md", "artifacts/plans/slice.md", "roadmap.json"]);
@@ -185,6 +188,7 @@ for (const [label, names, pair] of [
 test("two machines that write artifacts whose paths differ only in letter case keep the first push's and save the other", async (context) => {
   const { storeA, storeB } = await stores(context);
   await writeFile(path.join(storeB, "artifacts", "plans", "Notes.md"), "# Notes from b\n");
+  await takeHandChanges(storeB, ["artifacts/plans/Notes.md"]);
   pushCrafted(storeA, ["artifacts", "plans", "notes.md"], "# Notes from a\n");
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
@@ -204,6 +208,7 @@ test("a branch that took an unportable upstream entry by hand pushes nothing unt
   // A person pulls the upstream by hand on a machine whose Git accepts the name.
   git(storeB, ["pull", "-q", "origin", "main"]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"local\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const refused = await syncRecordStore(storeB);
   assert.equal(refused.state, "merge_failed", JSON.stringify(refused));
   assert.ok(refused.message.includes("\"notes/aux.md\""), refused.message);
@@ -223,6 +228,7 @@ test("a file Prism shares whose name is too long for some machine to write is ne
   const long = `${"n".repeat(230)}.md`;
   await writeFile(path.join(storeB, "artifacts", "plans", long), "# Long\n");
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.deepEqual(status.withheld.map((entry) => entry.path), [`artifacts/plans/${long}`]);
@@ -234,6 +240,7 @@ test("a file Prism shares whose name is too long for some machine to write is ne
   assert.equal((await syncRecordStore(storeA)).state, "ok", "the other machine takes the push");
   await rm(path.join(storeB, "artifacts", "plans", long));
   await writeFile(path.join(storeB, "artifacts", "plans", "short.md"), "# Long\n");
+  await takeHandChanges(storeB, ["artifacts/plans/short.md"]);
   const renamed = await syncRecordStore(storeB);
   assert.equal(renamed.state, "ok", JSON.stringify(renamed));
   assert.equal(renamed.withheld, undefined);
@@ -270,6 +277,7 @@ test("a sync refuses an upstream entry whose name is not UTF-8, names it with it
   const { storeA, storeB } = await stores(context);
   const crafted = pushLegacyNames(storeA);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.ok(status.message.includes(String.raw`"notes/caf\xe8.md"`), status.message);
@@ -291,6 +299,7 @@ test("a branch that took entries whose names are not UTF-8 by hand keeps each na
   const onDisk = () => readdir(path.join(storeB, "notes"), { encoding: "buffer" }).then((names) => names.map((name) => name.toString("latin1")).sort(), () => []);
   assert.deepEqual(await onDisk(), holds ? ["caf\xe8.md", "caf\xe9.md"] : []);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const refused = await syncRecordStore(storeB);
   assert.deepEqual(await onDisk(), holds ? ["caf\xe8.md", "caf\xe9.md"] : [], "the sync writes and removes neither file, whatever the host can hold");
   assert.equal(refused.state, "merge_failed", JSON.stringify(refused));
@@ -315,6 +324,7 @@ test("a sync carries upstream entries whose UTF-8 names hold characters beyond U
   const commit = git(storeA, ["commit-tree", tree, "-p", "origin/main", "-m", "astral names"]);
   git(storeA, ["push", "-q", "origin", `${commit}:refs/heads/main`]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const status = await syncRecordStore(storeB);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(storeB, ["show", "origin/main:roadmap.json"]), "{\"b\":true}", "the local change reaches the remote");

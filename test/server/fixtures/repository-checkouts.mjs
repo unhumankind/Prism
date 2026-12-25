@@ -113,7 +113,8 @@ export async function snapshot(folder) {
     try { entries = await readdir(path.join(folder, relative), { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       const child = relative ? `${relative}/${entry.name}` : entry.name;
-      if (entry.name === ".git") continue;
+      // Records of Prism's own writes describe the files written, which the snapshot already holds.
+      if (entry.name === ".git" || child === ".prism-sync/own-writes") continue;
       if (entry.isDirectory()) await visit(child);
       else files[child] = await readFile(path.join(folder, child), "utf8");
     }

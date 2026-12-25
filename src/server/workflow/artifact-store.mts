@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { open, lstat, readFile, rm, rename, utimes } from "node:fs/promises";
+import { open, lstat, readFile, realpath, rm, rename, utimes } from "node:fs/promises";
 import path from "node:path";
+import { recordOwnWrite, withOwnWriteLock } from "./own-writes.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 
 const LOCK_TIMEOUT_MS = 5000;
@@ -21,6 +23,23 @@ export interface FileLockOptions {
   onRenew?: (held: boolean) => void;
   // A caller that yields gives up at once to a live holder that wrote its token and keeps the lock fresh, instead of waiting until the timeout for it to let go.
   yieldToHolder?: boolean;
+  // A reentrant caller that already holds the lock in its own call chain runs its action under that hold; any other caller waits for the lock as usual.
+  reentrant?: boolean;
+}
+
+// The file locks that each call chain holds, by the real path of the lock file; a hold is marked released when its lock goes, so work that outlives the hold, such as a timer it set, holds nothing.
+const heldFileLocks = new AsyncLocalStorage<{ lockPath: string; released: boolean }[]>();
+async function lockKey(artifactPath: string) {
+  const lockPath = path.resolve(`${artifactPath}.lock`);
+  return path.join(await realpath(path.dirname(lockPath)).catch(() => path.dirname(lockPath)), path.basename(lockPath));
+}
+
+/** Whether the calling chain holds the write lock of artifactPath. */
+export async function fileLockHeldHere(artifactPath: string) {
+  const held = heldFileLocks.getStore();
+  if (!held?.some((hold) => !hold.released)) return false;
+  const key = await lockKey(artifactPath);
+  return held.some((hold) => hold.lockPath === key && !hold.released);
 }
 
 function defaultError(code: string, message: string) {
@@ -113,7 +132,10 @@ async function acquireFileLock(artifactPath: string, makeError: MakeError, optio
 }
 
 export async function withFileLock<T>(artifactPath: string, action: () => T | Promise<T>, makeError: MakeError = defaultError, options: FileLockOptions = {}): Promise<T> {
+  // A reentrant caller, such as a write whose caller already holds the file's lock, runs under the hold of its own call chain.
+  if (options.reentrant && await fileLockHeldHere(artifactPath)) return action();
   const lock = await acquireFileLock(artifactPath, makeError, options);
+  const hold = { lockPath: await lockKey(artifactPath), released: false };
   // A lock never keeps its file open, and a lock whose action moves the folder that holds it is never renewed there, since the folder moves away from the lock's path.
   const heartbeat = options.renew && !options.closeHandle ? setInterval(async () => {
     const owner = await readFile(lock.lockPath, "utf8").then(parseStoreJson).catch(() => null);
@@ -123,8 +145,9 @@ export async function withFileLock<T>(artifactPath: string, action: () => T | Pr
   }, options.heartbeatMs ?? 5000) : null;
   heartbeat?.unref();
   try {
-    return await action();
+    return await heldFileLocks.run([...(heldFileLocks.getStore() ?? []).filter((held) => !held.released), hold], action);
   } finally {
+    hold.released = true;
     clearInterval(heartbeat as NodeJS.Timeout | undefined);
     const owner = await readFile(lock.lockPath, "utf8").then(parseStoreJson).catch(() => null);
     if (owner?.token === lock.token) await rm(lock.lockPath, { force: true }).catch(() => {});
@@ -176,7 +199,12 @@ export function observeAtomicWrites(observer: (target: string) => void) {
 
 export interface AtomicWriteOptions { renameFile?: (from: string, to: string) => Promise<void>; mode?: number; beforeTemporary?: (path: string) => Promise<void>; afterTemporary?: (path: string) => Promise<void> }
 
-export async function writeAtomically(artifactPath: string, contents: string | Uint8Array, { renameFile = renameWhenFree, mode: requestedMode, beforeTemporary, afterTemporary }: AtomicWriteOptions = {}) {
+// A file that a record store shares is written under its write lock, from its own-write record until the write lands, so a sync that reads the record and then takes the lock finds the write on disk.
+export async function writeAtomically(artifactPath: string, contents: string | Uint8Array, options: AtomicWriteOptions = {}) {
+  return withOwnWriteLock(artifactPath, () => writeAtomicallyNow(artifactPath, contents, options));
+}
+
+async function writeAtomicallyNow(artifactPath: string, contents: string | Uint8Array, { renameFile = renameWhenFree, mode: requestedMode, beforeTemporary, afterTemporary }: AtomicWriteOptions) {
   let mode = requestedMode ?? 0o644;
   try {
     const info = await lstat(artifactPath);
@@ -188,6 +216,8 @@ export async function writeAtomically(artifactPath: string, contents: string | U
     }
   }
   const temporaryPath = path.join(path.dirname(artifactPath), `.${path.basename(artifactPath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+  // A file that a record store shares is recorded as this machine's own write before it changes, so the store's sync commits it.
+  await recordOwnWrite(artifactPath, contents);
   await beforeTemporary?.(temporaryPath);
   let committed = false;
   try {

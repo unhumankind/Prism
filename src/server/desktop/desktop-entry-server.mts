@@ -121,7 +121,7 @@ export async function runDesktopEntry() {
       startedBy: "desktop",
       // The desktop app keeps its server running until the person quits, so it never closes for idleness.
       idleMs: Infinity,
-      show: (url: string) => void send({ type: "show", url }),
+      show: (url: string, { sessionStart = false } = {}) => void send({ type: "show", url, ...(sessionStart ? { sessionStart } : {}) }),
       desktop
     });
   } catch (error) {
@@ -222,9 +222,8 @@ export async function runDesktopEntry() {
     const { type } = message as Message;
     if (type === "attention") return sendAttention(await app.attention());
     if (type === "sessions") return send({ type: "sessions", running: await runningLaunches() });
-    if (type === "open") return send({ type: "open", url: opened((message as Message).place) });
-    // Any web page or program can write a link, so its URL carries no write grant.
-    if (type === "link") return send({ type: "open", url: placeUrl(root, (message as Message).place) });
+    // A link shows its page as the person's own open does. Any web page or program can write one, so the shell reads it into a place that names only a page.
+    if (type === "open" || type === "link") return send({ type: "open", url: opened((message as Message).place) });
     if (type === "desktop") {
       const value = (message as Message).openAtLogin;
       if (typeof value !== "boolean") return send({ type: "error", message: "openAtLogin must be true or false" });

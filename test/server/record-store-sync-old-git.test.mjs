@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,7 @@ Object.assign(process.env, {
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
 const SYNC = new URL("../../dist/server/workflow/record-store-sync.mjs", import.meta.url).href;
+const { takeHandChanges } = await import(SYNC);
 const RECORD_STORE = new URL("../../dist/server/workflow/record-store.mjs", import.meta.url).href;
 nodeTest.after(() => rm(environment, { recursive: true, force: true }));
 
@@ -97,7 +99,9 @@ const checkedClone = (remote, target) => execFileSync("git", ["-c", "transfer.fs
 test("on a Git that packs with a filter only to standard output and lacks the .gitattributes check, a sync still pushes and withholds a .gitattributes that Git 2.43 refuses", async (context) => {
   const { parent, remote, storeB } = await stores(context);
   await writeFile(path.join(storeB, "artifacts", "plans", "slice.md"), "# Slice, by b\n");
+  await takeHandChanges(storeB, ["artifacts/plans/slice.md"]);
   await writeFile(path.join(storeB, ".gitattributes"), refusedAttributes);
+  await takeHandChanges(storeB, [".gitattributes"]);
   const status = syncWithOldGit(storeB);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.deepEqual(status.withheld.map((entry) => entry.path), [".gitattributes"]);
@@ -107,6 +111,16 @@ test("on a Git that packs with a filter only to standard output and lacks the .g
   checkedClone(remote, path.join(parent, "fresh"));
 });
 
+// Name commits made by hand in the clone's record of the commits its own syncs made, in the shape a sync writes it, so they stand for sync commits whose objects the push check refuses:
+// the sync keeps them on the branch, since a trailer alone keeps no commit, and only the push check stands between them and the remote.
+function listOwn(store, ...commits) {
+  const record = path.join(store, ".prism-sync", "own-commits.json");
+  let listed = [];
+  try { listed = JSON.parse(readFileSync(record, "utf8")).commits ?? []; } catch {}
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, `${JSON.stringify({ schemaVersion: 1, commits: [...new Set([...listed, ...commits])] })}\n`);
+}
+
 // Commit by hand an entry at a name given as bytes, then a commit that removes it again, so the store's history holds the entry and its tip does not.
 function handHistory(store, name, content, mode = "100644") {
   const env = { ...process.env, GIT_INDEX_FILE: path.join(store, ".git", "hand-index") };
@@ -115,7 +129,9 @@ function handHistory(store, name, content, mode = "100644") {
   run(["read-tree", "HEAD"]);
   run(["update-index", "-z", "--index-info"], Buffer.concat([Buffer.from(`${mode} ${blob}\t`), Buffer.from(name), Buffer.from([0])]));
   const holding = run(["commit-tree", run(["write-tree"]), "-p", "HEAD", "-m", "by hand"]);
-  run(["update-ref", "HEAD", run(["commit-tree", run(["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"])]);
+  const tip = run(["commit-tree", run(["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+  listOwn(store, holding, tip);
+  run(["update-ref", "HEAD", tip]);
   return blob;
 }
 
@@ -151,6 +167,7 @@ for (const [label, name, content, mode] of MISNAMED) {
     const before = git(remote, ["rev-parse", "main"]);
     handHistory(storeB, name, content, mode);
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+    await takeHandChanges(storeB, ["roadmap.json"]);
     const status = syncWithOldGit(storeB);
     assert.equal(status.state, "merge_failed", JSON.stringify(status));
     assert.ok(status.message.includes("not pushed"), status.message);
@@ -169,7 +186,9 @@ function handCommit(store, tree, { kept = false, author } = {}) {
   const head = git(store, ["rev-parse", "HEAD"]);
   const header = `tree ${tree}\nparent ${head}\nauthor ${author ?? "Prism Test <test@example.invalid> 1700000000 +0000"}\ncommitter Prism Test <test@example.invalid> 1700000000 +0000\n\nby hand\n`;
   const holding = git(store, ["hash-object", "--literally", "-t", "commit", "-w", "--stdin"], header);
-  git(store, ["update-ref", "HEAD", kept ? holding : git(store, ["commit-tree", git(store, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"])]);
+  const tip = kept ? holding : git(store, ["commit-tree", git(store, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+  listOwn(store, holding, tip);
+  git(store, ["update-ref", "HEAD", tip]);
 }
 
 // A tree holding notes/a, notes/a-b, and the folder notes/a, which Git before 2.27 reads as sorted and later Git as a duplicate, since a folder sorts as its name with "/" added.
@@ -210,6 +229,7 @@ for (const [label, make, reason, ignored] of STRICTER) {
     const before = git(remote, ["rev-parse", "main"]);
     make(storeB);
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+    await takeHandChanges(storeB, ["roadmap.json"]);
     const status = syncWithOldGit(storeB, undefined, ignored);
     assert.equal(status.state, "merge_failed", JSON.stringify(status).slice(0, 2000));
     assert.ok(status.message.includes("not pushed") && status.message.includes(reason), status.message.slice(0, 2000));
@@ -224,6 +244,7 @@ test("a sync pushes a history whose deepest folder sits exactly 2048 folders dee
   const { parent, remote, storeA, storeB } = await stores(context);
   handCommit(storeB, deepTree(storeB, 2048));
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const pushed = syncWithOldGit(storeB);
   assert.equal(pushed.state, "ok", JSON.stringify(pushed).slice(0, 2000));
   checkedClone(remote, path.join(parent, "fresh"));
@@ -245,6 +266,7 @@ for (const [label, target, reason] of [["into Git's folder", "../.git/hooks/post
     const before = git(remote, ["rev-parse", "main"]);
     handHistory(storeB, "notes/link", target, "120000");
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+    await takeHandChanges(storeB, ["roadmap.json"]);
     const status = syncWithOldGit(storeB);
     assert.equal(status.state, "merge_failed", JSON.stringify(status));
     assert.ok(status.message.includes(reason) && status.message.includes("\"notes/link\""), status.message);
@@ -274,6 +296,7 @@ test("on a Git that lacks Git 2.43's checks, a store refuses an upstream, a bran
   git(storeB, ["fetch", "-q", "origin"]);
   git(storeB, ["update-index", "--add", "--cacheinfo", `100644,${git(storeB, ["hash-object", "-w", "--stdin"], "[submodule \"x\"]\n\tpath = x\n\turl = https://example.com/x\n")},.gitmodules`]);
   git(storeB, ["commit", "-q", "-m", "a valid .gitmodules by hand"]);
+  listOwn(storeB, git(storeB, ["rev-parse", "HEAD"]));
   const tip = syncWithOldGit(storeB);
   assert.equal(tip.state, "merge_failed", JSON.stringify(tip));
   assert.ok(tip.message.includes("\".gitmodules\"") && tip.message.includes("not pushed"), tip.message);
@@ -292,6 +315,7 @@ test("on a Git that lacks the .gitattributes check, a sync refuses to push a .gi
   const before = git(remote, ["rev-parse", "main"]);
   git(storeB, ["update-index", "--add", "--cacheinfo", `100644,${git(storeB, ["rev-parse", "HEAD:notes/long.txt"])},notes/.gitattributes`]);
   git(storeB, ["commit", "-q", "-m", "by hand"]);
+  listOwn(storeB, git(storeB, ["rev-parse", "HEAD"]));
   const status = syncWithOldGit(storeB);
   assert.equal(status.state, "merge_failed", JSON.stringify(status));
   assert.ok(status.message.includes("\"notes/.gitattributes\"") && status.message.includes("not pushed"), status.message);
@@ -324,12 +348,14 @@ test("a Git older than the stated minimum refuses every sync and every store tha
 test("the attributes file that a refused .gitattributes left withheld takes the upstream's version once the upstream changes it, saves the local one, and the record still syncs", async (context) => {
   const { remote, storeA, storeB } = await stores(context);
   await writeFile(path.join(storeB, ".gitattributes"), refusedAttributes);
+  await takeHandChanges(storeB, [".gitattributes"]);
   assert.equal(syncWithOldGit(storeB).state, "ok");
   await writeFile(path.join(storeA, ".gitattributes"), "/artifacts/** -diff\n");
   git(storeA, ["add", ".gitattributes"]);
   git(storeA, ["commit", "-q", "-m", "attributes"]);
   git(storeA, ["push", "-q", "origin", "main"]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const status = syncWithOldGit(storeB);
   assert.equal(status.state, "conflicts", JSON.stringify(status));
   assert.deepEqual(status.conflicts.map((conflict) => conflict.path), [".gitattributes"]);

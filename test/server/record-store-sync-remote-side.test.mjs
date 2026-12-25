@@ -20,7 +20,7 @@ Object.assign(process.env, {
   HOME: environment, GIT_CONFIG_GLOBAL: plain, GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment, PRISM_REVIEW_APP_DIR: appFolder,
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
-const { cancelRecordSyncs, configureRecordSync, localTransport, remoteHelperOption, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, localTransport, remoteHelperOption, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { gitTransportPath, localRepository } = await import("../../dist/server/workflow/git-local-repository.mjs");
 const { managedRecordStore, useManagedStores } = await import("../../dist/server/workflow/record-store-remote.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
@@ -100,6 +100,7 @@ test("a push to a file:// remote whose configuration makes maintenance due start
   const store = path.join(parent, "store");
   git(parent, ["clone", "-q", pathToFileURL(remote).href, store]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"store\":true}");
@@ -131,9 +132,11 @@ test("the helper turns off by name each hook that the remote's configuration set
   const store = path.join(parent, "store");
   git(parent, ["clone", "-q", pathToFileURL(remote).href, store]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   assert.equal((await syncRecordStoreNow(store)).state, "ok");
   git(remote, ["config", "hook.a=b.command", "true"]);
   await writeFile(path.join(store, "roadmap.json"), "{\"again\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   assert.equal(status.state, "git_failed", JSON.stringify(status));
   assert.match(status.message, /hook named "a=b"/);
@@ -161,6 +164,7 @@ test("a first clone, a fetch, and a push to a file:// or path remote run no hook
     useManagedStores(projectRoot, path.join(parent, "stores"));
     const managed = await managedRecordStore(projectRoot, pathToFileURL(remote).href, (message) => new Error(message));
     await writeFile(path.join(managed, "roadmap.json"), "{\"managed\":true}\n");
+    await takeHandChanges(managed, ["roadmap.json"]);
     assert.equal((await syncRecordStoreNow(managed)).state, "ok");
     assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"managed\":true}");
     // A store whose upstream is the remote's plain path syncs the same way; the test's own clone of it is left out of the trace.
@@ -169,6 +173,7 @@ test("a first clone, a fetch, and a push to a file:// or path remote run no hook
     git(parent, ["clone", "-q", remote, byPath]);
     process.env.GIT_TRACE = trace;
     await writeFile(path.join(byPath, "roadmap.json"), "{\"path\":true}\n");
+    await takeHandChanges(byPath, ["roadmap.json"]);
     assert.equal((await syncRecordStoreNow(byPath)).state, "ok");
     assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"path\":true}");
     assert.equal((await syncRecordStoreNow(managed)).state, "ok");
@@ -197,6 +202,7 @@ test("a push to a local remote's checked-out branch never checks it out with the
   git(parent, ["clone", "-q", remote, store]);
   const before = git(remote, ["rev-parse", "HEAD"]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   assert.equal(status.state, "push_rejected");
   assert.match(status.message, /checked out/, "the refusal does not say why");
@@ -219,6 +225,7 @@ test("a sync's fetch keeps the person's tags and refs that their own refspecs ma
   git(store, ["tag", "-a", "-m", "milestone", "before-upgrade"]);
   git(store, ["update-ref", "refs/remotes/backup/kept", "HEAD"]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"store\":true}");
@@ -279,6 +286,7 @@ test("a percent-encoded file:// URL reads the hook names, refuses a hook it cann
   git(parent, ["clone", "-q", remote, store]);
   git(store, ["remote", "set-url", "origin", encoded]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const refused = await syncRecordStoreNow(store);
   assert.equal(refused.state, "git_failed", JSON.stringify(refused));
   assert.match(refused.message, /hook named "a=b"/);
@@ -309,6 +317,7 @@ test("a percent-encoded file:// URL reads the hook names, refuses a hook it cann
   assert.equal(git(managed, ["config", "remote.origin.url"]), encoded, "the first clone did not record the remote as configured");
   assert.equal(await readFile(path.join(managed, "roadmap.json"), "utf8"), "{\"store\":true}\n");
   await writeFile(path.join(managed, "roadmap.json"), "{\"managed\":true}\n");
+  await takeHandChanges(managed, ["roadmap.json"]);
   assert.equal((await syncRecordStoreNow(managed)).state, "ok");
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"managed\":true}");
 });
@@ -339,6 +348,7 @@ test("a remote path that starts with ~ or ends with slashes reads the hook names
     git(store, ["remote", "set-url", "origin", url]);
     git(target, ["config", "hook.a=b.command", "true"]);
     await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+    await takeHandChanges(store, ["roadmap.json"]);
     assert.equal((await syncRecordStoreNow(store)).state, "git_failed", url);
     git(target, ["config", "--unset", "hook.a=b.command"]);
     const status = await syncRecordStoreNow(store);
@@ -365,6 +375,7 @@ test("a remote whose path is a .git file reads the hook names of the Git directo
   git(parent, ["clone", "-q", real, store]);
   git(store, ["remote", "set-url", "origin", linked]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(real, ["show", "main:roadmap.json"]), "{\"store\":true}");
@@ -387,6 +398,7 @@ test("url.<base>.insteadOf, push URLs, and pushInsteadOf reach the repository th
   git(store, ["remote", "set-url", "origin", "team:remote.git"]);
   assert.equal(git(store, ["remote", "get-url", "--push", "origin"]), `${pathToFileURL(shared).href}/remote.git`);
   await writeFile(path.join(store, "roadmap.json"), "{\"insteadOf\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   assert.equal((await syncRecordStoreNow(store)).state, "ok");
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"insteadOf\":true}");
   // Two push URLs that spell one repository differently push to it once, and a hook named with = on it refuses the push.
@@ -395,6 +407,7 @@ test("url.<base>.insteadOf, push URLs, and pushInsteadOf reach the repository th
   assert.deepEqual(git(store, ["remote", "get-url", "--push", "--all", "origin"]).split("\n"), [`${shared}/remote.git`, `${remote}/`]);
   git(remote, ["config", "hook.a=b.command", "true"]);
   await writeFile(path.join(store, "roadmap.json"), "{\"pushurl\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   assert.equal((await syncRecordStoreNow(store)).state, "git_failed");
   git(remote, ["config", "--unset", "hook.a=b.command"]);
   const status = await syncRecordStoreNow(store);
@@ -405,6 +418,7 @@ test("url.<base>.insteadOf, push URLs, and pushInsteadOf reach the repository th
   // A push URL that reaches a network remote beside the local repository is refused, since Prism pushes the local one by its path.
   git(store, ["remote", "set-url", "--add", "--push", "origin", "https://example.invalid/remote.git"]);
   await writeFile(path.join(store, "roadmap.json"), "{\"mixed\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const mixed = await syncRecordStoreNow(store);
   assert.equal(mixed.state, "git_failed", JSON.stringify(mixed));
   assert.match(mixed.message, /example\.invalid/);
@@ -418,6 +432,7 @@ test("a local remote URL whose repository Prism cannot find the way Git does is 
   git(parent, ["clone", "-q", remote, store]);
   git(store, ["remote", "set-url", "origin", "~prism-no-such-user/remote.git"]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   if (process.platform === "win32") {
     // Git for Windows has no ~user home lookup and reads the URL as a folder below the store, which holds no repository.
@@ -487,6 +502,7 @@ test("a url.<base>.insteadOf or pushInsteadOf rule that matches the repository's
   // Plain Git reaches the real folder through the link, where the rule does not apply, so a sync naming the real folder's path must not let the rule apply either.
   assert.deepEqual(await localRepository(viaLink, store), { path: gitPath(path.join(real, "remote.git")) });
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   for (const kind of ["insteadOf", "pushInsteadOf"]) {
     // Git matches a rule against the path Prism names, which on Windows has forward slashes.
     git(store, ["config", `url.${gitPath(moved)}/.${kind}`, `${gitPath(real)}/`]);
@@ -540,6 +556,7 @@ test("a local remote reached through a name that is not UTF-8 is refused, by a s
   await symlink(latin(".git"), shortcut);
   git(store, ["remote", "set-url", "origin", shortcut]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const status = await syncRecordStoreNow(store);
   assert.equal(status.state, "git_failed", JSON.stringify(status));
   assert.match(status.message, /shortcut\.git holds a name that is not UTF-8/);
@@ -580,6 +597,7 @@ test("a first clone whose URL an insteadOf rule turns into a ~/ path clones the 
     const [started] = await helpersIn(trace);
     assert.ok(started?.includes(" -c '\\''hook.audit.enabled=false'\\'' ") && started.includes(`upload-pack '\\''${gitPath(atHome)}'\\''`), started);
     await writeFile(path.join(managed, "roadmap.json"), "{\"managed\":true}\n");
+    await takeHandChanges(managed, ["roadmap.json"]);
     assert.equal((await syncRecordStoreNow(managed)).state, "ok");
     assert.equal(git(atHome, ["show", "main:roadmap.json"]), "{\"managed\":true}");
   } finally {
@@ -597,6 +615,7 @@ test("a local remote at which Git finds no repository is neither fetched nor pus
   const missing = path.join(parent, "missing.git");
   git(store, ["remote", "set-url", "origin", missing]);
   await writeFile(path.join(store, "roadmap.json"), "{\"store\":true}\n");
+  await takeHandChanges(store, ["roadmap.json"]);
   const trace = path.join(parent, "trace");
   process.env.GIT_TRACE = trace;
   let fetched;

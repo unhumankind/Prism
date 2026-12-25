@@ -12,7 +12,7 @@ import { adrFile, checkout, git, isolateGit, notes, ok, requirementFile, server,
 const environment = await isolateGit();
 test.after(() => rm(environment, { recursive: true, force: true }));
 const { log } = await import("../../dist/server/log.mjs");
-const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 test.after(() => cancelRecordSyncs());
 
 async function logFolder(context) {
@@ -128,6 +128,7 @@ test("the log names a sync that shared records, a failure once until its reason 
   context.after(() => { configureRecordSync({ log: null }); log.configure({ name: "test", directory: null }); });
 
   await writeFile(path.join(place.storeA, "artifacts", "plans", "foo", "slice.md"), "# Foo\n\nChanged.\n");
+  await takeHandChanges(place.storeA, ["artifacts/plans/foo/slice.md"]);
   assert.equal((await syncRecordStoreNow(place.storeA)).state, "ok");
   assert.equal((await syncRecordStoreNow(place.storeA)).state, "ok", "a sync with nothing to share");
   await log.flush();
@@ -141,6 +142,7 @@ test("the log names a sync that shared records, a failure once until its reason 
   await rename(place.remote, away);
   context.after(() => rename(away, place.remote).catch(() => {}));
   await writeFile(path.join(place.storeA, "artifacts", "plans", "foo", "slice.md"), "# Foo\n\nChanged again.\n");
+  await takeHandChanges(place.storeA, ["artifacts/plans/foo/slice.md"]);
   assert.notEqual((await syncRecordStoreNow(place.storeA)).state, "ok");
   assert.notEqual((await syncRecordStoreNow(place.storeA)).state, "ok");
   await log.flush();
@@ -200,9 +202,11 @@ test("a file that moved in Approved before moves kept an accepted version takes 
   // The store as an earlier move left it, and an edit made since, both shared.
   const location = "repositories/api/requirements/billing.md";
   await writeFile(statusFile(place.storeA, location), earlierMoveRecord("Approved"));
+  const accepted = git(place.storeA, "ls-files", "--", "artifact-accepted").split("\n").filter(Boolean);
   await rm(path.join(place.storeA, "artifact-accepted"), { recursive: true, force: true });
   const edited = moved.replace("Something is missing.", "Something is still missing.");
   await writeFile(path.join(place.storeA, "artifacts", location), edited);
+  await takeHandChanges(place.storeA, [`artifact-status/${location}/status.json`, ...accepted, `artifacts/${location}`]);
   assert.equal((await syncRecordStoreNow(place.storeA)).state, "ok");
   assert.equal(git(place.storeA, "status", "--porcelain").trim(), "", "the earlier state is committed");
 

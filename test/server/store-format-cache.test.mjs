@@ -59,15 +59,15 @@ test("a commit, a ref update, or a fetch that brings a newer format is noticed a
   assert.equal(await commands(), cached);
 
   // A fetch moves only the upstream's remote-tracking ref; the store's own files keep format 1.
-  await writeFile(path.join(origin, "store-format.json"), marker(2));
-  git(origin, "commit", "-q", "-am", "format 2");
+  await writeFile(path.join(origin, "store-format.json"), marker(3));
+  git(origin, "commit", "-q", "-am", "format 3");
   git(store, "fetch", "-q");
   const fetched = await checkStoreFormat(store);
   assert.equal(fetched.refused, true, "the fetched upstream's newer format refuses writes");
-  assert.equal(fetched.storeFormat, 2);
+  assert.equal(fetched.storeFormat, 3);
   assert.equal(JSON.parse(await readFile(path.join(store, "store-format.json"), "utf8")).format, 1, "the store's own file still records format 1");
 
-  // Back at format 1 upstream, then a ref update of the store's own branch to the commit of format 2, with the working files unchanged.
+  // Back at format 1 upstream, then a ref update of the store's own branch to the commit of format 3, with the working files unchanged.
   await writeFile(path.join(origin, "store-format.json"), marker(1));
   git(origin, "commit", "-q", "-am", "format 1 again");
   git(store, "fetch", "-q");
@@ -76,5 +76,5 @@ test("a commit, a ref update, or a fetch that brings a newer format is noticed a
   git(store, "update-ref", "refs/heads/main", newer);
   const moved = await checkStoreFormat(store);
   assert.equal(moved.refused, true, "a moved branch tip of a newer format refuses writes");
-  assert.equal(moved.storeFormat, 2);
+  assert.equal(moved.storeFormat, 3);
 });

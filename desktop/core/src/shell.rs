@@ -112,7 +112,12 @@ impl Activity {
 enum Line {
     Ready { url: String },
     Open { url: String },
-    Show { url: String },
+    Show {
+        url: String,
+        /// A session of a harness started, which needs a window to be there and no page in particular.
+        #[serde(default, rename = "sessionStart")]
+        session_start: bool,
+    },
     Confirm { url: String },
     Attention { waiting: Vec<Waiting> },
     Running { count: usize, place: Option<String> },
@@ -262,7 +267,9 @@ impl Shell {
         }
         match line {
             Line::Ready { url } => self.ready(url),
-            Line::Open { url } | Line::Show { url } | Line::Confirm { url } => vec![Effect::ShowWindow { url }],
+            // The page that the person reads in the open window stays.
+            Line::Show { session_start: true, .. } if self.window_open => Vec::new(),
+            Line::Open { url } | Line::Show { url, .. } | Line::Confirm { url } => vec![Effect::ShowWindow { url }],
             Line::Attention { waiting } => {
                 self.activity.waiting = waiting.len();
                 self.activity.waiting_place = waiting.first().map(|item| list_place(&item.place));
@@ -294,7 +301,7 @@ impl Shell {
             return effects;
         }
         // A window that is open already shows a page of the server before, so it moves to this one.
-        // An app that a link starts sends no open of its own, because an open brings a write permission.
+        // An app that a link starts sends no open of its own, because the window shows the link's page.
         if self.window_open || held_open || (!self.launch.hidden && held_link.is_none()) {
             let shown = self.window_place.as_deref().filter(|_| self.window_open);
             effects.push(open_at(shown.or(self.settings.last_place.as_deref())));

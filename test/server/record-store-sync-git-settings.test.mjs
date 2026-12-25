@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +16,7 @@ Object.assign(process.env, {
   HOME: environment, GIT_CONFIG_GLOBAL: plain, GIT_CONFIG_NOSYSTEM: "1", PLUGIN_DATA: environment, PRISM_REVIEW_APP_DIR: path.join(environment, "app"),
   GIT_AUTHOR_NAME: "Prism Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Prism Test", GIT_COMMITTER_EMAIL: "test@example.invalid"
 });
-const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow } = await import("../../dist/server/workflow/record-store-sync.mjs");
+const { cancelRecordSyncs, configureRecordSync, syncRecordStoreNow, takeHandChanges } = await import("../../dist/server/workflow/record-store-sync.mjs");
 const { managedRecordStore, useManagedStores } = await import("../../dist/server/workflow/record-store-remote.mjs");
 configureRecordSync({ debounceMs: 3600000, pullIntervalMs: 1e15 });
 test.after(async () => { cancelRecordSyncs(); await rm(environment, { recursive: true, force: true }); });
@@ -89,8 +90,10 @@ test("with push.followTags in the person's configuration, in the store's, or in 
   git(storeB, ["tag", "-a", "-m", "release", "v1"]);
   git(storeB, ["config", "push.followTags", "true"]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":1}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   assert.equal((await syncWith(storeB)).state, "ok");
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":2}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const inherited = await syncWith(storeB, { config: "", variables: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "push.followTags", GIT_CONFIG_VALUE_0: "true" } });
   assert.equal(inherited.state, "ok");
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"b\":2}");
@@ -113,18 +116,31 @@ test("a replace ref that hides a link at the branch tip leaves the sync reading 
   assert.equal((await syncWith(storeA)).state, "ok", "every other machine keeps syncing");
 });
 
+// Name commits made by hand in the clone's record of the commits its own syncs made, in the shape a sync writes it, so they stand for sync commits whose objects the push check refuses:
+// the sync keeps them on the branch, since a trailer alone keeps no commit, and only the push check stands between them and the remote.
+function listOwn(store, ...commits) {
+  const record = path.join(store, ".prism-sync", "own-commits.json");
+  let listed = [];
+  try { listed = JSON.parse(readFileSync(record, "utf8")).commits ?? []; } catch {}
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, `${JSON.stringify({ schemaVersion: 1, commits: [...new Set([...listed, ...commits])] })}\n`);
+}
+
 test("a replace ref or a grafts file that hides a commit of the branch's history leaves the history check reading the real commits, so the push is refused", async (context) => {
   for (const hide of ["replace", "graft"]) {
     const { remote, storeB } = await stores(context);
     const before = git(remote, ["rev-parse", "main"]);
     const head = git(storeB, ["rev-parse", "HEAD"]);
     const blob = git(storeB, ["hash-object", "-w", "--stdin"], "notes\n");
+    // The clone's record lists the commits, so the sync keeps them on the branch and only the push check stands between them and the remote.
     const holding = git(storeB, ["commit-tree", git(storeB, ["mktree"], `${git(storeB, ["ls-tree", "HEAD"])}\n040000 tree ${git(storeB, ["mktree"], `100644 blob ${blob}\t.GitAttributes\n`)}\tnotes\n`), "-p", head, "-m", "by hand"]);
     const tip = git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", holding, "-m", "removed by hand"]);
+    listOwn(storeB, holding, tip);
     git(storeB, ["update-ref", "HEAD", tip]);
     if (hide === "replace") git(storeB, ["replace", tip, git(storeB, ["commit-tree", git(storeB, ["rev-parse", "HEAD^{tree}"]), "-p", head, "-m", "removed by hand"])]);
     else await writeFile(path.join(storeB, ".git", "info", "grafts"), `${tip} ${head}\n`);
     await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+    await takeHandChanges(storeB, ["roadmap.json"]);
     const status = await syncWith(storeB);
     assert.equal(status.state, "merge_failed", `${hide}: ${JSON.stringify(status)}`);
     assert.ok(status.message.includes("notes/.GitAttributes"), status.message);
@@ -143,6 +159,7 @@ test("remote.<name>.mirror, remote.<name>.push, push.default, and tag and submod
   git(storeA, ["tag", "-a", "-m", "remote", "remote-tag"]);
   git(storeA, ["push", "-q", "origin", "remote-tag"]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const status = await syncWith(storeB);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"b\":true}");
@@ -158,6 +175,7 @@ test("a branch the remote deleted goes from the store's remote-tracking refs, so
   git(storeB, ["fetch", "-q", "origin"]);
   git(storeA, ["push", "-q", "origin", ":refs/heads/other"]);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   assert.equal((await syncWith(storeB)).state, "ok");
   assert.ok(!has(storeB, "refs/remotes/origin/other"), "the fetch removed the remote-tracking branch the remote no longer holds");
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"b\":true}");
@@ -166,6 +184,7 @@ test("a branch the remote deleted goes from the store's remote-tracking refs, so
 test("a sync whose server inherited pathspec, output redirection, and replace-ref variables still syncs as usual", async (context) => {
   const { remote, storeB } = await stores(context);
   await writeFile(path.join(storeB, "roadmap.json"), "{\"b\":true}\n");
+  await takeHandChanges(storeB, ["roadmap.json"]);
   const status = await syncWith(storeB, { config: "", variables: { GIT_ICASE_PATHSPECS: "1", GIT_LITERAL_PATHSPECS: "1", GIT_REDIRECT_STDOUT: path.join(environment, "stdout"), GIT_NO_REPLACE_OBJECTS: "0" } });
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"b\":true}");
@@ -187,6 +206,7 @@ test("the first clone of a remote store names its remote origin whatever clone.d
   }
   assert.equal(git(base, ["config", "--get", "remote.origin.url"]), pathToFileURL(remote).href);
   await writeFile(path.join(base, "roadmap.json"), "{\"clone\":true}\n");
+  await takeHandChanges(base, ["roadmap.json"]);
   const status = await syncWith(base);
   assert.equal(status.state, "ok", JSON.stringify(status));
   assert.equal(git(remote, ["show", "main:roadmap.json"]), "{\"clone\":true}");
