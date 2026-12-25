@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { launch, openPage, skip, waitForView } from "./fixtures/kit-browser.mjs";
-import { browserRequest, checkout, closeServers, isolateGit, notes, reviewBrowser, server } from "./fixtures/workspace-artifacts.mjs";
+import { READ_ONLY, browserRequest, checkout, closeServers, isolateGit, notes, reviewBrowser, server } from "./fixtures/workspace-artifacts.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // A person's deliberate change to a store file reaches the store through Prism's command or the review app's action, which take the named files as this machine's change,
@@ -40,7 +40,8 @@ function prism(cwd, args) {
   return new Promise((resolve) => execFile(process.execPath, [CLI, ...args], { cwd, env: process.env }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr })));
 }
 
-// A bare remote holding a roadmap and a state record, this machine's clone of it synced once, and a checkout whose configuration names that clone with sync on.
+// A bare remote holding a roadmap and a state record, this machine's clone of it synced once, and a checkout whose configuration names that clone with sync on,
+// registered in the store by one Prism server call and a sync before any test edits a store file by hand, since that registration's sync would set the hand edits aside.
 async function project(context) {
   const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-hand-change-")));
   context.after(async () => { await closeServers(); await rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
@@ -58,6 +59,9 @@ async function project(context) {
   assert.equal((await syncRecordStoreNow(store)).state, "ok");
   const machine = { parent, storeSetting: "../store", app: path.join(parent, "app"), sync: "on" };
   const root = await checkout(machine, "api");
+  await (await server(context, machine, root)).call("get_artifact", {});
+  await closeServers();
+  assert.equal((await syncRecordStoreNow(store)).state, "ok");
   return { parent, remote, store, root, machine };
 }
 
@@ -125,7 +129,7 @@ test("§4 the review app lists unexplained differences and set-aside copies, and
   assert.deepEqual(listed.body.differences, [{ path: ROADMAP, change: "changed" }]);
   assert.deepEqual(listed.body.setAside.map(({ path: file, savedAs: copy }) => ({ path: file, savedAs: copy })), [{ path: STATE, savedAs }]);
 
-  const unwritable = await browserRequest(review, "/api/store/hand-changes", { method: "POST", body: { files: [ROADMAP] } });
+  const unwritable = await browserRequest(review, "/api/store/hand-changes", { method: "POST", body: { files: [ROADMAP] }, headers: READ_ONLY });
   assert.equal(unwritable.status, 403);
   assert.equal(unwritable.body.code, "write_forbidden");
 
@@ -158,12 +162,14 @@ test("§5 the sync status and the tool result that name a set-aside file name th
 
 test("§5 a sync that stops at the bound on a store tree's files names the command that takes a removal made by hand", async (context) => {
   const { store } = await project(context);
+  const shared = git(store, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").length;
   const files = { "initiatives/a/state.json": rec({ a: 1 }), "initiatives/b/state.json": rec({ b: 1 }) };
   for (const [file, bytes] of Object.entries(files)) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     await put(store, { [`.prism-sync/own-writes/${stamp}-${randomBytes(4).toString("hex")}.json`]: rec({ schemaVersion: 1, files: [{ path: file, sha256: sha256(bytes) }] }), [file]: bytes });
   }
-  configureRecordSync({ treeFilesMax: 3 });
+  // One file past what the branch holds, so the two own writes take the tree to sync past the bound while the branch stays within it.
+  configureRecordSync({ treeFilesMax: shared + 1 });
   try {
     const status = await syncRecordStoreNow(store);
     assert.notEqual(status.state, "ok");
@@ -206,7 +212,8 @@ test("§4 the review app names each difference as changed, added, or removed, an
   await put(store, { [older]: rec({ which: "older" }) });
   const first = await syncRecordStoreNow(store);
   const olderCopy = first.setAside[0].savedAs;
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  const firstSynced = Date.now();
+  await settled(() => Date.now() > firstSynced, true);
   await put(store, { [newer]: rec({ which: "newer" }) });
   const second = await syncRecordStoreNow(store);
   const newerCopy = second.setAside[0].savedAs;
