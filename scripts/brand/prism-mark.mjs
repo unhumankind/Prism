@@ -110,5 +110,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const publicDirectory = new URL("../../src/server/review/public/", import.meta.url);
   await writeFile(new URL("favicon.svg", publicDirectory), faviconSvg());
   await writeFile(new URL("prism-mark.svg", publicDirectory), gradientMarkSvg());
-  await writeFile(new URL("../../assets/icon.png", import.meta.url), await renderPng(iconSvg(), ICON_SIDE));
+  const icon = await renderPng(iconSvg(), ICON_SIDE);
+  await writeFile(new URL("../../assets/icon.png", import.meta.url), icon);
+  // Claude's plugin directory reads the listing icon only from beside the Claude manifest.
+  await writeFile(new URL("../../.claude-plugin/icon.png", import.meta.url), icon);
 }
