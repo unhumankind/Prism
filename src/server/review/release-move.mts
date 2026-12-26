@@ -73,6 +73,15 @@ export async function readArrival(directory: string, release: string, now = Date
   return compareReleases(release, record.to) === -1 ? { moved: null, notMoved: record } : { moved: null, notMoved: null };
 }
 
+/**
+ * Whether the server of another release waits for this start of `release`: a recorded move to it has neither arrived nor failed. The mover
+ * ends the process it started MOVE_START_MS after it launched it, whatever that process started itself.
+ */
+export async function moveAwaits(directory: string, release: string) {
+  const record = await readMoveRecord(directory);
+  return record !== null && record.to === release && !record.arrived && record.reason === null;
+}
+
 /** Marks the move arrived, unless the record changed since it was read. */
 export async function markArrived(directory: string, record: MoveRecord) {
   const current = await readMoveRecord(directory);
@@ -103,27 +112,31 @@ export async function appLockHeld(directory: string) {
   return !(Number.isSafeInteger(owner?.pid) && owner.pid > 0) || pidAlive(owner.pid);
 }
 
-// Ends a started server that runs on: asked first, as a stop asks, then by force.
-async function endStarted(child: ChildProcess, exited: Promise<void>) {
+// Settles once a started process has ended, also one that ended before it was asked about.
+const exitOf = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise<void>((resolve) => child.once("exit", () => resolve()));
+
+/** Ends a started server that runs on, by the handle of its start alone: asked first, as a stop asks, then by force after `stopMs`. */
+export async function endStarted(child: ChildProcess, exited: Promise<void> = exitOf(child), stopMs = STOP_MS) {
   try { child.kill("SIGTERM"); } catch {}
   let timer: NodeJS.Timeout | undefined;
-  const ended = await Promise.race([exited.then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), STOP_MS); })]);
+  const ended = await Promise.race([exited.then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), stopMs); })]);
   clearTimeout(timer);
   if (ended) return;
   try { child.kill("SIGKILL"); } catch {}
   // The started server is detached and unreferenced, so its exit alone keeps this process alive for nothing: a timer of its own does,
   // for a bounded time, so the record and the start of this release follow however the forced end goes.
-  await Promise.race([exited, sleep(STOP_MS)]);
+  await Promise.race([exited, sleep(stopMs)]);
 }
 
 /**
- * Waits up to MOVE_START_MS for the server that `child` starts, itself or through a process of its own, to answer with a release that
+ * Waits up to `withinMs`, MOVE_START_MS unless given, for the server that `child` starts, itself or through a process of its own, to answer with a release that
  * `arrived` accepts, and answers null then, or why none did, once a started server that never answered is ended; a null child is one that
  * could not be launched. With `servedExit`, an exit with code 0 says that the server answered and was stopped since, as a server that was
  * marked to serve in its own process says, so a stop right after the start is not taken for a start that failed.
+ * `stopMs` is how long a server that is ended gets after it is asked to.
  */
-export async function awaitStart(directory: string, child: ChildProcess | null, arrived: (release: string | null) => boolean, { servedExit = false } = {}): Promise<string | null> {
-  const deadline = Date.now() + MOVE_START_MS;
+export async function awaitStart(directory: string, child: ChildProcess | null, arrived: (release: string | null) => boolean, { servedExit = false, withinMs = MOVE_START_MS, stopMs = STOP_MS } = {}): Promise<string | null> {
+  const deadline = Date.now() + withinMs;
   let exit: { code: number | null; signal: string | null } | null = child ? null : { code: null, signal: null };
   const exited = child ? new Promise<void>((resolve) => child.once("exit", (code, signal) => { exit = { code, signal }; resolve(); })) : Promise.resolve();
   for (;;) {
@@ -141,8 +154,8 @@ export async function awaitStart(directory: string, child: ChildProcess | null, 
     }
     if (Date.now() >= deadline) {
       // A started server that never answered is ended, so it holds no lock that keeps the next server from starting.
-      if (child && !ended) await endStarted(child, exited);
-      return `it did not answer within ${MOVE_START_MS / 1000} seconds`;
+      if (child && !ended) await endStarted(child, exited, stopMs);
+      return `it did not answer within ${Math.ceil(withinMs / 1000)} seconds`;
     }
     await sleep(POLL_MS);
   }

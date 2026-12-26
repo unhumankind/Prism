@@ -5,6 +5,7 @@ import test from "node:test";
 import { control, hello, project, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
 import { gone, startAppFrom } from "./fixtures/plugin-release.mjs";
 import { harnessHome } from "./fixtures/installed-releases.mjs";
+import { changedInHome } from "./fixtures/hung-release.mjs";
 import { settled } from "./fixtures/wait.mjs";
 
 // A newer server that holds the lock, ignores the polite stop, and never answers is ended by force, and the stopping process still
@@ -57,11 +58,13 @@ async function moved(discovery, folder, root) {
   return nextServer(folder, discovery.pid, { timeout: 60000 });
 }
 
-test("§3 a newer server that ignores the polite stop is ended by force, and the release of the stop starts again", async (context) => {
+for (const inHome of [false, true]) test(`§3 a newer server ${inHome ? "of a release package that, only in the server home, hangs and" : "that"} ignores the polite stop is ended by force, and the release of the stop starts again`, async (context) => {
   const { folder, root, home, discovery } = await served(context);
   const newer = await home.install(NEWER);
   const pidFile = path.join(folder.parent, "taker.pid");
-  await writeFile(path.join(newer, "dist", "server", "review-app.mjs"), lockTaker({ exitCode: null, pidFile }));
+  const hung = lockTaker({ exitCode: null, pidFile });
+  if (inHome) await changedInHome(newer, NEWER, hung);
+  else await writeFile(path.join(newer, "dist", "server", "review-app.mjs"), hung);
   const next = await moved(discovery, folder, root);
   await gone(Number(await readFile(pidFile, "utf8")));
   assert.equal(next?.pluginVersion, START, "the stopping process starts its own release after it ended the newer server by force");

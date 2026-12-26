@@ -155,7 +155,8 @@ export function scriptHostLaunch({ node, starter, entry, pidFile }: { node: stri
 }
 
 // The app started through the script host, as a stand-in for its child process: it has the app's pid once the starter names it, ends the
-// app on kill, and emits exit with the app's code once the starter writes it, or when the app is gone without one.
+// app on kill, also one asked for before the pid is known, and emits exit with the app's code once the starter writes it, or when the app
+// is gone without one.
 function launchWithoutHandles(entry: string, env: Record<string, string>, direct: () => ChildProcess): ChildProcess {
   const app: any = new EventEmitter();
   app.pid = undefined;
@@ -163,6 +164,7 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
   app.signalCode = null;
   // An app whose exit is unknown keeps a null code, so nothing reads it as a success.
   let exited = false;
+  let asked: NodeJS.Signals | null = null;
   const timers: NodeJS.Timeout[] = [];
   const exit = (code: number | null, signal: NodeJS.Signals | null) => {
     if (exited) return;
@@ -174,13 +176,19 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
   };
   // An app that has exited is never signalled, since its pid may already name another process.
   app.kill = (signal: NodeJS.Signals = "SIGTERM") => {
-    if (app.pid === undefined || exited) return false;
+    if (exited) return false;
+    if (app.pid === undefined) { asked = signal; return true; }
     try { process.kill(app.pid, signal); return true; } catch { return false; }
+  };
+  const started = (pid: number | undefined) => {
+    app.pid = pid;
+    if (asked !== null && pid !== undefined) app.kill(asked);
   };
   app.unref = () => {};
   // A starter that cannot run, such as a script host that the machine's policy turns off, starts the app directly instead.
   const fallBack = () => {
     if (exited) return;
+    if (asked !== null) { exit(null, asked); return; }
     let child: ChildProcess;
     try { child = direct(); } catch { exit(1, null); return; }
     app.pid = child.pid;
@@ -220,7 +228,7 @@ function launchWithoutHandles(entry: string, env: Record<string, string>, direct
       }
       if (Number.isSafeInteger(pid) && pid > 0) {
         clearInterval(read);
-        app.pid = pid;
+        started(pid);
         let missing = 0;
         let goneAt: number | null = null;
         const ended = setInterval(() => {

@@ -5,6 +5,7 @@ import test from "node:test";
 import { DIST, control, hello, project, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
 import { gone, startAppFrom, textItems } from "./fixtures/plugin-release.mjs";
 import { harnessHome } from "./fixtures/installed-releases.mjs";
+import { changedInHome } from "./fixtures/hung-release.mjs";
 import { settled } from "./fixtures/wait.mjs";
 import { readArrival, writeMoveRecord } from "../../dist/server/review/release-move.mjs";
 
@@ -84,11 +85,13 @@ test("§3 §4 a newer server that takes the lock and exits before it answers has
   assert.equal((await readDiscovery(folder.directory)).pid, next.pid, "no second move follows");
 });
 
-test("§3 a newer server that holds the lock and never answers is ended after the watch, and the release of the stop starts again", async (context) => {
+for (const inHome of [false, true]) test(`§3 a newer server ${inHome ? "of a release package that, only in the server home," : "that"} holds the lock and never answers is ended after the watch, and the release of the stop starts again`, async (context) => {
   const { folder, root, home, discovery } = await served(context);
   const newer = await home.install(NEWER);
   const pidFile = path.join(folder.parent, "taker.pid");
-  await writeFile(path.join(newer, "dist", "server", "review-app.mjs"), lockTaker({ exitCode: null, pidFile }));
+  const hung = lockTaker({ exitCode: null, pidFile });
+  if (inHome) await changedInHome(newer, NEWER, hung);
+  else await writeFile(path.join(newer, "dist", "server", "review-app.mjs"), hung);
   const next = await moved(discovery, folder, root);
   const record = await moveRecord(folder);
   assert.deepEqual({ arrived: record.arrived, reason: record.reason }, { arrived: false, reason: "it did not answer within 30 seconds" });

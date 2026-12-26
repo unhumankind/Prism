@@ -4,13 +4,15 @@ import { PLUGIN_ROOT } from "./plugin-root.mjs";
 import { compareReleases } from "./review/plugin-releases.mjs";
 import { START_HERE_VARIABLE, launchReviewApp } from "./review/review-app-client.mjs";
 import { prepareDirectory } from "./review/review-app-discovery.mjs";
-import { answeringRelease, appLockHeld, awaitStart } from "./review/release-move.mjs";
+import { MOVE_START_MS, answeringRelease, appLockHeld, awaitStart, endStarted, moveAwaits } from "./review/release-move.mjs";
 import { handedOffEntry } from "./review/successor.mjs";
 import { type HomeRecord, ServerHomeError, copyAt, homeProblem, installRelease, isReleaseFolder, readHome, releaseFinding, releaseFolder, serverEntry, serverHomeOf, takesRelease, withServerHome } from "./server-home.mjs";
 
 // The start of the personal server, from whichever copy of Prism a harness, a hook, or a command runs: a release package installs itself
 // in the server home when it is newer, starts the server of the release that the home names as a process of its own, and ends once that
 // server answers. A preview, a development copy, and a copy whose server home cannot be used serve in this process instead.
+// Before it hands over, a start has the application folder in place and private, serves itself when it cannot use the server home, and
+// leaves no server behind that it launched and that never answered, since such a server keeps the lock from every later one.
 
 /** Whether the server runs from the server home, what keeps a release package's server out of it, or neither for a preview or a development copy. */
 export type HomeState = { state: "in-use" | "none"; reason: null } | { state: "unusable"; reason: string };
@@ -22,6 +24,14 @@ export const NOT_SERVED_EXIT = 3;
 // How long a start waits for another start of the server, or for the one that holds the server's lock, to answer.
 const OTHER_START_MS = 75 * 1000;
 const POLL_MS = 50;
+// An earlier release's server that moves here ends the process it started, this one, MOVE_START_MS after its launch, and on Windows, or by
+// force, without a word to it. So in a move this start gives its server up this long after its own process began, which is later than the
+// launch, and has ended it well before that, also when the server ignores the request to stop.
+const MOVED_START_MS = 20 * 1000;
+const STOP_MS = 3 * 1000;
+// How long past the mover's watch this start waits for it, before it takes the mover for gone.
+const MOVER_MARGIN_MS = 5 * 1000;
+const STOP_SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT"];
 
 const ELSEWHERE: Start = { serves: false };
 const OUTSIDE: Start = { serves: true, home: { state: "none", reason: null } };
@@ -44,6 +54,8 @@ export async function startServer(directory: string): Promise<Start> {
   const root = realpathSync.native(PLUGIN_ROOT);
   const copy = copyAt(root);
   if (copy.kind === "preview") return OUTSIDE;
+  // The folder comes first: the home's real place is known only once it exists, and no code of a home that others could exchange may start.
+  await prepareDirectory(directory);
   const home = serverHomeOf(directory);
   if (copy.kind === "development") {
     // `prism restart-server` moves the server to this copy whatever the server home names, also when a relay starts it in the gap.
@@ -52,18 +64,23 @@ export async function startServer(directory: string): Promise<Start> {
     const record = readHome(home);
     if (record.current === null || copy.release === null || compareReleases(record.current, copy.release) !== 1) return OUTSIDE;
     if (await anotherServes(directory)) return ELSEWHERE;
-    const reason = releaseFinding(home, record, record.current) ?? await startFromHome(directory, home, record.current);
+    const reason = releaseFinding(home, record, record.current) ?? await startFromHome(directory, home, record.current, await timeLeft(directory, copy.release));
     if (reason === null) return ELSEWHERE;
     log.warn("server_home_release_not_started", { release: record.current, reason });
     return OUTSIDE;
   }
   const inHome = isReleaseFolder(home, root, copy.release);
   if (here && inHome) return { serves: true, home: { state: "in-use", reason: null } };
-  await prepareDirectory(directory);
   // Only a running server changes the server home, and starts without one change it one at a time, so a start holds it until its server answers.
   const deadline = Date.now() + OTHER_START_MS;
   while (Date.now() < deadline) {
-    const start = await withServerHome(directory, async () => (await anotherServes(directory)) ? ELSEWHERE : startRelease(directory, home, root, copy.release));
+    let start: { value: Start } | null;
+    try {
+      start = await withServerHome(directory, async () => (await anotherServes(directory)) ? ELSEWHERE : startRelease(directory, home, root, copy.release));
+    } catch (error) {
+      if (!(error instanceof ServerHomeError)) throw error;
+      return await anotherServes(directory) ? ELSEWHERE : unusable(error.message);
+    }
     if (start !== null) return start.value;
     if (await answeringRelease(directory) !== undefined) return ELSEWHERE;
     await sleep(POLL_MS);
@@ -101,19 +118,54 @@ async function startRelease(directory: string, home: string, root: string, relea
       record = await install();
       finding = releaseFinding(home, record, current);
     }
-    const reason = finding ?? await startFromHome(directory, home, current);
-    return reason === null ? ELSEWHERE : unusable(finding ?? `release ${current} did not start from it: ${reason}`);
+    if (finding !== null) return unusable(finding);
+    const withinMs = await timeLeft(directory, release);
+    const reason = await startFromHome(directory, home, current, withinMs);
+    if (reason === null) return ELSEWHERE;
+    // Too little of the mover's watch is left to serve from this copy, so its own release's server is the next one.
+    if (withinMs !== null && processAge() >= MOVED_START_MS && await moverGoesOn(directory)) return ELSEWHERE;
+    return unusable(`release ${current} did not start from it: ${reason}`);
   } catch (error) {
     if (error instanceof ServerHomeError) return unusable(error.message);
     throw error;
   }
 }
 
-// Starts the server of a release folder on this process's Node.js, and answers null once a server answers, or why none did.
-async function startFromHome(directory: string, home: string, release: string): Promise<string | null> {
+const processAge = () => process.uptime() * 1000;
+
+// How long the server that this start of `release` launches has to answer when a mover waits for it, or null for the usual time.
+const timeLeft = async (directory: string, release: string | null) => (release !== null && await moveAwaits(directory, release) ? MOVED_START_MS - processAge() : null);
+
+// Waits for the mover to end this process, as it does once its watch is over, or for a server to answer. Answers whether one does, or
+// holds the lock; if not, the mover is gone and starts none.
+async function moverGoesOn(directory: string) {
+  while (processAge() < MOVE_START_MS + MOVER_MARGIN_MS && await answeringRelease(directory) === undefined) await sleep(POLL_MS);
+  return anotherServes(directory);
+}
+
+// Starts the server of a release folder on this process's Node.js, and answers null once a server answers, or why none did, once the server
+// it launched is ended. `withinMs` is how long that server has to answer, or null for the usual time.
+async function startFromHome(directory: string, home: string, release: string, withinMs: number | null): Promise<string | null> {
+  if (withinMs !== null && withinMs <= 0) return "the move to it left no time to start it";
   const environment: Record<string, string> = { [START_HERE_VARIABLE]: "1" };
   if (process.env.PRISM_STARTED_BY === "desktop") environment.PRISM_STARTED_BY = "desktop";
+  // Whoever ends this start before a server answers, as a mover does, means its server too, which is a process of its own.
+  let stopping: Promise<void> | null = null;
+  const stop = (signal: NodeJS.Signals) => { stopping ??= stopWithServer(signal); };
+  async function stopWithServer(signal: NodeJS.Signals) {
+    if (child && await answeringRelease(directory) === undefined) await endStarted(child, undefined, STOP_MS);
+    unlisten();
+    process.kill(process.pid, signal);
+  }
+  const unlisten = () => { for (const signal of STOP_SIGNALS) process.off(signal, stop); };
+  for (const signal of STOP_SIGNALS) process.on(signal, stop);
   const child = launchReviewApp({ directory, entry: serverEntry(releaseFolder(home, release)), environment });
-  // Another start's server may have won the lock, and serves the person as well.
-  return awaitStart(directory, child, () => true, { servedExit: true });
+  try {
+    // Another start's server may have won the lock, and serves the person as well.
+    return await awaitStart(directory, child, () => true, { servedExit: true, stopMs: STOP_MS, ...(withinMs === null ? {} : { withinMs }) });
+  } finally {
+    // A start that is asked to stop goes on to nothing else.
+    if (stopping !== null) await stopping;
+    unlisten();
+  }
 }

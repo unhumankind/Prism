@@ -91,14 +91,22 @@ export function homeProblem(home: string): string | null {
   return null;
 }
 
-/** Runs `action` as the only change of the server home, or answers null when another process holds it now. */
+/**
+ * Runs `action` as the only change of the server home, or answers null when another process holds it now. Throws a ServerHomeError that
+ * names the lock, before `action` runs, when the lock cannot be taken at all.
+ */
 export async function withServerHome<T>(directory: string, action: () => Promise<T>): Promise<{ value: T } | null> {
   const BUSY = "server_home_busy";
+  const base = path.join(directory, HOME_FOLDER);
+  let held = false;
+  const run = () => { held = true; return action(); };
   try {
-    return { value: await withFileLock(path.join(directory, HOME_FOLDER), action, (code, message) => Object.assign(new Error(message), { code: code === "lock_timeout" ? BUSY : code }), { renew: true, abandonWhenUnrenewed: true, timeoutMs: LOCK_TRY_MS }) };
+    return { value: await withFileLock(base, run, (code, message) => Object.assign(new Error(message), { code: code === "lock_timeout" ? BUSY : code }), { renew: true, abandonWhenUnrenewed: true, timeoutMs: LOCK_TRY_MS }) };
   } catch (error) {
+    if (held) throw error;
     if (error.code === BUSY) return null;
-    throw error;
+    const lock = `${base}.lock`;
+    throw new ServerHomeError((error.code === "invalid_path" ? entryProblem(lock, "file") : null) ?? `Prism could not take the lock ${lock} (${error.code ?? error.message})`);
   }
 }
 
