@@ -764,6 +764,7 @@ jobs:
           git fetch -q --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
           mkdir -p "$RUNNER_TEMP/release"
           git archive "refs/tags/$tag" | tar -x -C "$RUNNER_TEMP/release"
+          echo "PINNED_TAG=$tag" >> "$GITHUB_ENV"
 
       - name: Read the store-format label
         id: label
@@ -775,6 +776,24 @@ jobs:
           if [ -n "$PULL_REQUEST" ]; then
             labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/labels" --jq '.[].name')
             if printf '%s\n' "$labels" | grep -qx 'store-format'; then flag="--store-format-change"; fi
+          fi
+          # A raise that a merged pull request carried in under the label stays accepted on every later run until a release with it is pinned:
+          # on main, on other pull requests, and on release runs, which check a ref and see no pull request of their own.
+          # The package tag holds the packaged tree on a history of its own, so "after the pinned release" is told by time: the tag's commit time against the merge time.
+          if [ -z "$flag" ]; then
+            head=$(git rev-parse HEAD)
+            pinned=$(git log -1 --format=%ct "refs/tags/$PINNED_TAG")
+            for number in $(gh api -X GET search/issues -f q="repo:$GITHUB_REPOSITORY is:pr is:merged label:store-format" -f per_page=100 --jq '.items[].number'); do
+              read -r merged at < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '"\(.merge_commit_sha // "") \(.merged_at // "")"')
+              [ -n "$merged" ] && [ -n "$at" ] || continue
+              [ "$(date -d "$at" +%s)" -gt "$pinned" ] || continue
+              within=$(gh api "repos/$GITHUB_REPOSITORY/compare/$merged...$head" --jq '.status' 2>/dev/null || true)
+              if [ "$within" = ahead ] || [ "$within" = identical ]; then
+                echo "Pull request #$number carried the store-format label and merged after $PINNED_TAG."
+                flag="--store-format-change"
+                break
+              fi
+            done
           fi
           echo "Store format flag: ${flag:-none}"
           echo "flag=$flag" >> "$GITHUB_OUTPUT"
