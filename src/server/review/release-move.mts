@@ -60,6 +60,12 @@ export async function writeMoveRecord(directory: string, record: MoveRecord) {
   await writeAtomically(moveFile(directory), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
 }
 
+// Whether a move record still counts at `now`: it is no older than MOVE_RECORD_MS, and not dated in the future.
+function isRecent(record: MoveRecord, now: number) {
+  const age = now - Date.parse(record.at);
+  return age >= 0 && age <= MOVE_RECORD_MS;
+}
+
 /**
  * What a server of `release` that now holds the lock finds of a recent move that has not arrived: `moved`, the move to its release, which
  * it marks arrived with markArrived once it is ready to answer; or `notMoved`, a move to a newer release than its own, whose folder and
@@ -67,19 +73,19 @@ export async function writeMoveRecord(directory: string, record: MoveRecord) {
  */
 export async function readArrival(directory: string, release: string, now = Date.now()): Promise<{ moved: MoveRecord | null; notMoved: MoveRecord | null }> {
   const record = await readMoveRecord(directory);
-  const at = record ? Date.parse(record.at) : NaN;
-  if (!record || record.arrived || !Number.isFinite(at) || now < at || now - at > MOVE_RECORD_MS) return { moved: null, notMoved: null };
+  if (!record || record.arrived || !isRecent(record, now)) return { moved: null, notMoved: null };
   if (record.to === release) return { moved: record, notMoved: null };
   return compareReleases(release, record.to) === -1 ? { moved: null, notMoved: record } : { moved: null, notMoved: null };
 }
 
 /**
- * Whether the server of another release waits for this start of `release`: a recorded move to it has neither arrived nor failed. The mover
- * ends the process it started MOVE_START_MS after it launched it, whatever that process started itself.
+ * Whether the server of another release waits for this start of `release`: a recent move to it has neither arrived nor failed. The mover
+ * ends the process it started MOVE_START_MS after it launched it, whatever that process started itself. An older record without an end is
+ * of a mover that is gone, as after the computer went down during the move.
  */
-export async function moveAwaits(directory: string, release: string) {
+export async function moveAwaits(directory: string, release: string, now = Date.now()) {
   const record = await readMoveRecord(directory);
-  return record !== null && record.to === release && !record.arrived && record.reason === null;
+  return record !== null && record.to === release && !record.arrived && record.reason === null && isRecent(record, now);
 }
 
 /** Marks the move arrived, unless the record changed since it was read. */

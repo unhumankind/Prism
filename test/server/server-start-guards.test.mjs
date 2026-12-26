@@ -4,7 +4,7 @@ import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { writeMoveRecord } from "../../dist/server/review/release-move.mjs";
+import { MOVE_RECORD_MS, moveAwaits, writeMoveRecord } from "../../dist/server/review/release-move.mjs";
 import { changedInHome, hungServer } from "./fixtures/hung-release.mjs";
 import { POSIX, exists, readDiscovery, stateFolder } from "./fixtures/personal-server.mjs";
 import { gone, pluginCopy } from "./fixtures/plugin-release.mjs";
@@ -98,6 +98,25 @@ test("in a move, a start ends its hung server before the mover's watch is over, 
   const answer = await serving(folder, ONE);
   assert.ok(Date.now() - began > 30000, "the start served only after the mover's watch");
   assert.deepEqual([answer.pid, answer.root, answer.home.state], [child.pid, root, "unusable"]);
+});
+
+// A start takes its shorter time, and waits for the mover, only when moveAwaits says that one waits.
+test("only a recent move that neither arrived nor failed has a mover that waits for the start", async (context) => {
+  const folder = await stateFolder(context);
+  await mkdir(folder.directory, { recursive: true, mode: 0o700 });
+  const now = Date.now();
+  const awaits = async (age, change = {}, release = ONE) => {
+    await writeMoveRecord(folder.directory, { from: "1.0.0", to: ONE, folder: "/plugins/1.1.0", at: new Date(now - age).toISOString(), arrived: false, reason: null, ...change });
+    return moveAwaits(folder.directory, release, now);
+  };
+  assert.equal(await awaits(0), true, "a move that was just recorded");
+  assert.equal(await awaits(MOVE_RECORD_MS), true, "a move as old as a record counts");
+  assert.equal(await awaits(MOVE_RECORD_MS + 1), false, "a move that was interrupted before");
+  assert.equal(await awaits(-60 * 1000), false, "a move dated in the future");
+  assert.equal(await awaits(0, { at: "yesterday" }), false, "a move without a readable date");
+  assert.equal(await awaits(0, { arrived: true }), false, "a move that arrived");
+  assert.equal(await awaits(0, { reason: "it did not answer" }), false, "a move that failed");
+  assert.equal(await awaits(0, {}, TWO), false, "a move to another release");
 });
 
 test("a start that is asked to stop ends the server that it launched and that has not answered", { skip: POSIX ? false : "Windows ends a process without asking it" }, async (context) => {
