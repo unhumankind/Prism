@@ -18,11 +18,15 @@ import { STORE_PROTOCOLS, withoutCredentials } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { STORE_GIT_VARIABLE, storeGitSettings } from "../machine-environment.mjs";
 import { closeGitReaders, execGit, spawnGit } from "../git.mjs";
-import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage } from "./store-format.mjs";
+import { checkStoreFormat, parseStoreFormat, RELEASE, STORE_FORMAT_FILE, storeFormatMessage, StoreFormatError } from "./store-format.mjs";
+import { compactOwnWrites, diskHolds, fileSha256, ownWriteNeeded, readOwnWrites, recordBytes, removeOwnWriteRecords, settleOwnWriteRecords, withOwnWrites, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
 const SYNC_DIRECTORY = ".prism-sync";
 const SETTINGS = { debounceMs: 5e3, pullIntervalMs: 3e4, waitMs: 1e4, applyLockMs: 2e3, gitTimeoutMs: 12e4, busyLockRetries: 5, busyLockRetryMs: 2e3, treeFilesMax: null, historyBytesMax: null };
 let pullOnRead = true;
 const PUSH_ATTEMPTS = 3;
+const BRANCH_MOVED = (attempts) => `The store's branch moved ${attempts} times while it was synced, as commits made outside a sync move it, so it was not pushed; the next sync tries again.`;
+const TRAILERS = () => ["-m", `Prism-Writes: own
+Prism-Release: ${RELEASE}`];
 const COMMIT_LIST = 20;
 const scheduled = /* @__PURE__ */ new Map();
 const running = /* @__PURE__ */ new Map();
@@ -615,6 +619,7 @@ async function takeSavedConflicts() {
       const when = new Date(at).toISOString();
       const items = (await savedFiles(path.join(directory, stamp), (file) => isSavedFile(file) || shareable(file))).map((file) => {
         const savedAs = path.join(directory, stamp, ...file.split("/"));
+        if (about.setAside.has(file)) return { store: base, setAside: file, savedAs, at: when };
         const whose = { ...about.theirs.has(file) ? { theirs: true } : about.surplus.has(file) ? { surplus: true } : about.bothChanged.has(file) ? { bothChanged: true } : about.overBound.has(file) ? { overBound: true } : {}, ...about.tooLong.has(file) ? { tooLongAt: about.tooLong.get(file) } : {} };
         if (isArtifactFile(file)) return { store: base, location: file.slice(ARTIFACTS.length + 1), savedAs, at: when, ...whose };
         if (isRecordFile(file)) return { record: `.prism/${file}`, savedAs, at: when, ...whose.overBound ? { overBound: true } : {} };
@@ -640,7 +645,7 @@ async function readAbout(base, stamp) {
   const paths = (list) => new Set(Array.isArray(list) ? list.filter((file) => typeof file === "string") : []);
   const undone = Array.isArray(value?.undone) ? value.undone.filter(undoneForm).map((change) => noteLocation(change.removal) ? { removal: change.removal } : noteLocation(change.file) ? { file: change.file } : noteLocation(change.record) && isRecordFile(change.record) ? { record: change.record } : { move: change.move, movedTo: change.movedTo }) : [];
   const tooLong = new Map(Array.isArray(value?.tooLong) ? value.tooLong.filter((entry) => typeof entry?.path === "string" && noteLocation(entry.location)).map((entry) => [entry.path, entry.location]) : []);
-  return { theirs: paths(value?.theirs), tooLong, surplus: paths(value?.surplus), bothChanged: paths(value?.bothChanged), overBound: paths(value?.overBound), undone };
+  return { theirs: paths(value?.theirs), tooLong, surplus: paths(value?.surplus), bothChanged: paths(value?.bothChanged), overBound: paths(value?.overBound), setAside: paths(value?.setAside), undone };
 }
 const notices = /* @__PURE__ */ new WeakMap();
 const reportKeys = /* @__PURE__ */ new WeakMap();
@@ -682,6 +687,117 @@ async function commitStoreFiles(base, { message, files }) {
     return commitLocal(base, await identity(base), run);
   }, void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
 }
+async function committedState(base) {
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const tree = head.ok ? await treeFiles(base, head.text) : /* @__PURE__ */ new Map();
+  const hashes = /* @__PURE__ */ new Map();
+  return async (entry) => {
+    const held = tree.get(entry.path);
+    if (entry.sha256 === null) return held === void 0;
+    if (held === void 0 || !FILE_MODES.has(held.mode)) return false;
+    if (!hashes.has(entry.path)) hashes.set(entry.path, readBlobs(base, [{ file: entry.path, entry: held }]).then(([bytes]) => Buffer.isBuffer(bytes) ? sha256Of(bytes) : null));
+    return await hashes.get(entry.path) === entry.sha256;
+  };
+}
+async function compactOwnWriteRecords(base) {
+  await mkdir(syncPath(base), { recursive: true });
+  try {
+    return await withFileLock(syncPath(base, "sync"), () => withoutOwnWrites(() => compactOwnWrites(base)), void 0, { ...syncLockOptions(), timeoutMs: 1 });
+  } catch (error) {
+    if (error.code === "lock_timeout") return null;
+    throw error;
+  }
+}
+async function takeHandChanges(base, files) {
+  const { shareable } = await storeLayout();
+  const root = path.resolve(base);
+  const refuse = (argument) => Object.assign(new Error(`${argument} is not a file that the record store shares, so no change was taken.`), { code: "not_a_store_file", path: argument });
+  const taken = [];
+  for (const argument of files) {
+    if (typeof argument !== "string" || !argument) throw refuse(argument);
+    const relative = path.relative(root, path.resolve(root, argument));
+    const file = relative.split(path.sep).join("/");
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || file.split("/").some((name) => unsafeName(name)) || !shareable(file) || await outsideStore(base, file)) throw refuse(argument);
+    const info = await lstat(path.join(root, ...file.split("/"))).catch((error) => {
+      if (["ENOENT", "ENOTDIR"].includes(error.code)) return null;
+      throw error;
+    });
+    if (info && !info.isFile()) throw refuse(argument);
+    taken.push({ path: file, change: info ? "changed" : "removed", sha256: info ? await fileSha256(path.join(root, ...file.split("/"))) : null });
+  }
+  const check = await checkStoreFormat(base);
+  if (check.refused) throw new StoreFormatError(check);
+  await writeOwnWriteRecord(base, taken.map((entry) => ({ path: entry.path, sha256: entry.sha256 })));
+  return taken.map(({ path: file, change }) => ({ path: file, change }));
+}
+async function savedCopyOf(base, argument) {
+  if (typeof argument !== "string" || !argument) return null;
+  const root = path.resolve(base);
+  const relative = path.relative(root, path.resolve(root, argument));
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+  const parts = relative.split(path.sep);
+  const file = parts.slice(3).join("/");
+  if (parts[0] !== SYNC_DIRECTORY || parts[1] !== "conflicts" || !STAMP.test(parts[2] ?? "") || !file || parts.slice(3).some((name) => unsafeName(name))) return null;
+  const { shareable } = await storeLayout();
+  if (!shareable(file) || isQuietConflict(file) || await outsideStore(base, file)) return null;
+  const info = await lstat(path.join(root, ...parts)).catch(() => null);
+  if (!info?.isFile()) return null;
+  return { savedAs: parts.join("/"), stamp: parts[2], file };
+}
+async function takeSavedCopies(base, savedCopies) {
+  const copies = [];
+  for (const argument of savedCopies) {
+    const copy = await savedCopyOf(base, argument);
+    if (!copy) throw Object.assign(new Error(`${argument} is no saved copy in the record store, so no change was taken.`), { code: "saved_copy_unknown", path: argument });
+    copies.push(copy);
+  }
+  const check = await checkStoreFormat(base);
+  if (check.refused) throw new StoreFormatError(check);
+  const root = path.resolve(base);
+  const taken = [];
+  for (const { savedAs, stamp, file } of copies) {
+    const source = path.join(root, ...savedAs.split("/"));
+    const target = path.join(root, ...file.split("/"));
+    await mkdir(path.dirname(target), { recursive: true });
+    await withFileLock(target, async () => {
+      const bytes = await readFile(source);
+      await writeOwnWriteRecord(base, [{ path: file, sha256: sha256Of(bytes) }]);
+      await withoutOwnWrites(() => writeAtomically(target, bytes));
+    }, void 0, { reentrant: true });
+    await rm(source, { force: true });
+    const stampFolder = syncPath(base, "conflicts", stamp);
+    for (let folder = path.dirname(source); folder.startsWith(stampFolder); folder = path.dirname(folder)) if (!await rmdir(folder).then(() => true, () => false)) break;
+    if (!await lstat(stampFolder).then(() => true, () => false)) await Promise.all([aboutPath(base, stamp), syncPath(base, NOTICES, stamp)].map((note) => rm(note, { force: true })));
+    taken.push({ path: file, change: "changed", from: savedAs });
+  }
+  return taken;
+}
+async function listHandChanges(base) {
+  const setAside = [];
+  const abouts = /* @__PURE__ */ new Map();
+  for (const copy of await listSavedCopies(base)) {
+    const stamp = copy.savedAs.split("/")[2];
+    if (!abouts.has(stamp)) abouts.set(stamp, await readAbout(base, stamp));
+    if (abouts.get(stamp).setAside.has(copy.path)) setAside.push({ path: copy.path, savedAs: copy.savedAs, at: copy.at });
+  }
+  const read = await readOwnWrites(base);
+  if (read.unreadable.length) return { differences: [], setAside };
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const branch = (await partition(head.ok && head.text ? await treeFiles(base, head.text) : /* @__PURE__ */ new Map())).shared;
+  const withheld = /* @__PURE__ */ new Map();
+  const oversized = /* @__PURE__ */ new Map();
+  const files = await localFiles(base, branch, withheld, oversized);
+  const explained = async (file) => {
+    const recorded = read.explains.get(file);
+    return Boolean(recorded && [...recorded].some(Boolean) && recorded.has(await fileSha256(path.join(base, ...file.split("/")))));
+  };
+  const differences = [];
+  const candidates = [...[...files].filter(([file, entry]) => !sameEntry(branch.get(file), entry)).map(([file]) => file), ...[...oversized].filter(([, size]) => size !== null).map(([file]) => file)];
+  for (const file of candidates) if (!await explained(file)) differences.push({ path: file, change: branch.has(file) ? "changed" : "added" });
+  for (const file of branch.keys()) if (!files.has(file) && !withheld.has(file) && !oversized.has(file) && !read.explains.get(file)?.has(null)) differences.push({ path: file, change: "removed" });
+  differences.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  return { differences, setAside };
+}
 async function readSyncStatus(base) {
   try {
     return parseStoreJson(await readFile(syncPath(base, "status.json"), "utf8"));
@@ -706,9 +822,10 @@ function syncRecordStore(base, options = {}) {
       return await withFileLock(syncPath(base, "sync"), async () => {
         const before = log ? await Promise.all([readSyncStatus(base), headOf(base)]).catch(() => null) : null;
         const head = before ? before[1] : await headOf(base).catch(() => null);
+        const hooks = Object.fromEntries(["beforeApply", "beforePush"].filter((name) => typeof options[name] === "function").map((name) => [name, (...args) => withOwnWrites(() => options[name](...args))]));
         let status;
         try {
-          status = await sync(base, options);
+          status = await withoutOwnWrites(() => sync(base, { ...options, ...hooks }));
           busyLockRetries.delete(base);
         } finally {
           await reportChangedFiles(base, head);
@@ -960,7 +1077,102 @@ async function moveBranch(base, commit, previous, message) {
     await git(base, previous ? ["read-tree", previous] : ["read-tree", "--empty"]);
     throw error;
   });
-  await recordDiskCommit(base, commit);
+}
+const OWN_COMMITS = "own-commits.json";
+async function readOwnCommits(base) {
+  const record = await readSyncNote(base, OWN_COMMITS);
+  if (record === null || typeof record !== "object" || Array.isArray(record) || record.schemaVersion !== 1 || !Array.isArray(record.commits)) return [];
+  return record.commits.every((commit) => commitId(commit) !== null) ? [...new Set(record.commits)] : [];
+}
+const writeOwnCommits = (base, commits) => writeSyncNote(base, OWN_COMMITS, { schemaVersion: 1, commits });
+async function recordOwnCommit(base, commit) {
+  const commits = await readOwnCommits(base);
+  if (!commits.includes(commit)) await writeOwnCommits(base, [...commits, commit]);
+}
+async function settleOwnCommits(base) {
+  const commits = await readOwnCommits(base);
+  if (!commits.length) return;
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!head.ok || !head.text) return writeOwnCommits(base, []);
+  const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"]);
+  const wanted = new Set(commits);
+  const held = /* @__PURE__ */ new Set();
+  const listed = await gitRecords(base, ["rev-list", "--stdin"], {
+    separator: 10,
+    limit: historyRecordsMax(),
+    maxBytes: historyBytesMax(),
+    maxRecord: 128,
+    input: `${head.text}
+${upstream.ok && upstream.text ? `^${upstream.text}
+` : ""}`,
+    take: (line) => {
+      const commit = line.toString("latin1").trim();
+      if (wanted.has(commit)) held.add(commit);
+      return held.size < wanted.size;
+    }
+  });
+  if (!listed.ok || listed.over || listed.long) return;
+  const kept = commits.filter((commit) => held.has(commit));
+  if (kept.length !== commits.length) await writeOwnCommits(base, kept);
+}
+async function takeOffHandCommits(base, run, remote) {
+  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!head.ok || !head.text) return false;
+  const target = await handCommitsTarget(base, head.text, remote);
+  if (!target) return false;
+  await moveBranch(base, target, head.text, "prism: take off commits made outside a sync");
+  run.made = null;
+  await settleOwnCommits(base);
+  return true;
+}
+async function handCommitsTarget(base, tip, remote) {
+  const upstream = await git(base, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"]);
+  const fetched = upstream.ok && upstream.text ? upstream.text : null;
+  const known = fetched ? [fetched] : await knownCommits(base, remote);
+  if (!known.length) return null;
+  let fallback = null;
+  if (fetched) {
+    const shared = await git(base, ["merge-base", tip, fetched]);
+    if (!shared.ok || !shared.text) return null;
+    fallback = shared.text;
+  }
+  const held = await readSyncNote(base, HELD_FILE);
+  const heldHead = commitId(held?.head);
+  const isAncestor = async (ancestor, of) => (await git(base, ["merge-base", "--is-ancestor", ancestor, of])).ok;
+  if (fallback && heldHead && heldHead !== fallback && await isAncestor(heldHead, tip) && await isAncestor(fallback, heldHead)) fallback = heldHead;
+  const own = new Set(await readOwnCommits(base));
+  const parents = /* @__PURE__ */ new Map();
+  const off = /* @__PURE__ */ new Set();
+  const listed = await gitRecords(base, ["rev-list", "--topo-order", "--reverse", "--parents", "--stdin"], {
+    separator: 10,
+    limit: historyRecordsMax(),
+    maxBytes: historyBytesMax(),
+    maxRecord: 4096,
+    input: `${tip}
+${known.map((commit) => `^${commit}
+`).join("")}${heldHead ? `^${heldHead}
+` : ""}`,
+    take: (line) => {
+      const [commit, ...of] = line.toString("latin1").trim().split(" ");
+      parents.set(commit, of);
+      if (!own.has(commit) || of.some((parent) => off.has(parent))) off.add(commit);
+      return true;
+    }
+  });
+  if (!listed.ok) throw Object.assign(new Error(listed.stderr || "git rev-list failed."), { git: listed });
+  let target = fallback;
+  if (!listed.over && !listed.long) {
+    if (!off.size) return null;
+    let commit = tip;
+    for (; commit && parents.has(commit); commit = parents.get(commit)[0]) {
+      if (!off.has(commit)) {
+        target = commit;
+        break;
+      }
+    }
+    if (!fallback && target === null) target = commit ?? null;
+  }
+  return target && target !== tip ? target : null;
 }
 const RAW_FILES = "raw-files.json";
 const migrated = /* @__PURE__ */ new Set();
@@ -984,95 +1196,9 @@ async function moveUnderSyncLock(source, target, qualifies, renameFolder = renam
   }, void 0, { ...syncLockOptions(), timeoutMs: 1, closeHandle: true });
 }
 async function prepareStoreFiles(base) {
-  if (!(migrated.has(base) || await rawFilesRecorded(base))) {
-    await mkdir(syncPath(base), { recursive: true });
-    await withFileLock(syncPath(base, "sync"), () => migrateLineEndings(base), void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
-  }
-  if (adopted.has(base)) return;
+  if (migrated.has(base) || await rawFilesRecorded(base)) return;
   await mkdir(syncPath(base), { recursive: true });
-  await withFileLock(syncPath(base, "sync"), () => adoptClone(base), void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
-}
-const adopted = /* @__PURE__ */ new Set();
-const adoptionRestored = /* @__PURE__ */ new Map();
-async function adoptClone(base) {
-  if (adopted.has(base)) return;
-  if (await readDiskCommit(base) !== null) {
-    adopted.add(base);
-    return;
-  }
-  const top = await git(base, ["rev-parse", "--show-toplevel"]);
-  if (!top.ok || path.resolve(top.text) !== path.resolve(base)) return;
-  const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
-  if (!head.ok || !head.text) {
-    adopted.add(base);
-    return;
-  }
-  let listed;
-  try {
-    listed = await treeFiles(base, head.text);
-  } catch (error) {
-    if (error.treeTooLarge || error.longPath) return;
-    throw error;
-  }
-  const { shared } = await partition(listed);
-  const withheld = /* @__PURE__ */ new Map();
-  const oversized = /* @__PURE__ */ new Map();
-  const { rootFile } = await storeLayout();
-  const left = (file) => rootFile(file) || withheld.has(file) || oversized.has(file);
-  const found = await withFileLock(path.join(base, ARTIFACTS), () => localFiles(base, shared, withheld, oversized), void 0, { timeoutMs: SETTINGS.applyLockMs });
-  const changed = [...found.keys()].filter((file) => !left(file) && shared.has(file) && found.get(file).object !== shared.get(file).object);
-  const extra = [...found.keys()].filter((file) => !left(file) && !shared.has(file));
-  const missing = [...shared.keys()].filter((file) => !left(file) && !found.has(file) && !withheld.has(file));
-  if (changed.length || extra.length || missing.length) {
-    const wanted = [...changed, ...missing];
-    const contents = await readBlobs(base, wanted.map((file) => ({ file, entry: shared.get(file) })));
-    const bytesOf = new Map(wanted.map((file, index) => [file, contents[index]]));
-    const stage = syncPath(base, `adopt-${randomBytes(6).toString("hex")}`);
-    const saved = [];
-    const replace = async (file) => {
-      const target = path.join(base, ...file.split("/"));
-      if (await outsideStore(base, file)) return;
-      const next = bytesOf.get(file);
-      if (shared.has(file) && !Buffer.isBuffer(next)) return;
-      if (found.has(file)) {
-        if (!await holdsBlob(base, file, found.get(file))) return;
-        const copy = path.join(stage, "files", ...file.split("/"));
-        await mkdir(path.dirname(copy), { recursive: true });
-        await copyFile(target, copy);
-        saved.push(file);
-        if (next) await writeAtomically(target, next);
-        else {
-          try {
-            await rm(target, { force: true });
-          } finally {
-            storePathsWritten([target]);
-          }
-        }
-        return;
-      }
-      if (await lstat(target).catch(() => null)) return;
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeAtomically(target, next);
-    };
-    const files = [...changed, ...extra, ...missing];
-    const guarded = files.filter((file) => isGuardedFile(file));
-    try {
-      if (guarded.length) await holdLocks([path.join(base, ARTIFACTS)], async () => {
-        for (const file of guarded) await replace(file);
-      });
-      for (const file of files.filter((file2) => !isGuardedFile(file2))) {
-        const target = path.join(base, ...file.split("/"));
-        await mkdir(path.dirname(target), { recursive: true });
-        await holdLocks([target], () => replace(file));
-      }
-      if (saved.length) await publishCopies(base, path.join(stage, "files"));
-    } finally {
-      await rm(stage, { recursive: true, force: true });
-    }
-  }
-  await recordDiskCommit(base, head.text);
-  adopted.add(base);
-  if (missing.length) adoptionRestored.set(base, [.../* @__PURE__ */ new Set([...adoptionRestored.get(base) ?? [], ...missing])].sort());
+  await withFileLock(syncPath(base, "sync"), () => withoutOwnWrites(() => migrateLineEndings(base)), void 0, { ...syncLockOptions(), timeoutMs: SETTINGS.gitTimeoutMs });
 }
 async function rawFilesRecorded(base) {
   if (await fileBytes(syncPath(base, RAW_FILES)) === null) return false;
@@ -1197,149 +1323,184 @@ async function sameDiskFile(target, disk) {
   const now = stats?.isFile() ? diskIdentity(stats) : null;
   return Boolean(now) && Object.keys(disk).every((key) => now[key] === disk[key]);
 }
-const DISK_RECORD = "disk.json";
-const DISK_RECORDS = "disk-records.json";
-const DISK_RECORDS_MAX = 16;
-let layoutHash = null;
-async function layoutId() {
-  if (layoutHash) return layoutHash;
-  const { isStoreFile, isStoreFolder, isRootStoreFile, storeFileKind } = await import("./record-store.mjs");
-  layoutHash = createHash("sha256").update([isStoreFile, isStoreFolder, isRootStoreFile, storeFileKind].map(String).join("\n")).digest("hex");
-  return layoutHash;
-}
-let versionHash = null;
-async function diskVersionId() {
-  if (versionHash) return versionHash;
-  const hash = createHash("sha256");
-  for (const module of ["./record-store.mjs", "./record-store-sync.mjs"]) {
-    const bytes = await readFile(fileURLToPath(new URL(module, import.meta.url))).catch(() => null);
-    hash.update(bytes ?? `${module}
-${await layoutId()}`);
-  }
-  versionHash = hash.digest("hex");
-  return versionHash;
-}
-async function readDiskRecords(base) {
-  const recorded = await readFile(syncPath(base, DISK_RECORDS), "utf8").then(parseStoreJson).catch(() => null);
-  return Array.isArray(recorded?.records) ? recorded.records.filter((entry) => typeof entry?.version === "string" && typeof entry.commit === "string") : [];
-}
-async function recordDiskCommit(base, commit) {
-  const version = await diskVersionId();
-  const records = await readDiskRecords(base);
-  const own = records.find((entry) => entry.version === version);
-  const layout2 = await layoutId();
-  const legacy = await readFile(syncPath(base, DISK_RECORD), "utf8").then(parseStoreJson).catch(() => null);
-  if (own?.commit === commit && legacy?.commit === commit && legacy.layout === layout2) return;
-  await mkdir(syncPath(base), { recursive: true });
-  if (own?.commit !== commit) {
-    const kept = [{ version, commit }, ...records.filter((entry) => entry.version !== version)].slice(0, DISK_RECORDS_MAX);
-    await writeAtomically(syncPath(base, DISK_RECORDS), `${JSON.stringify({ records: kept })}
-`);
-  }
-  if (legacy?.commit !== commit || legacy.layout !== layout2) await writeAtomically(syncPath(base, DISK_RECORD), `${JSON.stringify({ commit, layout: layout2 })}
-`);
-}
-async function readDiskCommit(base) {
-  const version = await diskVersionId();
-  return (await readDiskRecords(base)).find((entry) => entry.version === version)?.commit ?? null;
-}
 async function holdsBlob(base, file, entry) {
   const { bound } = await storeLayout();
   const bytes = await boundedBytes(path.join(base, ...file.split("/")), bound(file));
   return Buffer.isBuffer(bytes) && (await git(base, ["hash-object", "--no-filters", "--stdin"], { input: bytes })).text === entry.object;
 }
-async function keepUnreceivedFiles(base, previous, branch, files, withheld, oversized, run) {
-  if (!previous) return;
-  const { rootFile } = await storeLayout();
-  const kept = (file) => !withheld.has(file) && !oversized.has(file) && !rootFile(file);
-  const missing = [...branch.keys()].filter((file) => !files.has(file) && kept(file));
-  const recorded = await readDiskCommit(base);
-  if (recorded === previous) return;
-  let written2 = null;
-  if (recorded) {
+const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
+async function settleDifferences(base, branch, files, withheld, oversized, run) {
+  const read = await readOwnWrites(base);
+  if (read.unreadable.length) {
+    run.unreadable = read.unreadable;
+    return;
+  }
+  run.ownWritesRead ??= /* @__PURE__ */ new Map();
+  for (const record of read.records) run.ownWritesRead.set(record.name, record);
+  const { explains } = read;
+  run.explains = explains;
+  const differing = [...files].filter(([file, entry]) => !sameEntry(branch.get(file), entry));
+  const named = differing.filter(([file]) => [...explains.get(file) ?? []].some(Boolean));
+  const namedBytes = named.length ? await readBlobs(base, named.map(([file, entry]) => ({ file, entry }))) : [];
+  const explained = new Set(named.filter(([file], index) => Buffer.isBuffer(namedBytes[index]) && explains.get(file).has(sha256Of(namedBytes[index]))).map(([file]) => file));
+  const unexplained = differing.filter(([file]) => !explained.has(file));
+  const moving = [];
+  for (const [file, size] of oversized) {
+    if (size === null) continue;
+    const target = path.join(base, ...file.split("/"));
+    const recorded = explains.get(file);
+    if (recorded && [...recorded].some(Boolean) && recorded.has(await fileSha256(target))) continue;
+    const stats = await lstat(target, { bigint: true }).catch(() => null);
+    if (stats?.isFile()) moving.push([file, diskIdentity(stats)]);
+  }
+  const missing = [...branch.keys()].filter((file) => !files.has(file) && !withheld.has(file) && !oversized.has(file) && !explains.get(file)?.has(null));
+  if (!unexplained.length && !moving.length && !missing.length) return;
+  const keepBranch = (file) => {
+    if (branch.has(file)) files.set(file, branch.get(file));
+    else files.delete(file);
+  };
+  const wanted = [.../* @__PURE__ */ new Set([...unexplained.map(([file]) => file), ...moving.map(([file]) => file), ...missing])].filter((file) => branch.has(file));
+  const branchBytes = new Map(wanted.length ? (await readBlobs(base, wanted.map((file) => ({ file, entry: branch.get(file) })))).map((bytes, index) => [wanted[index], bytes]) : []);
+  const diskBytes = unexplained.length ? await readBlobs(base, unexplained.map(([file, entry]) => ({ file, entry }))) : [];
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+  const stage = syncPath(base, "saving", stamp);
+  let cannot = null;
+  if (unexplained.length || moving.length) {
     try {
-      written2 = (await partition(await treeFiles(base, recorded))).shared;
-    } catch {
-      written2 = null;
+      for (const folder of [syncPath(base, "conflicts"), syncPath(base, NOTICES), stage]) await mkdir(folder, { recursive: true });
+    } catch (error) {
+      cannot = `the sync could not write its saved copy (${error.code ?? error.message})`;
     }
   }
-  let unreceived = missing;
-  if (written2) unreceived = missing.filter((file) => !sameEntry(written2.get(file), branch.get(file)));
-  else if (!(await readDiskRecords(base)).length && !await lstat(syncPath(base, DISK_RECORD)).catch(() => null)) {
-    const top = (file) => file.includes("/") ? file.slice(0, file.indexOf("/")) : null;
-    const absent = /* @__PURE__ */ new Set();
-    for (const folder of new Set(missing.map(top))) if (folder !== null && !await lstat(path.join(base, folder)).catch(() => null)) absent.add(folder);
-    unreceived = missing.filter((file) => absent.has(top(file)));
-  }
-  const forward = written2 !== null && (await git(base, ["merge-base", "--is-ancestor", recorded, previous])).ok;
-  const stale = forward ? [...files.keys()].filter((file) => kept(file) && written2.get(file)?.object === files.get(file).object && !sameEntry(branch.get(file), files.get(file))) : [];
-  if (!unreceived.length && !stale.length) return;
+  const saved = [];
+  const notSetAside = [];
   const restored = [];
-  if (unreceived.length) {
-    for (const file of unreceived) files.set(file, branch.get(file));
-    const contents = await readBlobs(base, unreceived.map((file) => ({ file, entry: branch.get(file) })));
-    for (const [index, file] of unreceived.entries()) {
-      const bytes = contents[index];
-      if (!Buffer.isBuffer(bytes) || await outsideStore(base, file)) continue;
-      const target = path.join(base, ...file.split("/"));
-      const temporary = syncPath(base, `restore-${randomBytes(6).toString("hex")}`);
+  const guarded = async (file, action) => {
+    const target = path.join(base, ...file.split("/"));
+    if (isGuardedFile(file)) return action();
+    await mkdir(path.dirname(target), { recursive: true });
+    await holdLocks([target], action).catch((error) => {
+      if (error.code !== "lock_timeout") throw error;
+    });
+  };
+  const prune = async (target) => {
+    for (let folder = path.dirname(target); folder !== base && folder.startsWith(base); folder = path.dirname(folder)) if (!await rmdir(folder).then(() => true, () => false)) break;
+  };
+  for (const [index, [file, entry]] of unexplained.entries()) {
+    keepBranch(file);
+    const target = path.join(base, ...file.split("/"));
+    const next = branch.has(file) ? branchBytes.get(file) : null;
+    const bytes = diskBytes[index];
+    if (await outsideStore(base, file) || !Buffer.isBuffer(bytes)) continue;
+    if (branch.has(file) && !Buffer.isBuffer(next)) {
+      if (overBytes(next)) run.heldBack.set(file, entry);
+      continue;
+    }
+    if (cannot) {
+      notSetAside.push({ path: file, reason: cannot });
+      run.heldBack.set(file, entry);
+      continue;
+    }
+    await guarded(file, async () => {
+      if (!await holdsBlob(base, file, entry)) return;
+      const copy = path.join(stage, ...file.split("/"));
       try {
-        await mkdir(path.dirname(target), { recursive: true });
-        await writeFile(temporary, bytes);
-        await link(temporary, target);
+        await mkdir(path.dirname(copy), { recursive: true });
+        await writeFile(copy, bytes, { flag: "wx" });
       } catch (error) {
-        if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
-      } finally {
-        await rm(temporary, { force: true });
-        storePathsWritten([target]);
+        await rm(copy, { force: true }).catch(() => {
+        });
+        notSetAside.push({ path: file, reason: `the sync could not write its saved copy (${error.code ?? error.message})` });
+        run.heldBack.set(file, entry);
+        return;
       }
-    }
-    restored.push(...unreceived);
+      if (next) await writeAtomically(target, next);
+      else {
+        try {
+          await rm(target, { force: true });
+        } finally {
+          storePathsWritten([target]);
+        }
+        await prune(target);
+      }
+      saved.push(file);
+    });
   }
-  const unapplied = [];
-  if (stale.length) {
-    const changed = stale.filter((file) => branch.has(file));
-    const contents = await readBlobs(base, changed.map((file) => ({ file, entry: branch.get(file) })));
-    const bytesOf = new Map(changed.map((file, index) => [file, contents[index]]));
-    for (const file of stale) {
-      const disk = files.get(file);
-      const next = branch.get(file);
-      if (next) files.set(file, next);
-      else files.delete(file);
-      const bytes = next ? bytesOf.get(file) : null;
-      if (next && !Buffer.isBuffer(bytes) || await outsideStore(base, file)) continue;
-      const target = path.join(base, ...file.split("/"));
-      const replace = async () => {
-        if (!await holdsBlob(base, file, disk)) {
-          const now = await git(base, ["hash-object", "-w", "--no-filters", "--", target]);
-          if (now.ok && now.text) files.set(file, { mode: disk.mode, object: now.text });
-          else files.delete(file);
-          return;
-        }
-        if (next) await writeAtomically(target, bytes);
-        else {
-          try {
-            await rm(target, { force: true });
-          } finally {
-            storePathsWritten([target]);
-          }
-        }
-        (next ? restored : unapplied).push(file);
-      };
-      if (isGuardedFile(file)) await replace();
-      else await holdLocks([target], replace);
+  for (const [file, identity2] of moving) {
+    const target = path.join(base, ...file.split("/"));
+    const next = branch.has(file) ? branchBytes.get(file) : null;
+    if (await outsideStore(base, file) || branch.has(file) && !Buffer.isBuffer(next)) continue;
+    if (cannot) {
+      notSetAside.push({ path: file, reason: cannot });
+      withheld.delete(file);
+      continue;
     }
+    await guarded(file, async () => {
+      if (!await sameDiskFile(target, identity2)) return;
+      const copy = path.join(stage, ...file.split("/"));
+      try {
+        await mkdir(path.dirname(copy), { recursive: true });
+        await rename(target, copy);
+      } catch (error) {
+        notSetAside.push({ path: file, reason: `the sync could not move it into its saved copy (${error.code ?? error.message})` });
+        withheld.delete(file);
+        return;
+      }
+      oversized.delete(file);
+      withheld.delete(file);
+      keepBranch(file);
+      if (next) await writeAtomically(target, next);
+      else {
+        storePathsWritten([target]);
+        await prune(target);
+      }
+      saved.push(file);
+    });
+  }
+  for (const file of missing) {
+    files.set(file, branch.get(file));
+    const bytes = branchBytes.get(file);
+    if (!Buffer.isBuffer(bytes) || await outsideStore(base, file)) continue;
+    const target = path.join(base, ...file.split("/"));
+    const temporary = syncPath(base, `restore-${randomBytes(6).toString("hex")}`);
+    try {
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(temporary, bytes);
+      await link(temporary, target);
+      restored.push(file);
+    } catch (error) {
+      if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
+    } finally {
+      await rm(temporary, { force: true });
+      storePathsWritten([target]);
+    }
+  }
+  if (saved.length) {
+    saved.sort();
+    const published = await publishCopies(base, stage, { theirs: [], tooLong: [], surplus: [], bothChanged: [], overBound: [], undone: [], setAside: saved });
+    run.setAside = [...run.setAside ?? [], ...saved.map((file) => ({ path: file, savedAs: `${SYNC_DIRECTORY}/conflicts/${published}/${file}` }))];
+  } else if (!cannot) {
+    await rm(stage, { recursive: true, force: true });
+    await rmdir(syncPath(base, "saving")).catch(() => {
+    });
   }
   if (restored.length) run.restored = [.../* @__PURE__ */ new Set([...run.restored ?? [], ...restored])].sort();
-  if (unapplied.length) run.unapplied = [.../* @__PURE__ */ new Set([...run.unapplied ?? [], ...unapplied])].sort();
+  if (notSetAside.length) run.notSetAside = [...(run.notSetAside ?? []).filter((entry) => !notSetAside.some((now) => now.path === entry.path)), ...notSetAside];
 }
-function restoredIn(status, restored, unapplied = null) {
-  if (!restored?.length && !unapplied?.length) return status;
-  const listed = (files) => files.slice(0, 5).map(shownPath).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
+const TAKE_SAVED_NOTE = "If a person made one of these changes on purpose, run prism take-hand-change --saved with its saved copy in the project, or use Changes made outside Prism in the review app's store details.";
+const TAKE_HAND_NOTE = "A file removed or changed by hand reaches the store only after prism take-hand-change with its path.";
+const listedPaths = (files) => files.slice(0, 5).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
+const storeFiles = (count) => count === 1 ? "1 store file" : `${count} store files`;
+function settledIn(status, run) {
+  const setAside = [...run.setAside ?? []].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  const restored = [...run.restored ?? []].sort();
+  const notSetAside = [...run.notSetAside ?? []].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  if (!setAside.length && !restored.length && !notSetAside.length) return status;
   const notes = [];
-  if (restored?.length) notes.push(`The sync wrote back ${restored.length === 1 ? "1 file" : `${restored.length} files`} that the branch holds and the disk never received, as when another Prism version moved the branch, so the store keeps them: ${listed(restored)}.`);
-  if (unapplied?.length) notes.push(`The sync removed ${unapplied.length === 1 ? "1 file" : `${unapplied.length} files`} from disk that the branch no longer holds and whose removal the disk never received, so the store does not take them back: ${listed(unapplied)}.`);
-  return { ...status, ...restored?.length ? { restored } : {}, ...unapplied?.length ? { unapplied } : {}, message: [status.message, ...notes].filter(Boolean).join(" ") };
+  if (setAside.length) notes.push(`The sync took the branch's version of ${storeFiles(setAside.length)} that differed on disk without a change that Prism made on this machine, and saved the disk's bytes: ${listedPaths(setAside.map((entry) => entry.path))}. ${TAKE_SAVED_NOTE}`);
+  if (restored.length) notes.push(`The sync wrote back ${storeFiles(restored.length)} that the branch holds and that the disk lacked without a removal that Prism made on this machine: ${listedPaths(restored)}.`);
+  if (notSetAside.length) notes.push(`The sync left ${storeFiles(notSetAside.length)} that differed on disk without a change that Prism made on this machine as ${notSetAside.length === 1 ? "it is" : "they are"}, out of every commit, because it could not save the disk's bytes: ${notSetAside.slice(0, 5).map((entry) => `${entry.path}, because ${entry.reason}`).join("; ")}${notSetAside.length > 5 ? `; and ${notSetAside.length - 5} more` : ""}.`);
+  return { ...status, ...setAside.length ? { setAside } : {}, ...restored.length ? { restored } : {}, ...notSetAside.length ? { notSetAside } : {}, message: [status.message, ...notes].filter(Boolean).join(" ") };
 }
 const OBJECT_CHECK = "Git's object check, which every other machine's fetch applies, refuses it";
 const TOO_LONG = `its name holds more than ${STORE_NAME_BYTES_MAX} bytes or its path more than ${STORE_PATH_BYTES_MAX}, so some machine could not write it`;
@@ -1365,13 +1526,14 @@ async function commitLocal(base, author, run) {
   const oversized = /* @__PURE__ */ new Map();
   const files = await withFileLock(path.join(base, ARTIFACTS), async () => {
     const found = await localFiles(base, shared, withheld, oversized);
-    await keepUnreceivedFiles(base, previous, shared, found, withheld, oversized, run);
+    if (!run.own) await settleDifferences(base, shared, found, withheld, oversized, run);
     return found;
   }, void 0, { timeoutMs: run.lockTried ? SETTINGS.applyLockMs : 1 }).catch((error) => {
     if (error.code !== "lock_timeout") throw error;
     return null;
   });
   run.lockTried = true;
+  if (run.unreadable) return false;
   run.lockBusy = files === null;
   if (run.lockBusy) {
     scheduleRecordSync(base);
@@ -1410,15 +1572,12 @@ async function commitLocal(base, author, run) {
   const { treeFilesMax } = await storeLayout();
   for (; ; ) {
     const entries = besides(files, other);
-    if (sameFiles(entries, branch)) {
-      if (previous) await recordDiskCommit(base, previous);
-      return false;
-    }
+    if (sameFiles(entries, branch)) return false;
     const changed = [.../* @__PURE__ */ new Set([...branch.keys(), ...entries.keys()])].filter((file) => !sameEntry(branch.get(file), entries.get(file))).sort();
     const listed = changed.slice(0, COMMIT_LIST).join("\n") + (changed.length > COMMIT_LIST ? `
 \u2026 and ${changed.length - COMMIT_LIST} more` : "");
     const tree = await writeTree(base, entries);
-    const commit = (await required(base, [...author, "commit-tree", tree, ...previous ? ["-p", previous] : [], "-m", message, "-m", listed])).text;
+    const commit = (await required(base, [...author, "commit-tree", tree, ...previous ? ["-p", previous] : [], "-m", message, "-m", listed, ...TRAILERS()])).text;
     const refused = await refusedObjects(base, commit, previous ? [previous] : [], { pushing: false });
     if (refused) {
       const culprits = changed.filter((file) => files.has(file) && refused.objects.includes(files.get(file).object) && (refused.places.get(files.get(file).object)?.includes(file) ?? true));
@@ -1439,6 +1598,7 @@ async function commitLocal(base, author, run) {
       run.pending = { commit, from: previous, files: entries.size, entries };
       return false;
     }
+    await recordOwnCommit(base, commit);
     await moveBranch(base, commit, previous, message);
     run.made = previous && run.made?.to === previous ? { from: run.made.from, to: commit } : { from: previous, to: commit };
     return true;
@@ -1683,11 +1843,16 @@ async function alignWithUpstream(base, author, head, theirs) {
   const [mine, upstream] = await Promise.all([treeFiles(base, head), treeFiles(base, theirs)]);
   const entries = besides((await partition(mine)).shared, (await partition(upstream)).other);
   if (sameFiles(entries, mine)) return;
-  const commit = (await required(base, [...author, "commit-tree", await writeTree(base, entries), "-p", head, "-m", "prism: keep the remote's files that Prism does not write"])).text;
+  const commit = (await required(base, [...author, "commit-tree", await writeTree(base, entries), "-p", head, "-m", "prism: keep the remote's files that Prism does not write", ...TRAILERS()])).text;
+  await recordOwnCommit(base, commit);
   await moveBranch(base, commit, head, "prism: sync records");
 }
+async function branchOf(base) {
+  const ref = (await git(base, ["symbolic-ref", "--quiet", "HEAD"])).text;
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
+}
 async function upstreamOf(base) {
-  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  const branch = await branchOf(base);
   if (!branch) return null;
   const remote = (await git(base, ["config", `branch.${branch}.remote`])).text;
   const merge2 = (await git(base, ["config", `branch.${branch}.merge`])).text;
@@ -1901,14 +2066,16 @@ async function knownCommits(base, remote) {
   return [...new Set(refs.map(([, object]) => object))];
 }
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-async function pushBranch(base, remote, destination, { setUpstream } = {}) {
+async function pushBranch(base, remote, destination, commit, { setUpstream } = {}) {
   const { targets, missing } = await remoteTargets(base, remote, "--receive-pack");
   if (missing) return { ok: false, stderr: missing };
   const byName = targets.length === 1 && targets[0].target === remote;
   const named = (await git(base, ["remote", "get-url", remote])).ok;
-  const pushed = (await required(base, ["rev-parse", "--verify", "HEAD"])).text;
+  const pushed = commit;
   let result;
   for (const { target, helper } of targets) {
+    const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (!head.ok || head.text !== pushed) return { ok: false, moved: true, stderr: "The store's branch moved while it was synced, as a commit made outside a sync moves it, so it was not pushed." };
     result = await git(base, [
       "-c",
       "push.followTags=false",
@@ -1918,15 +2085,14 @@ async function pushBranch(base, remote, destination, { setUpstream } = {}) {
       "--no-follow-tags",
       "--no-recurse-submodules",
       ...helper,
-      ...setUpstream && byName ? ["--set-upstream"] : [],
       target,
-      `HEAD:${destination}`
+      `${pushed}:${destination}`
     ]);
     if (!result.ok) return result;
     if (!byName && named && destination.startsWith("refs/heads/")) await required(base, ["update-ref", `refs/remotes/${remote}/${destination.slice("refs/heads/".length)}`, pushed]);
   }
   if (named) await recordShared(base, remote, [pushed]);
-  if (setUpstream && !byName) {
+  if (setUpstream) {
     await required(base, ["config", `branch.${setUpstream}.remote`, remote]);
     await required(base, ["config", `branch.${setUpstream}.merge`, destination]);
   }
@@ -1938,7 +2104,7 @@ async function previewBranchRefusal(base) {
   const form = previewBranchForm(channel.pullRequest);
   const refuse = (found) => ({ state: "preview_branch_required", message: `This Prism is a preview, which syncs a store clone only on its branch ${form}, and ${found}, so nothing was committed, fetched, merged, or pushed; the records written stay on disk.` });
   if (channel.pullRequest === null) return refuse(`its ${CHANNEL_FILE} cannot be read`);
-  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  const branch = await branchOf(base);
   if (!branch) return refuse("the clone is on no branch");
   if (!previewBranchPattern(channel.pullRequest).test(branch)) return refuse(`the clone is on the branch ${branch}`);
   const upstream = await upstreamOf(base);
@@ -1956,12 +2122,21 @@ async function sync(base, options) {
   const author = await identity(base);
   await migrateLineEndings(base);
   const conflicts = await recoverSaved(base);
-  const run = {};
-  if (adoptionRestored.has(base)) {
-    run.restored = adoptionRestored.get(base);
-    adoptionRestored.delete(base);
+  const run = { ownWritesRead: /* @__PURE__ */ new Map() };
+  const report = (status) => writeStatus(base, settledIn(withheldIn({ ...status, conflicts: [...conflicts, ...status.conflicts ?? []] }, run.withheld), run));
+  const done = async (status) => {
+    const holds = async (entry) => await outsideStore(base, entry.path).catch(() => true) ? diskHolds(base, entry) : ownWriteNeeded(base, entry, SETTINGS.applyLockMs);
+    await settleOwnWriteRecords(base, [...run.ownWritesRead.values()], await committedState(base), holds);
+    await settleOwnCommits(base);
+    return report(status);
+  };
+  const unreadable = async (found) => writeStatus(base, { state: "own_writes_unreadable", unreadable: found, message: `The record store's sync folder holds ${found.length === 1 ? "a record" : "records"} of Prism's own writes that this Prism ${RELEASE} cannot read: ${listedPaths(found)}. A newer Prism may have written ${found.length === 1 ? "it" : "them"}, so the sync committed, set aside, merged, and pushed nothing; update Prism on this machine, and the next sync reads ${found.length === 1 ? "it" : "them"}.`, ...await counts(base).catch(() => ({})) });
+  if (options.takeBranch !== void 0) {
+    const taken = await takeRemoteBranch(base, options.takeBranch, options, run, conflicts);
+    return report({ ...taken, conflicts: [] });
   }
-  const report = (status) => writeStatus(base, restoredIn(withheldIn({ ...status, conflicts: [...conflicts, ...status.conflicts ?? []] }, run.withheld), run.restored, run.unapplied));
+  const first = await readOwnWrites(base);
+  if (first.unreadable.length) return unreadable(first.unreadable);
   const checked = await checkedTip(base);
   const started = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   const stopped = async (pastTree) => {
@@ -1969,38 +2144,49 @@ async function sync(base, options) {
     if (await checkedTip(base) !== checked) await git(base, checked ? ["update-ref", CHECKED_REF, checked] : ["update-ref", "-d", CHECKED_REF]);
     const now = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     const kept = now.ok && now.text !== (started.ok ? started.text : null);
-    return writeStatus(base, restoredIn(withheldIn({ state: "merge_failed", message: await pastTreeRefusal(pastTree, kept), conflicts, ...await counts(base) }, null), run.restored, run.unapplied));
+    return writeStatus(base, settledIn(withheldIn({ state: "merge_failed", message: await pastTreeRefusal(pastTree, kept), conflicts, ...await counts(base) }, null), run));
   };
   const locked = () => ({ state: "skipped" });
-  if (options.commit) {
-    run.own = { message: options.commit.message, files: new Set(options.commit.files) };
-    try {
-      await commitLocal(base, author, run);
-    } finally {
-      run.own = null;
+  const commitAll = async () => {
+    if (options.commit) {
+      run.own = { message: options.commit.message, files: new Set(options.commit.files) };
+      try {
+        await commitLocal(base, author, run);
+      } finally {
+        run.own = null;
+      }
+      if (run.lockBusy) return;
     }
-    if (run.lockBusy) return locked();
-  }
-  await commitLocal(base, author, run);
+    await commitLocal(base, author, run);
+  };
+  await commitAll();
+  if (run.unreadable) return unreadable(run.unreadable);
   if (run.lockBusy) return locked();
   let upstream = await upstreamOf(base);
-  if (run.wideBranch) return report({ state: "merge_failed", message: await wideBranchRefusal(base, upstream?.remote ?? "origin", { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
+  if (run.wideBranch && !upstream) return report({ state: "merge_failed", message: await wideBranchRefusal(base, "origin", { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
   if (run.pending && !upstream) return stopped({ files: run.pending.files });
   if (!upstream && managed.has(base)) {
     const published = await publishBranch(base, author, options, run, conflicts);
     if (published.status) return report(published.status);
     upstream = published.upstream;
   }
-  if (!upstream) return report({ state: "no_upstream", message: "The store's branch has no upstream, so records are committed locally only." });
+  if (!upstream) return done({ state: "no_upstream", message: "The store's branch has no upstream, so records are committed locally only." });
   await advanceChecked(base, upstream.remote);
   let busy = false;
+  let moved = false;
   for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
     if (attempt > 1) await commitLocal(base, author, run);
+    if (run.unreadable) return unreadable(run.unreadable);
     if (run.lockBusy) return locked();
-    if (run.wideBranch) return report({ state: "merge_failed", message: await wideBranchRefusal(base, upstream.remote, { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
     const fetched = await fetchRemote(base, upstream.remote);
     if (!fetched.ok) return report({ state: "fetch_failed", message: fetched.stderr, ...await counts(base) });
     lastFetch.set(base, Date.now());
+    if (await takeOffHandCommits(base, run, upstream.remote)) {
+      await commitAll();
+      if (run.unreadable) return unreadable(run.unreadable);
+      if (run.lockBusy) return locked();
+    }
+    if (run.wideBranch) return report({ state: "merge_failed", message: await wideBranchRefusal(base, upstream.remote, { upstream: false, sent: "merged or pushed", unsafe: run.wideBranch }), ...await counts(base) });
     const hold = await holdForFormat(base);
     if (hold) return report(hold);
     const merged = await merge(base, author, options, run, upstream.remote);
@@ -2009,19 +2195,29 @@ async function sync(base, options) {
     conflicts.push(...merged.conflicts);
     await noteHeldMerge(base, run, merged.conflicts, merged.applied ? run.reached ?? [] : []);
     busy = !merged.applied;
+    moved = false;
     if (busy) continue;
     const { ahead } = await counts(base);
-    if (!ahead && !await unpublished(base)) return report(await heldIn(base, run, conflicts, settled([])));
-    const refused = await unpushable(base, upstream.remote);
+    if (!ahead && !await unpublished(base)) return done(await heldIn(base, run, conflicts, settled([])));
+    const tip = (await required(base, ["rev-parse", "--verify", "HEAD^{commit}"])).text;
+    moved = Boolean(await handCommitsTarget(base, tip, upstream.remote));
+    if (moved) continue;
+    const refused = await unpushable(base, upstream.remote, { tip });
     if (refused) return report({ state: "merge_failed", message: refused, ...await counts(base) });
     await options.beforePush?.();
-    const pushed = await pushBranch(base, upstream.remote, upstream.merge);
-    if (pushed.ok) return report(await heldIn(base, run, conflicts, { ...settled([]), ...await counts(base) }));
+    const pushed = await pushBranch(base, upstream.remote, upstream.merge, tip);
+    if (pushed.ok) return done(await heldIn(base, run, conflicts, { ...settled([]), ...await counts(base) }));
+    moved = Boolean(pushed.moved);
+    if (moved) continue;
     if (!/\[rejected\]|fetch first|non-fast-forward|cannot lock ref|incorrect old value/i.test(pushed.stderr)) return report({ state: "push_rejected", message: pushed.stderr, ...await counts(base) });
   }
   if (busy) {
     scheduleRecordSync(base);
     return report({ state: "merge_failed", message: "Record files changed or stayed locked while the upstream was merged, so the store kept its branch and the next sync merges again.", ...await counts(base) });
+  }
+  if (moved) {
+    scheduleRecordSync(base);
+    return report({ state: "push_rejected", message: BRANCH_MOVED(PUSH_ATTEMPTS), ...await counts(base) });
   }
   return report({ state: "push_rejected", message: `The push was rejected ${PUSH_ATTEMPTS} times because others pushed first.`, ...await counts(base) });
 }
@@ -2030,7 +2226,16 @@ const HELD_IN_FILE = "held-in.json";
 const HELD_IN_NAMED = "held-in-named.json";
 const UPSTREAM_CHANGED = "the upstream changed the same record";
 const MERGED_INVALID = "the merged record would be invalid";
-const readSyncNote = (base, file) => readFile(syncPath(base, file), "utf8").then(parseStoreJson).catch(() => null);
+const SYNC_NOTE_MAX = 16 * 1024 * 1024;
+const readSyncNote = async (base, file) => {
+  const bytes = await recordBytes(syncPath(base, file), SYNC_NOTE_MAX);
+  if (bytes === null || bytes === "gone") return null;
+  try {
+    return parseStoreJson(bytes.text);
+  } catch {
+    return null;
+  }
+};
 const writeSyncNote = async (base, file, value) => {
   await mkdir(syncPath(base), { recursive: true });
   await writeAtomically(syncPath(base, file), `${JSON.stringify(value, null, 2)}
@@ -2187,16 +2392,70 @@ function withheldIn(status, withheld) {
   const reasons = [...withheld.values()];
   const fixes = [
     [(reason) => reason === TOO_LONG, "Give each file whose name or path is too long a shorter name in the store, and the next sync commits it."],
-    [(reason) => reason.includes(OVER_BOUND), "Make each file above its kind's bound smaller than that bound in the store, and the next sync commits it."],
+    [(reason) => reason.includes(OVER_BOUND), `Make each file above its kind's bound smaller than that bound in the store, and the next sync commits it. ${TAKE_HAND_NOTE}`],
     [(reason) => reason.startsWith(OBJECT_CHECK), "Fix each file that Git's object check refuses in the store, as its reason says, and the next sync commits it."],
-    [(reason) => reason.startsWith(OVER_COMMENTS), "Move each comment file that the sync did not commit out of its comment folder, keeping what it says if that matters, since no reader shows a comment of a folder that holds more comment files than an artifact's comments may hold, and no sync commits more of them; the folder's other comments then show again."]
+    [(reason) => reason.startsWith(OVER_COMMENTS), `Move each comment file that the sync did not commit out of its comment folder, keeping what it says if that matters, since no reader shows a comment of a folder that holds more comment files than an artifact's comments may hold, and no sync commits more of them; the folder's other comments then show again. ${TAKE_HAND_NOTE}`]
   ].filter(([fits]) => reasons.some(fits)).map(([, fix]) => fix);
   const others = ["ok", "conflicts"].includes(value.state) ? "Every other change synced as usual." : "Every other change is committed on this machine only, and reaches the remote once a sync can push again.";
   const note = `The sync did not commit ${listed}${more}. ${fixes.join(" ")} ${others}`;
   return { ...value, withheld: [...withheld].map(([file, reason]) => ({ path: file, reason })), message: [value.message, note].filter(Boolean).join(" ") };
 }
+async function holdsLocalBranch(base) {
+  const branches = await git(base, ["for-each-ref", "--count=1", "--format=%(refname)", "refs/heads"]);
+  return branches.ok ? Boolean(branches.text) : null;
+}
+async function takeRemoteBranch(base, ref, options, run, conflicts) {
+  if (!ref.startsWith("refs/heads/")) return { state: "merge_failed", message: "The store's clone is on no branch, so it was left as it was." };
+  const name = ref.slice("refs/heads/".length);
+  if (await headOf(base) !== null || await holdsLocalBranch(base) !== false) return { state: "merge_failed", message: "The store's clone holds commits of its own, so it was left as it was." };
+  const fetched = await fetchRemote(base, "origin");
+  if (!fetched.ok) return { state: "fetch_failed", message: fetched.stderr };
+  lastFetch.set(base, Date.now());
+  const theirs = await git(base, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${name}`]);
+  if (!theirs.ok) return { state: "merge_failed", message: `The remote holds no branch ${name}, so the store was left as it was.` };
+  await refuseUnsafeTree(base, theirs.text);
+  const upstream = (await partition(await treeFiles(base, theirs.text))).shared;
+  const own = (await required(base, ["symbolic-ref", "HEAD"])).text;
+  for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
+    const local = await filesToReplace(base, run);
+    if (!local) continue;
+    const copies = [...local].filter(([file, entry]) => upstream.get(file)?.object !== entry.object);
+    let applied = false;
+    await required(base, ["symbolic-ref", "HEAD", ref]);
+    try {
+      const replaced = await replaceFiles(base, run, { from: null, diskTree: local, to: theirs.text, copies }, options);
+      conflicts.push(...replaced.conflicts);
+      applied = replaced.applied;
+    } finally {
+      if (!applied) await required(base, ["symbolic-ref", "HEAD", own]);
+    }
+    if (!applied) continue;
+    await required(base, ["config", "--replace-all", `branch.${name}.remote`, "origin"]);
+    await required(base, ["config", "--replace-all", `branch.${name}.merge`, ref]);
+    return settled(conflicts);
+  }
+  return { state: "merge_failed", message: "Its files changed or stayed locked while the remote's branch was applied." };
+}
+async function filesToReplace(base, run) {
+  run.withheld = /* @__PURE__ */ new Map();
+  run.heldBack = /* @__PURE__ */ new Map();
+  const oversized = /* @__PURE__ */ new Map();
+  const files = await withFileLock(path.join(base, ARTIFACTS), () => localFiles(base, /* @__PURE__ */ new Map(), run.withheld, oversized), void 0, { timeoutMs: SETTINGS.applyLockMs }).catch((error) => {
+    if (error.code !== "lock_timeout") throw error;
+    return null;
+  });
+  if (!files) return null;
+  for (const file of oversized.keys()) {
+    const disk = await lstat(path.join(base, ...file.split("/")), { bigint: true }).catch(() => null);
+    if (!disk?.isFile()) continue;
+    const entry = { mode: "100644", object: null, disk: diskIdentity(disk) };
+    run.heldBack.set(file, entry);
+    files.set(file, entry);
+  }
+  return files;
+}
 async function publishBranch(base, author, options, run, conflicts) {
-  const branch = (await git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text;
+  const branch = await branchOf(base);
   if (!branch || !(await git(base, ["config", "--local", "--get", "remote.origin.url"])).ok) return { upstream: null };
   const fetched = await fetchRemote(base, "origin");
   if (!fetched.ok) return { status: { state: "fetch_failed", message: fetched.stderr } };
@@ -2209,21 +2468,27 @@ async function publishBranch(base, author, options, run, conflicts) {
     if (!head.ok) await refuseUnsafeTree(base, theirs.text);
     if (!head.ok) {
       const copies = run.heldBack?.size ? heldCopies(run, /* @__PURE__ */ new Map(), await treeFiles(base, theirs.text)) : [];
-      const adopted2 = await replaceFiles(base, run, { from: null, to: theirs.text, copies }, options);
-      conflicts.push(...adopted2.conflicts);
-      if (!adopted2.applied) return { status: { state: "merge_failed", message: "Record files changed or stayed locked while the upstream was applied, so the next sync applies it again." } };
+      const adopted = await replaceFiles(base, run, { from: null, to: theirs.text, copies }, options);
+      conflicts.push(...adopted.conflicts);
+      if (!adopted.applied) return { status: { state: "merge_failed", message: "Record files changed or stayed locked while the upstream was applied, so the next sync applies it again." } };
     }
     await required(base, ["branch", "--quiet", `--set-upstream-to=origin/${branch}`, branch]);
     return { upstream: await upstreamOf(base) };
   }
   if (!head.ok) return { status: { state: "ok", message: "The store and its remote are still empty, so there is nothing to sync yet." } };
   await alignWithUpstream(base, author, head.text, null);
-  const refused = await unpushable(base, "origin", { upstream: false });
-  if (refused) return { status: { state: "merge_failed", message: refused } };
-  await options.beforePush?.();
-  const pushed = await pushBranch(base, "origin", `refs/heads/${branch}`, { setUpstream: branch });
-  if (!pushed.ok) return { status: { state: "push_rejected", message: pushed.stderr } };
-  return { upstream: await upstreamOf(base) };
+  for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++) {
+    const tip = (await required(base, ["rev-parse", "--verify", "HEAD^{commit}"])).text;
+    const refused = await unpushable(base, "origin", { upstream: false, tip });
+    if (refused) return { status: { state: "merge_failed", message: refused } };
+    await options.beforePush?.();
+    const pushed = await pushBranch(base, "origin", `refs/heads/${branch}`, tip, { setUpstream: branch });
+    if (pushed.moved) continue;
+    if (!pushed.ok) return { status: { state: "push_rejected", message: pushed.stderr } };
+    return { upstream: await upstreamOf(base) };
+  }
+  scheduleRecordSync(base);
+  return { status: { state: "push_rejected", message: BRANCH_MOVED(PUSH_ATTEMPTS) } };
 }
 async function merge(base, author, options, run, remote) {
   run.reached = null;
@@ -2262,7 +2527,7 @@ async function merge(base, author, options, run, remote) {
       until: "each file while it stays above its bound",
       instead: oversizedFix(over.path)
     });
-    return { failed: `The store's branch holds ${await describeOversizedEntry(over)}, so the upstream was not merged and the branch was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix}`, conflicts: [] };
+    return { failed: `The store's branch holds ${await describeOversizedEntry(over)}, so the upstream was not merged and the branch was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix} ${TAKE_HAND_NOTE}`, conflicts: [] };
   }
   const placed = await placeByIdentity(base, original.shared, local.shared, upstreamFiles.shared);
   const { result, conflicts: fileConflicts } = await mergeFiles(base, placed.original, placed.local, placed.upstream);
@@ -2293,7 +2558,8 @@ async function merge(base, author, options, run, remote) {
   const clash = letterCaseClash(merged.keys());
   if (clash) return { failed: `The merge would hold ${describeUnsafeEntry({ path: clash[1], clash: clash[0] })}, so the store was left as it was. Remove or rename one of them.`, conflicts: [] };
   const tree = await writeTree(base, merged);
-  const commit = (await required(base, [...author, "commit-tree", tree, "-p", head.text, "-p", theirs, "-m", `prism: merge records from ${(await git(base, ["rev-parse", "--abbrev-ref", "@{upstream}"])).text || "upstream"}`])).text;
+  const commit = (await required(base, [...author, "commit-tree", tree, "-p", head.text, "-p", theirs, "-m", `prism: merge records from ${(await git(base, ["rev-parse", "--abbrev-ref", "@{upstream}"])).text || "upstream"}`, ...TRAILERS()])).text;
+  await recordOwnCommit(base, commit);
   run.reached = [...placed.local].filter(([file, entry]) => !sameEntry(placed.original.get(file), entry) && merged.has(file) && (sameEntry(merged.get(file), entry) || !sameEntry(merged.get(file), placed.upstream.get(file)))).map(([file]) => file).concat([...placed.original.keys()].filter((file) => !placed.local.has(file) && !merged.has(file)));
   const copies = conflictCopies(placed.local, placed.upstream, conflicted);
   const bothChanged = new Map(copies.filter(([file, entry]) => entry && rootFile(file)));
@@ -3119,18 +3385,18 @@ async function refuseUnsafeTree(base, commit) {
   const over = await oversizedStoreEntry(base, commit);
   if (over) throw Object.assign(new Error(`The upstream holds ${await describeOversizedEntry(over)}, so the store was left as it was. Shrink or remove ${over.folder ? "comment files of that folder" : "that file"} on the remote's branch.`), { unsafePath: true });
 }
-async function unpushable(base, remote, { upstream = true } = {}) {
-  const unsafe = await unsafeStoreEntry(base, "HEAD");
+async function unpushable(base, remote, { upstream = true, tip = "HEAD" } = {}) {
+  const unsafe = await unsafeStoreEntry(base, tip);
   if (unsafe?.files || unsafe?.long) return wideBranchRefusal(base, remote, { upstream, sent: "pushed", unsafe });
   if (unsafe) return `The store's branch holds ${describeUnsafeEntry(unsafe)}, so it was not pushed. Remove that path from the remote's branch or from this store.`;
   const known = await knownCommits(base, remote);
-  const head = (await required(base, ["rev-parse", "--verify", "HEAD"])).text;
+  const head = (await required(base, ["rev-parse", "--verify", `${tip}^{commit}`])).text;
   const checked = await checkedTip(base);
   const walked = [...known, ...checked ? [checked] : []];
   const refused = await refusedObjects(base, head, walked);
   if (refused) {
     const places = [...new Set([...refused.places.values()].flat())];
-    const named = places.length ? places : [...await treeFiles(base, "HEAD")].filter(([, entry]) => refused.objects.includes(entry.object)).map(([file]) => file);
+    const named = places.length ? places : [...await treeFiles(base, head)].filter(([, entry]) => refused.objects.includes(entry.object)).map(([file]) => file);
     const fix2 = await takeOffAdvice(base, {
       upstream,
       known,
@@ -3141,7 +3407,7 @@ async function unpushable(base, remote, { upstream = true } = {}) {
     });
     return `The store's branch holds ${named.length ? named.map(shownPath).join(" and ") : "an object"} that Git's object check refuses (${refused.message}), so it was not pushed, since every other machine's fetch and first clone would then refuse the remote for good. ${fix2}`;
   }
-  const over = await oversizedStoreEntry(base, "HEAD");
+  const over = await oversizedStoreEntry(base, head);
   const before = over ? null : await oversizedHistory(base, walked, head);
   const found = over ?? before;
   if (!found) {
@@ -3157,8 +3423,8 @@ async function unpushable(base, remote, { upstream = true } = {}) {
     until: "each file while it stays above its bound",
     instead: found.folder ? `move the comment files of ${shownPath(found.folder)} past the first ${commentsMax} by file name out of that folder in the store, keeping what they say if that matters, and the next sync commits their removal and pushes the branch` : oversizedFix(found.path)
   });
-  if (over) return `The store's branch holds ${await describeOversizedEntry(over)}, so it was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix}`;
-  return `A commit of the store's branch that the remote does not hold yet holds ${await describeOversizedEntry(before)}, so the branch was not pushed, since the remote would keep that file in its history for every clone to fetch. ${fix}`;
+  if (over) return `The store's branch holds ${await describeOversizedEntry(over)}, so it was not pushed, since every other machine's sync would then refuse the remote's branch. ${fix} ${TAKE_HAND_NOTE}`;
+  return `A commit of the store's branch that the remote does not hold yet holds ${await describeOversizedEntry(before)}, so the branch was not pushed, since the remote would keep that file in its history for every clone to fetch. ${fix} ${TAKE_HAND_NOTE}`;
 }
 async function wideBranchRefusal(base, remote, { upstream, sent, unsafe }) {
   const { treeFilesMax } = await storeLayout();
@@ -3168,19 +3434,18 @@ async function wideBranchRefusal(base, remote, { upstream, sent, unsafe }) {
   const instead = unsafe.long ? "remove that entry from the store's branch with a commit made by hand; the next sync then pushes the branch" : `remove files${unsafe.bytes ? ", or shorten their paths," : ""} from the store's branch with a commit made by hand until it holds at most ${max}; the next sync then pushes the branch`;
   const fix = await takeOffAdvice(base, { upstream, known: await knownCommits(base, remote), paths: [], holds: () => false, until, then, instead });
   const what = unsafe.files && !unsafe.bytes ? `more than ${max} files, ${TREE_BOUND}` : unsafe.long ? longEntry(unsafe.path) : wideTree(unsafe);
-  return `The store's branch holds ${what}, so it was not ${sent}, since every other machine's sync would then refuse the remote's branch. ${fix}`;
+  return `The store's branch holds ${what}, so it was not ${sent}, since every other machine's sync would then refuse the remote's branch. ${fix}${unsafe.long ? "" : ` ${TAKE_HAND_NOTE}`}`;
 }
 async function pastTreeRefusal({ files }, kept = false) {
   const { treeFilesMax } = await storeLayout();
   const max = treeFilesMax();
-  return `The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, ${TREE_BOUND}, ` + (kept ? "so the sync pushed nothing: it keeps the merge of the upstream that it made before another machine pushed first, and this machine's later changes stay on disk as they are, in no commit. " : "so the sync committed, merged, and pushed nothing, and every file stays on disk as it is. ") + `Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change.`;
+  return `The tree that the sync would push, this machine's changes merged with the upstream's as fetched, would hold ${files} files, more than ${max}, ${TREE_BOUND}, ` + (kept ? "so the sync pushed nothing: it keeps the merge of the upstream that it made before another machine pushed first, and this machine's later changes stay on disk as they are, in no commit. " : "so the sync committed, merged, and pushed nothing, and every file stays on disk as it is. ") + `Remove files that the store no longer needs, on this machine or another, until it holds at most ${max}, and the next sync shares every change. ${TAKE_HAND_NOTE}`;
 }
 async function takeOffCommit(base, { from, to }) {
   const head = await git(base, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   if (!head.ok || head.text !== to) return;
   await required(base, from ? ["read-tree", from] : ["read-tree", "--empty"]);
   await required(base, from ? ["update-ref", "-m", "prism: keep the store's tree within its bound", "HEAD", from, to] : ["update-ref", "-d", "HEAD", to]);
-  if (from) await recordDiskCommit(base, from);
 }
 const oversizedFix = (file) => `make ${shownPath(file)} smaller than its bound in the store, and take it out of every commit of the store's branch that no other machine holds yet while keeping every commit that other machines share, such as by making those commits again without it; the next sync then pushes the branch`;
 async function takeOffAdvice(base, { upstream, known, paths, holds, until, then = null, instead }) {
@@ -3323,8 +3588,8 @@ async function apply(base, from, to, options, progress = {}, held = /* @__PURE__
               next.push(await blobOf(file, after.get(file)));
               continue;
             }
-            const [bytes, expected] = await Promise.all([ownBytes(index, listings), blobOf(file, before.get(file))]);
-            if (!sameBytes(bytes, expected) && !(held.has(file) && sameBytes(bytes, await blobOf(file, held.get(file))))) return false;
+            const bytes = await ownBytes(index, listings);
+            if (!(held.has(file) && sameBytes(bytes, await blobOf(file, held.get(file)))) && !sameBytes(bytes, await blobOf(file, before.get(file)))) return false;
             next.push(await blobOf(file, after.get(file)));
           }
           if (progress.leaving) {
@@ -3336,6 +3601,7 @@ async function apply(base, from, to, options, progress = {}, held = /* @__PURE__
               await rm(target, { force: true });
             }
           }
+          const merged = await writeOwnWriteRecord(base, files.map((file, index) => ({ path: file, sha256: next[index] === null ? null : createHash("sha256").update(next[index]).digest("hex") })));
           for (const [index, bytes] of next.entries()) {
             if (bytes !== null) continue;
             await progress.replacing?.(files[index]);
@@ -3357,7 +3623,7 @@ async function apply(base, from, to, options, progress = {}, held = /* @__PURE__
             await git(base, from ? ["read-tree", from] : ["read-tree", "--empty"]);
             throw error;
           });
-          await recordDiskCommit(base, to);
+          if (merged) await removeOwnWriteRecords(base, [merged]);
           return true;
         });
       } finally {
@@ -3458,8 +3724,10 @@ async function localStoreChanges(base) {
 export {
   GIT_MINIMUM,
   SYNC_DIRECTORY,
+  TAKE_SAVED_NOTE,
   cancelRecordSyncs,
   commitStoreFiles,
+  compactOwnWriteRecords,
   configureRecordSync,
   confirmSavedConflicts,
   describeOversizedEntry,
@@ -3470,6 +3738,8 @@ export {
   gitUrlText,
   handOffRecordSyncs,
   helperForRepository,
+  holdsLocalBranch,
+  listHandChanges,
   listSavedConflicts,
   listSavedCopies,
   localRemoteRepository,
@@ -3498,7 +3768,9 @@ export {
   storeProtocols,
   syncRecordStore,
   syncRecordStoreNow,
+  takeHandChanges,
   takeSavedConflicts,
+  takeSavedCopies,
   unsafeEntryFix,
   unsafeStoreEntry,
   waitForStableStore,

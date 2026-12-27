@@ -97,7 +97,7 @@ async function runDesktopEntry() {
       startedBy: "desktop",
       // The desktop app keeps its server running until the person quits, so it never closes for idleness.
       idleMs: Infinity,
-      show: (url) => void send({ type: "show", url }),
+      show: (url, { sessionStart = false } = {}) => void send({ type: "show", url, ...sessionStart ? { sessionStart } : {} }),
       desktop
     });
   } catch (error) {
@@ -184,7 +184,7 @@ async function runDesktopEntry() {
     const { type } = message;
     if (type === "attention") return sendAttention(await app.attention());
     if (type === "sessions") return send({ type: "sessions", running: await runningLaunches() });
-    if (type === "open") return send({ type: "open", url: opened(message.place) });
+    if (type === "open" || type === "link") return send({ type: "open", url: opened(message.place) });
     if (type === "desktop") {
       const value = message.openAtLogin;
       if (typeof value !== "boolean") return send({ type: "error", message: "openAtLogin must be true or false" });

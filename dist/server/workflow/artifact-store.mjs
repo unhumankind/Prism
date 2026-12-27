@@ -1,12 +1,25 @@
 // Generated from src/server/workflow/artifact-store.mts by scripts/native-build/compile.mjs.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { open, lstat, readFile, rm, rename, utimes } from "node:fs/promises";
+import { open, lstat, readFile, realpath, rm, rename, utimes } from "node:fs/promises";
 import path from "node:path";
+import { recordOwnWrite, withOwnWriteLock } from "./own-writes.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 const LOCK_TIMEOUT_MS = 5e3;
 const LOCK_STALE_MS = 3e4;
 const RECLAIM_STALE_MS = 1e4;
 const artifactLocks = /* @__PURE__ */ new Map();
+const heldFileLocks = new AsyncLocalStorage();
+async function lockKey(artifactPath) {
+  const lockPath = path.resolve(`${artifactPath}.lock`);
+  return path.join(await realpath(path.dirname(lockPath)).catch(() => path.dirname(lockPath)), path.basename(lockPath));
+}
+async function fileLockHeldHere(artifactPath) {
+  const held = heldFileLocks.getStore();
+  if (!held?.some((hold) => !hold.released)) return false;
+  const key = await lockKey(artifactPath);
+  return held.some((hold) => hold.lockPath === key && !hold.released);
+}
 function defaultError(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -88,7 +101,9 @@ async function acquireFileLock(artifactPath, makeError, options) {
   throw makeError("lock_timeout", "The artifact file is locked by another writer.");
 }
 async function withFileLock(artifactPath, action, makeError = defaultError, options = {}) {
+  if (options.reentrant && await fileLockHeldHere(artifactPath)) return action();
   const lock = await acquireFileLock(artifactPath, makeError, options);
+  const hold = { lockPath: await lockKey(artifactPath), released: false };
   const heartbeat = options.renew && !options.closeHandle ? setInterval(async () => {
     const owner = await readFile(lock.lockPath, "utf8").then(parseStoreJson).catch(() => null);
     const now = /* @__PURE__ */ new Date();
@@ -98,8 +113,9 @@ async function withFileLock(artifactPath, action, makeError = defaultError, opti
   }, options.heartbeatMs ?? 5e3) : null;
   heartbeat?.unref();
   try {
-    return await action();
+    return await heldFileLocks.run([...(heldFileLocks.getStore() ?? []).filter((held) => !held.released), hold], action);
   } finally {
+    hold.released = true;
     clearInterval(heartbeat);
     const owner = await readFile(lock.lockPath, "utf8").then(parseStoreJson).catch(() => null);
     if (owner?.token === lock.token) await rm(lock.lockPath, { force: true }).catch(() => {
@@ -141,7 +157,10 @@ function observeAtomicWrites(observer) {
     atomicWriteObservers.delete(observer);
   };
 }
-async function writeAtomically(artifactPath, contents, { renameFile = renameWhenFree, mode: requestedMode, beforeTemporary, afterTemporary } = {}) {
+async function writeAtomically(artifactPath, contents, options = {}) {
+  return withOwnWriteLock(artifactPath, () => writeAtomicallyNow(artifactPath, contents, options));
+}
+async function writeAtomicallyNow(artifactPath, contents, { renameFile = renameWhenFree, mode: requestedMode, beforeTemporary, afterTemporary }) {
   let mode = requestedMode ?? 420;
   try {
     const info = await lstat(artifactPath);
@@ -153,6 +172,7 @@ async function writeAtomically(artifactPath, contents, { renameFile = renameWhen
     }
   }
   const temporaryPath = path.join(path.dirname(artifactPath), `.${path.basename(artifactPath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+  await recordOwnWrite(artifactPath, contents);
   await beforeTemporary?.(temporaryPath);
   let committed = false;
   try {
@@ -184,6 +204,7 @@ async function writeAtomically(artifactPath, contents, { renameFile = renameWhen
   }
 }
 export {
+  fileLockHeldHere,
   observeAtomicWrites,
   renameWhenFree,
   withArtifactLock,

@@ -18,7 +18,7 @@ import { codexTurnMetadata } from "./workflow/codex-turn-metadata.mjs";
 import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-format.mjs";
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
-import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, runGit, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
+import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, runGit, TAKE_SAVED_NOTE, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
 import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withCallSessionHolder, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
 import { launchHost } from "./session/launched-sessions.mjs";
@@ -1045,6 +1045,7 @@ async function withRecordNotes(value, argumentsValue, call, proceed = () => true
   const fileRemovals = taken.filter((item) => item.undoneFile);
   const recordRemovals = taken.filter((item) => item.undoneRecord);
   const moves = taken.filter((item) => item.undoneMove);
+  const setAside = taken.filter((item) => item.setAside);
   const tooLong = taken.filter((item) => item.tooLongAt && !item.overBound);
   const theirs = taken.filter((item) => item.theirs && !item.tooLongAt);
   const artifacts = taken.filter((item) => item.location && !item.theirs && !item.tooLongAt && !item.overBound);
@@ -1067,6 +1068,9 @@ async function withRecordNotes(value, argumentsValue, call, proceed = () => true
   }
   if (moves.length) {
     sections.push({ header: `Store sync undid this machine's move of ${plural(moves.length, "artifact")} to another scope, because another machine moved ${moves.length === 1 ? "it" : "them"} elsewhere, or kept its own file at the path this machine moved ${moves.length === 1 ? "it" : "them"} to, before this machine's move reached the store; the store keeps each in the first scope named below, with this machine's other changes to it. Read each one again with get_artifact and move it again with move_scope if the move still matters.`, items: moves, line: (item) => undoneMoveLine(item, argumentsValue) });
+  }
+  if (setAside.length) {
+    sections.push({ header: `Store sync took the branch's version of ${plural(setAside.length, "store file")} that differed on disk without a change that Prism made on this machine, and saved the disk's bytes at the paths named below. ${TAKE_SAVED_NOTE}`, items: setAside, line: async (item) => `- ${item.setAside} in the record store at ${item.store} (the disk's bytes: ${item.savedAs})` });
   }
   if (theirs.length) {
     sections.push({ header: `Store sync saved ${plural(theirs.length, "change")} that another machine made to an artifact that this machine had removed, which left the file's text as it was, such as a comment or an approval asked; this machine's removal stands, so the store holds no such artifact, or holds the file that this machine wrote or moved to its path, and saved ${theirs.length === 1 ? "that change" : "those changes"} beside the store. Tell the person, and redo what still matters on an artifact the store holds.`, items: theirs, line: async (item) => `- ${item.location ? await savedArtifactWhere(item.store, item.location, argumentsValue) + ` (the other machine's version: ${item.savedAs})` : await savedDerivedLine(item, argumentsValue)}` });

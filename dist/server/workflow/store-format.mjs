@@ -1,14 +1,17 @@
 // Generated from src/server/workflow/store-format.mts by scripts/native-build/compile.mjs.
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
-import { renameWhenFree } from "./artifact-store.mjs";
+import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { recordOwnWrite, withOwnWriteLock, withoutOwnWrites, writeOwnWriteRecord } from "./own-writes.mjs";
 import { storeReads } from "./store-reads.mjs";
 import { constants } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { pluginVersion } from "../plugin-root.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 const STORE_FORMAT_FILE = "store-format.json";
-const STORE_FORMAT = 1;
+const STORE_FORMAT = 2;
+const MARKER_FORMAT_MAX = 1;
+const RAISED_FORMAT = 2;
 const STORE_FORMAT_BYTES_MAX = 64 * 1024;
 const RELEASE = pluginVersion() ?? "0.0.0";
 function understoodFormat(env = process.env) {
@@ -188,12 +191,13 @@ class StoreFormatError extends Error {
 const storeFormatErrorData = (error) => ({ code: error.code, storeFormat: error.storeFormat, format: error.format, release: error.release, heldChanges: error.heldChanges });
 const pendingMarkers = /* @__PURE__ */ new Map();
 function noteStoreFormat(base, check) {
-  if (!check.lower) {
+  const format = Math.min(check.format, MARKER_FORMAT_MAX);
+  if (!check.lower || check.storeFormat === null || check.storeFormat >= format) {
     pendingMarkers.delete(base);
     return;
   }
   const pending = pendingMarkers.get(base);
-  if (!pending || pending.format !== check.format) pendingMarkers.set(base, { format: check.format, writing: null });
+  if (!pending || pending.format !== format) pendingMarkers.set(base, { format, writing: null });
 }
 const storeFormatText = (format, release = RELEASE) => `${JSON.stringify({ schemaVersion: 1, format, release })}
 `;
@@ -214,13 +218,16 @@ async function beforeStoreWrite(base, { renameFile } = {}) {
         await handle.close();
       }
       if (await markerExists()) return;
-      try {
-        await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists });
-      } catch (error) {
-        if (!await markerExists()) throw error;
-      } finally {
-        storeReads(base).changed([STORE_FORMAT_FILE]);
-      }
+      await withOwnWriteLock(marker, async () => {
+        await recordOwnWrite(marker, storeFormatText(pending.format));
+        try {
+          await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists });
+        } catch (error) {
+          if (!await markerExists()) throw error;
+        } finally {
+          storeReads(base).changed([STORE_FORMAT_FILE]);
+        }
+      });
     } finally {
       await rm(temporary, { force: true }).catch(() => {
       });
@@ -230,7 +237,25 @@ async function beforeStoreWrite(base, { renameFile } = {}) {
   });
   await pending.writing;
 }
+async function raiseStoreFormat(base, revision) {
+  const check = await checkStoreFormat(base);
+  if (check.refused) throw new StoreFormatError(check);
+  if (check.storeFormat >= RAISED_FORMAT) throw Object.assign(new Error(`This record store is already of format ${check.storeFormat}, so only Prism releases that record their own writes change it.`), { code: "already_raised" });
+  const { listStoreWriters } = await import("./store-writers.mjs");
+  const marker = path.join(base, STORE_FORMAT_FILE);
+  const bytes = storeFormatText(RAISED_FORMAT);
+  await withFileLock(marker, async () => {
+    const writers = await listStoreWriters(base);
+    if (writers.revision !== revision) throw Object.assign(new Error("The older Prism writers changed since the list was shown, so the store format was not raised. Check the new list and confirm again."), { code: "writers_changed", writers });
+    pendingMarkers.delete(base);
+    await writeOwnWriteRecord(base, [{ path: STORE_FORMAT_FILE, sha256: createHash("sha256").update(bytes, "utf8").digest("hex") }]);
+    await withoutOwnWrites(() => writeAtomically(marker, bytes));
+  }, void 0, { reentrant: true });
+  return { storeFormat: RAISED_FORMAT, release: RELEASE };
+}
 export {
+  MARKER_FORMAT_MAX,
+  RAISED_FORMAT,
   RELEASE,
   STORE_FORMAT,
   STORE_FORMAT_BYTES_MAX,
@@ -240,6 +265,7 @@ export {
   checkStoreFormat,
   noteStoreFormat,
   parseStoreFormat,
+  raiseStoreFormat,
   readStoreFormat,
   storeFormatErrorData,
   storeFormatMessage,

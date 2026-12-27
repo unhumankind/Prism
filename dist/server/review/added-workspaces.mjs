@@ -6,7 +6,7 @@ import path from "node:path";
 import { writeAtomically } from "../workflow/artifact-store.mjs";
 import { inPreview } from "../channel.mjs";
 import { cloneAddedStore } from "../workflow/record-store-remote.mjs";
-import { localStoreChanges, moveUnderSyncLock, runGit, syncRecordStoreNow } from "../workflow/record-store-sync.mjs";
+import { holdsLocalBranch, localStoreChanges, moveUnderSyncLock, runGit, syncRecordStoreNow } from "../workflow/record-store-sync.mjs";
 import { firstRoadmapBytes, workspaceNameProblem } from "../workflow/roadmap.mjs";
 import { addressWithoutCredentials, credentialsIn, isRemoteStore, managedStoresDirectory, remoteLabel, storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
@@ -88,9 +88,9 @@ async function lookApart(url, name) {
     try {
       fresh = await cloneAddedStore(url, { directory: scratch, refuseEmpty: false });
     } catch (error) {
-      return { failed: withoutCredentials(error.message) };
+      throw fail(502, "clone_failed", error.message);
     }
-    const branch = (await runGit(fresh.base, ["symbolic-ref", "--quiet", "--short", "HEAD"])).text || null;
+    const branch = (await runGit(fresh.base, ["symbolic-ref", "--quiet", "HEAD"])).text || null;
     if (name === null) return { branch, empty: await holdsNoCommit(fresh.base) };
     if (await emptyRepository(fresh.base)) {
       const failed = await pushFirstCommit(fresh.base, name);
@@ -102,9 +102,15 @@ async function lookApart(url, name) {
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
-async function takeRemoteBranch(base, branch) {
-  if (branch && await holdsNoCommit(base)) await runGit(base, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
-  await syncRecordStoreNow(base).catch(() => null);
+async function refuseLocalCommits(base, label) {
+  if (await holdsLocalBranch(base) === false) return;
+  throw fail(409, "clone_folder_taken", `Prism could not add ${label}. Its clone at ${base} is on a branch that holds no commit, while another branch there holds commits. Prism never changes or deletes them; switch that clone to the branch that holds them, or move it away, then add the store again.`);
+}
+async function takeRemoteBranch(base, branch, label) {
+  const status = await syncRecordStoreNow(base, { takeBranch: branch ?? (await runGit(base, ["symbolic-ref", "HEAD"])).text });
+  if (!await holdsNoCommit(base)) return;
+  const unreachable = status?.state === "fetch_failed";
+  throw fail(unreachable ? 502 : 409, unreachable ? "clone_failed" : "clone_not_updated", `Prism could not add ${label}. Its clone at ${base} could not take the repository's branch, so it still holds no commit; try again. ${status?.message ?? ""}`.trim());
 }
 async function folderStore(url) {
   const identity = await storeIdentity(url);
@@ -170,12 +176,14 @@ async function createAddedWorkspaces({ directory, storesDirectory = () => manage
         throw fail(502, "clone_failed", error.message);
       }
       const drop = () => cloned.cloned ? rm(cloned.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) : Promise.resolve();
+      const label = remoteLabel(url) ?? "the store";
       const pushFailed = (failed) => fail(502, "push_failed", `Prism could not push the workspace's first commit to ${remoteLabel(url) ?? "the repository"}. ${failed}`);
       if (create) {
         if (!cloned.cloned && await holdsNoCommit(cloned.base)) {
+          await refuseLocalCommits(cloned.base, label);
           const looked = await lookApart(url, create.name);
           if (looked.failed) throw pushFailed(looked.failed);
-          await takeRemoteBranch(cloned.base, looked.branch);
+          await takeRemoteBranch(cloned.base, looked.branch, label);
           await remember(identity, url, seenUrls);
           return { identity, merged: false, created: looked.created };
         }
@@ -193,10 +201,13 @@ async function createAddedWorkspaces({ directory, storesDirectory = () => manage
           throw fail(409, "store_not_empty", NOT_EMPTY);
         }
       }
-      if (!create && !cloned.cloned && !confirmEmpty && await holdsNoCommit(cloned.base)) {
-        const looked = await lookApart(url, null);
-        if (!looked.failed && !looked.empty) await takeRemoteBranch(cloned.base, looked.branch);
-        if (await holdsNoCommit(cloned.base)) throw fail(409, "store_empty", `Prism could not add ${remoteLabel(url) ?? "the store"}. Its repository holds no commit yet.`);
+      if (!create && !cloned.cloned && await holdsNoCommit(cloned.base)) {
+        await refuseLocalCommits(cloned.base, label);
+        if (!confirmEmpty) {
+          const looked = await lookApart(url, null);
+          if (looked.empty) throw fail(409, "store_empty", `Prism could not add ${label}. Its repository holds no commit yet.`);
+          await takeRemoteBranch(cloned.base, looked.branch, label);
+        }
       }
       if (cloned.cloned) {
         const roots = await rootCommits(cloned.base);

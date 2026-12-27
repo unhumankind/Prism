@@ -1,5 +1,6 @@
 // Generated from src/server/cli.mts by scripts/native-build/compile.mjs.
 import fs from "node:fs";
+import { realpath } from "node:fs/promises";
 import { startStandaloneReview, startWorkspacesReview } from "./review/review-server-pool.mjs";
 import { restartServer } from "./restart-server.mjs";
 import { nameProcess } from "./process-title.mjs";
@@ -17,7 +18,7 @@ import {
 } from "./cli-tools.mjs";
 import { runCliBatch, runCliTool } from "./cli-client.mjs";
 import { CHANNEL_USAGE, runChannel } from "./channel-switch.mjs";
-const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n       prism channel pr <number>\n       prism channel stable\n       prism tools [filter]\n       prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]\n       prism batch [--input <file|->] [--json '<calls>'] [--stop-on-error]\n       prism <tool> [--flags] [--json '<object>'] [--input <file|->]\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\nchannel pr <number> moves Claude Code and Codex onto the preview of a pull request, and channel stable moves them back; new sessions use it.\ntools lists every Prism CLI tool; help <tool> shows parameters and examples for one tool.\nbatch executes multiple Prism tool calls in one command; any Prism tool can also be called directly as a subcommand.\n";
+const USAGE = "Usage: prism review [artifact-path]\n       prism review --workspaces\n       prism restart-server\n       prism take-hand-change <file>...\n       prism take-hand-change --saved <saved copy>...\n       prism channel pr <number>\n       prism channel stable\n       prism tools [filter]\n       prism help <tool> [--field <path>] [--op <name>] [--schema] [--pretty]\n       prism batch [--input <file|->] [--json '<calls>'] [--stop-on-error]\n       prism <tool> [--flags] [--json '<object>'] [--input <file|->]\n\nOpens the Prism review browser for the project in the current directory.\nWithout an artifact path, the browser opens on Attention.\nWith --workspaces, it opens the review app's list of workspaces from any folder.\nrestart-server restarts your personal Prism server at the release of this plugin once its calls in progress end.\ntake-hand-change takes files of the project's record store that were changed or removed by hand, named by their path in the store, as this machine's change, and syncs the store;\nwith --saved, it puts back copies that a sync set aside, named as the sync named them, and takes them so.\nchannel pr <number> moves Claude Code and Codex onto the preview of a pull request, and channel stable moves them back; new sessions use it.\ntools lists every Prism CLI tool; help <tool> shows parameters and examples for one tool.\nbatch executes multiple Prism tool calls in one command; any Prism tool can also be called directly as a subcommand.\n";
 const OPEN_FAILED = "prism review: Prism could not open a browser on this machine, so no tab that can make changes opened; the URL above opens a tab that can only read, and the Prism log names each opener that failed.\n";
 async function flushAndExit(code) {
   await Promise.all([
@@ -133,7 +134,7 @@ if (command === "channel") {
     const parsed = parseHelpCommand(rawArgs.slice(1));
     if (!parsed.target) {
       process.stdout.write(USAGE);
-    } else if (parsed.target === "batch" || parsed.target === "tools" || parsed.target === "list" || parsed.target === "review" || parsed.target === "restart-server" || parsed.target === "channel") {
+    } else if (parsed.target === "batch" || parsed.target === "tools" || parsed.target === "list" || parsed.target === "review" || parsed.target === "restart-server" || parsed.target === "take-hand-change" || parsed.target === "channel") {
       if (parsed.field !== void 0 || parsed.op !== void 0 || parsed.schemaOnly) {
         throw new CliUsageError(
           `Options --field, --op, and --schema only apply to workflow tools, not "${parsed.target}".`
@@ -222,6 +223,18 @@ if (command === "channel") {
     (error) => [process.stderr, `prism restart-server: ${error.message}
 `, 1]
   );
+  await new Promise((resolve) => stream.write(text, resolve));
+  process.exit(code);
+} else if (command === "take-hand-change") {
+  const named = process.argv.slice(3);
+  const saved = named[0] === "--saved";
+  const files = saved ? named.slice(1) : named;
+  if (!files.length) {
+    process.stderr.write(USAGE);
+    process.exit(2);
+  }
+  const [stream, text, code] = await takeHandChange(files, saved).then((lines) => [process.stdout, lines, 0], (error) => [process.stderr, `prism take-hand-change: ${error.message}
+`, 1]);
   await new Promise((resolve) => stream.write(text, resolve));
   process.exit(code);
 } else if (command === "review" && !extra.length) {
@@ -315,4 +328,16 @@ Unknown command "${command}". Run "prism tools" to list available tools.
 `);
     process.exitCode = 2;
   }
+}
+async function takeHandChange(files, saved) {
+  const { locateRecordStore } = await import("./workflow/record-store.mjs");
+  const { syncRecordStoreNow, takeHandChanges, takeSavedCopies } = await import("./workflow/record-store-sync.mjs");
+  const store = await locateRecordStore(await realpath(process.cwd()));
+  if (!store.external) throw new Error("this project names no record store, so no change was taken.");
+  const taken = saved ? await takeSavedCopies(store.base, files) : await takeHandChanges(store.base, files);
+  let lines = taken.map((item) => `taken: ${item.path} (${item.change})${item.from ? ` from ${item.from}` : ""}
+`).join("");
+  if (store.sync) lines += `sync: ${(await syncRecordStoreNow(store.base)).state}
+`;
+  return lines;
 }

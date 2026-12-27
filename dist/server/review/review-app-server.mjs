@@ -34,7 +34,7 @@ import {
 import { nativeSemanticRuntime } from "../repository-intelligence/native-semantic-runtime.mjs";
 import { errorFields, log } from "../log.mjs";
 import { readIndexingStatus } from "../repository-intelligence/index-status.mjs";
-import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, normalizeTabs, READ_ONLY_NOTICE, readBody, readJson, send, sendJson, serveOutsideSession, servePageRoute, storeTabRef, wantsPage } from "./review-server.mjs";
+import { createProjectReview, exchangeWriteGrant, fromPage, isTrustedHost, normalizeTabs, openWritableTab, READ_ONLY_NOTICE, readBody, readJson, send, sendJson, serveOutsideSession, servePageRoute, storeTabRef, wantsPage } from "./review-server.mjs";
 import { loadAttention, recheckViews } from "./workspace-model.mjs";
 import { readWorkspaceIdentity, workspaceLabel } from "./workspace-identity.mjs";
 import { createAddedWorkspaces, storeAddresses } from "./added-workspaces.mjs";
@@ -850,10 +850,10 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     }
     return project;
   }
-  function grantOpen(acceptsGrant, now = Date.now()) {
+  function grantOpen(acceptsGrant, now = Date.now(), { lease = true } = {}) {
     const connected = acceptsGrant ? writableViewerCount() : viewerCount();
     const open = connected === 0 && now - openGrantedAt >= OPEN_LEASE_MS;
-    if (open) openGrantedAt = now;
+    if (open && lease) openGrantedAt = now;
     return open;
   }
   function announce(project, view, url, name, acceptsGrant) {
@@ -966,9 +966,9 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
     nonces.set(nonce, now);
     return true;
   }
-  function withGrant(answer, acceptsGrant) {
+  function withGrant(answer, acceptsGrant, { sessionStart = false } = {}) {
     if (answer.open && typeof show === "function") {
-      show(withWriteGrant(answer.url, writeSessions.issueGrant()));
+      show(withWriteGrant(answer.url, writeSessions.issueGrant()), { sessionStart });
       return { ...answer, ...acceptsGrant ? { open: false } : {}, shown: true };
     }
     return answer.open && acceptsGrant ? { ...answer, writeGrant: writeSessions.issueGrant() } : answer;
@@ -1011,7 +1011,7 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
       const review = view.review;
       if (body.open === true && body.start === true) {
         await touch(project);
-        return withGrant({ url: review.reviewUrl([]), open: grantOpen(acceptsGrant), session: review.getSession() }, acceptsGrant);
+        return withGrant({ url: review.reviewUrl([]), open: grantOpen(acceptsGrant, Date.now(), { lease: !show }), session: review.getSession() }, acceptsGrant, { sessionStart: true });
       }
       if (body.open === true) {
         const tabs = normalizeTabs(body.tabs);
@@ -1211,8 +1211,12 @@ async function serveReviewApp({ directory, openBrowser: systemOpener = openBrows
         send(response, 200, JSON.stringify(sessions.releases()), "application/json; charset=utf-8");
         return;
       }
+      if (route === "/api/write-tab" && request.method === "POST") {
+        await openWritableTab(request, response, openWriteTab, () => `http://127.0.0.1:${port}${viewerPrefix()}/`);
+        return;
+      }
       if (route === "/api/index" && request.method === "GET") {
-        send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length }), "application/json; charset=utf-8");
+        send(response, 200, JSON.stringify({ workspace: null, workspaces: (await workspaceList()).length, writeTab: true }), "application/json; charset=utf-8");
         return;
       }
       if (route !== "/review" && await servePageRoute(request, response, route)) return;

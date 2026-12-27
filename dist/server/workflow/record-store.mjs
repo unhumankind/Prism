@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { registerOwnWriteStore, removeOwnFiles } from "./own-writes.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { gitTooOld, listSavedConflicts, listSavedCopies, onStoreFilesChanged, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
@@ -329,6 +330,9 @@ async function recordStoreSummary(projectRootPath) {
     note: "This record lives in the project's record store, not in the checkout, and the store is shared with every checkout of the workspace; read and change it only through Prism's tools."
   };
 }
+async function locateRecordStore(projectRootPath) {
+  return resolveStore(projectRootPath);
+}
 function withLayer(store) {
   storeReads(store.base);
   return store;
@@ -342,6 +346,11 @@ async function previewCheckoutlessRefusal(checkoutless) {
   return previewNeedsRemote(`The record store ${withoutCredentials(checkoutless.label)} is the folder ${checkoutless.base}, not a managed clone of this preview's stores folder`);
 }
 async function resolveStore(projectRootPath) {
+  const store = await locateStore(projectRootPath);
+  if (store.external) registerOwnWriteStore(store.base);
+  return store;
+}
+async function locateStore(projectRootPath) {
   const root = await projectRoot(projectRootPath);
   const channel = pluginChannel();
   if (channel.channel === "preview" && channel.pullRequest === null) throw fail("store_unavailable", unreadableChannelReason());
@@ -1166,7 +1175,7 @@ async function removeRecord(projectRootPath, key) {
   if (!await regularFile(located.target)) return false;
   await ensureHousekeeping(store);
   try {
-    await rm(located.target, { force: true });
+    await removeOwnFiles(located.target, { force: true });
   } finally {
     storePathsWritten([located.target]);
   }
@@ -1301,13 +1310,13 @@ async function removeInitiativeRecords(projectRootPath, initiative) {
   }
 }
 async function removeInitiativeFiles(store, target, initiative) {
-  for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
-  await rm(path.join(target, CLAIMS), { recursive: true, force: true });
-  await rm(path.join(target, ASKERS), { recursive: true, force: true });
-  await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
+  for (const kind of ["initiative", "state"]) await removeOwnFiles(physical(store, recordPath({ kind, initiative })), { force: true });
+  await removeOwnFiles(path.join(target, CLAIMS), { recursive: true, force: true });
+  await removeOwnFiles(path.join(target, ASKERS), { recursive: true, force: true });
+  await removeOwnFiles(path.join(target, CONTINUATIONS), { recursive: true, force: true });
   for (const slice of await directoryNames(store, path.join(target, "slices"), { write: true })) {
     const folder = path.join(target, "slices", slice);
-    for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
+    for (const entry of await readdir(folder)) if (entry !== "runs") await removeOwnFiles(path.join(folder, entry), { recursive: true, force: true });
     await rmdir(folder).catch(() => {
     });
   }
@@ -1645,6 +1654,7 @@ export {
   listStoreArtifacts,
   listWorkItemRecords,
   locateRecord,
+  locateRecordStore,
   moveLegacyRecords,
   nameToolCallRoot,
   noteToolCallWrite,

@@ -7,13 +7,14 @@ import { ComponentError, readComponents } from "../workflow/components.mjs";
 import { ReadFailed, byteCache } from "./byte-cache.mjs";
 import { byCodePoint, createBranchReader, tipsKeyOf } from "./code-branches.mjs";
 import { runGit, runGitLines } from "../workflow/record-store-sync.mjs";
-import { storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
+import { remoteLabel, storeIdentity, withoutCredentials } from "../workflow/remote-url.mjs";
 import { portableRepositoryName } from "../workflow/repository-names.mjs";
 import { ConfigError, parseConfigFile, YAML_CONFIG_FILE } from "../workflow/workflow-config.mjs";
 import { binaryPath, secretPath, SOURCE_SIZE_LIMIT } from "./review-server.mjs";
 import { readRegistrations as readStoreRegistrations } from "./workspaces.mjs";
 import { gitReason } from "./workspace-sync.mjs";
 import { closeGitReaders } from "../git.mjs";
+import { log } from "../log.mjs";
 const CODE = "code";
 const LIST = "\0list";
 const BRANCHES = "refs/heads/";
@@ -42,6 +43,10 @@ function sshUser(remote) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) return "";
   return /^([^@/\\\s]+)@/.exec(remote)?.[1] ?? "";
 }
+function withSharedUser(remote) {
+  if (/^ssh:\/\//i.test(remote)) return sshUser(remote) ? null : remote.replace(/^ssh:\/\//i, (scheme) => `${scheme}${SHARED_SSH_USER}@`);
+  return remote.includes("://") || sshUser(remote) ? null : `${SHARED_SSH_USER}@${remote}`;
+}
 async function cloneKey(remote) {
   const identity = await storeIdentity(remote);
   if (!identity || identity.startsWith("file:")) return null;
@@ -59,7 +64,14 @@ async function cloneKey(remote) {
 const byText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const exists = (target) => stat(target).then(() => true, () => false);
 const withoutUrls = (text) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, "the repository's remote").replace(/\b[^\s@'"/]+@[A-Za-z0-9.-]+:[^\s'"]+/g, "the repository's remote");
-const reasonOf = (result) => withoutUrls(gitReason(result.stderr || `git exited with code ${result.code}`));
+const SSH_REFUSAL = /^(?:.*: )?((?:Permission denied|Too many authentication failures|Host key verification failed)\b.*)$/im;
+const sshRefusal = (result) => SSH_REFUSAL.exec(String(result.stderr ?? "").replaceAll("\r", ""))?.[1].trim() ?? null;
+function fullReason(result) {
+  const reason = withoutCredentials(gitReason(result.stderr || `git exited with code ${result.code}`));
+  const refusal = sshRefusal(result);
+  return refusal && !reason.includes(refusal) ? `${reason} SSH said: ${refusal}` : reason;
+}
+const reasonOf = (result) => withoutUrls(fullReason(result));
 function codeFolder(value) {
   const trimmed = String(value ?? "").replace(/^\/+|\/+$/g, "");
   if (trimmed === "") return "";
@@ -359,8 +371,14 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     const temporary = path.join(codeDirectory, `.${entry.clone}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     try {
       const transports = await readTransports(codeDirectory);
-      const cloned = await git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", entry.remote, temporary], { transports });
-      if (!cloned.ok) return { ok: false, message: reasonOf(cloned), reason: withoutCredentials(gitReason(cloned.stderr || `git exited with code ${cloned.code}`)) };
+      const cloneFrom = (remote) => git(codeDirectory, ["-c", "transfer.fsckObjects=true", "-c", "clone.defaultRemoteName=origin", "clone", "--bare", "--quiet", "--filter=blob:none", "--no-local", "--no-tags", "--", remote, temporary], { transports });
+      let cloned = await cloneFrom(entry.remote);
+      const shared = withSharedUser(entry.remote);
+      if (!cloned.ok && shared && /permission denied|authentication/i.test(cloned.stderr ?? "")) {
+        await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        cloned = await cloneFrom(shared);
+      }
+      if (!cloned.ok) return { ok: false, message: reasonOf(cloned), reason: fullReason(cloned) };
       for (const setting of [["remote.origin.fetch", `+${BRANCHES}*:${BRANCHES}*`], ["remote.origin.tagOpt", "--no-tags"], ["gc.auto", "0"]]) {
         const set = await git(temporary, ["config", ...setting]);
         if (!set.ok) return { ok: false, message: reasonOf(set) };
@@ -375,7 +393,7 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     const folder = folderOf(entry);
     const transports = await readTransports(folder);
     const fetched = await git(folder, ["-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--prune", "--no-tags", "origin"], { transports });
-    if (!fetched.ok) return { ok: false, message: reasonOf(fetched), reason: withoutCredentials(gitReason(fetched.stderr || `git exited with code ${fetched.code}`)) };
+    if (!fetched.ok) return { ok: false, message: reasonOf(fetched), reason: fullReason(fetched) };
     const head = await git(folder, ["ls-remote", "--symref", "origin", "HEAD"], { transports });
     const named = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(head.ok ? head.text : "")?.[1];
     if (named) {
@@ -389,6 +407,17 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     const head = await git(folder, ["symbolic-ref", "--quiet", "HEAD"]);
     return tipsKeyOf(head.ok ? head.text.trim() : "", await branchesOf(folder));
   }
+  const loggedFailures = /* @__PURE__ */ new WeakMap();
+  function logOutcome(entry, command, outcome, ms) {
+    if (outcome.ok) {
+      loggedFailures.delete(entry);
+      return;
+    }
+    const reason = outcome.reason ?? outcome.message ?? "";
+    if (loggedFailures.get(entry) === `${command} ${reason}`) return;
+    loggedFailures.set(entry, `${command} ${reason}`);
+    log.warn("code_fetch_failed", { repository: entry.repository, command, remote: remoteLabel(entry.remote), reason, ms });
+  }
   function refresh(entry) {
     if (closed || !entry.clone) return Promise.resolve(false);
     attempts.set(entry, Date.now());
@@ -399,7 +428,11 @@ async function createCodeClones({ directory, onTipsMoved = () => {
     const run = serial(entry.clone, async () => {
       const cloned = await exists(folderOf(entry));
       const before = await tipsOf(folderOf(entry));
-      const outcome = await inTurn(async () => closed || !entries.includes(entry) ? null : cloned ? await fetchInto(entry) : await cloneInto(entry));
+      let startedAt = 0;
+      const outcome = await inTurn(async () => {
+        startedAt = Date.now();
+        return closed || !entries.includes(entry) ? null : cloned ? await fetchInto(entry) : await cloneInto(entry);
+      });
       if (!outcome) return false;
       if (!cloned) {
         if (outcome.ok) failedClones.delete(entry);
@@ -408,6 +441,7 @@ async function createCodeClones({ directory, onTipsMoved = () => {
       after = await tipsOf(folderOf(entry));
       moved = after !== before;
       if (!entries.includes(entry)) return moved;
+      logOutcome(entry, cloned ? "fetch" : "clone", outcome, Date.now() - startedAt);
       if (outcome.ok) Object.assign(entry, { state: "on", message: null, reason: null, fetchedAt: (/* @__PURE__ */ new Date()).toISOString() });
       else Object.assign(entry, { state: "unreachable", reason: outcome.reason ?? null, message: cloned ? `Prism could not fetch the code of ${entry.repository}, so it shows what it fetched last: ${outcome.message}` : `Prism could not clone the code of ${entry.repository} and tries again at a later fetch: ${outcome.message}` });
       return moved;

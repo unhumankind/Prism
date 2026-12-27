@@ -7,6 +7,7 @@ import path from "node:path";
 import { windowsDeviceName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { recordCheckout } from "./machine-checkouts.mjs";
+import { registerOwnWriteStore, removeOwnFiles } from "./own-writes.mjs";
 import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
@@ -315,7 +316,7 @@ async function withRegistrationLock(base, fail, action) {
 async function withdraw(base, name, contents) {
   const target = registrationFile(base, name);
   const bytes = await registrationBytes(target).catch(() => null);
-  if (bytes?.equals(Buffer.from(serialize(contents)))) await rm(target, { force: true });
+  if (bytes?.equals(Buffer.from(serialize(contents)))) await removeOwnFiles(target, { force: true });
 }
 const unconfirmed = (fail, name, status) => {
   const reason = String(status.message ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
@@ -412,6 +413,7 @@ async function registerConfirmed(base, name, decide2, fail, unconfirmed2, { sync
 }
 const readStoreRegistrations = (base, fail) => readRegistrations(base, fail);
 async function checkRepositoryName(options) {
+  if (options.sync) registerOwnWriteStore(options.base);
   const checked = await checkName(options);
   if (checked.repository) await recordAccepted(options.root, options.base, checked.repository);
   return checked;
