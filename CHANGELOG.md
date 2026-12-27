@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.53.0](https://github.com/unhumankind/Prism/compare/v0.52.0...v0.53.0) (2026-12-26)
+
+
+### Added
+
+* **desktop:** open prism:// links in the app ([#770](https://github.com/unhumankind/Prism/issues/770)) ([b3f7998](https://github.com/unhumankind/Prism/commit/b3f7998b75d911d958e39e27483d50b7e347ff37)), closes [#774](https://github.com/unhumankind/Prism/issues/774)
+* **store:** push only the store changes Prism wrote on this machine ([#779](https://github.com/unhumankind/Prism/issues/779)) ([3f32522](https://github.com/unhumankind/Prism/commit/3f325222a568b88042e983ecd905ab8bee49e47f))
+
+
+### Fixed
+
+* clone SSH repositories that are registered without their user ([#781](https://github.com/unhumankind/Prism/issues/781)) ([110602c](https://github.com/unhumankind/Prism/commit/110602cb978de2310903795ead6621791faa9b85))
+* **desktop:** let a link open an editable window that keeps its page ([#782](https://github.com/unhumankind/Prism/issues/782)) ([1685483](https://github.com/unhumankind/Prism/commit/168548300e93e7fe483126bc05da6dfce135a4e6))
+* **review:** add a workspace over a kept empty store clone safely ([#783](https://github.com/unhumankind/Prism/issues/783)) ([9a29f05](https://github.com/unhumankind/Prism/commit/9a29f05a05d2ad32b97ec289176f6a5643e43d33)), closes [#584](https://github.com/unhumankind/Prism/issues/584) [#585](https://github.com/unhumankind/Prism/issues/585) [#586](https://github.com/unhumankind/Prism/issues/586)
+
 ## [0.52.0](https://github.com/unhumankind/Prism/compare/v0.51.0...v0.52.0) (2026-12-25)
 
 

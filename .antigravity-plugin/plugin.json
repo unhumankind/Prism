@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "prism",
   "displayName": "Prism",
-  "version": "0.52.0",
+  "version": "0.53.0",
   "description": "Prism designs each slice as a frozen contract with failing acceptance tests, implements it in fresh sessions, and completes it on a passing run of your tests, with EARS requirements, ADRs, and Gherkin features.",
   "logo": "./assets/icon.png",
   "author": {
